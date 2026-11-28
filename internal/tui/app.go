@@ -657,11 +657,17 @@ func (m AppModel) View() string {
 		Background(lipgloss.Color("#282A36")).
 		Padding(0, 2)
 
+	// The TMDB attribution accompanies catalogue rows whatever the footer shows.
+	var attribution string
+	if m.activeTab != tabDownloads && showsCatalogueRows(m.results) {
+		attribution = lipgloss.NewStyle().Foreground(lipgloss.Color("#6272A4")).Render(catalog.Attribution) + "\n"
+	}
+
 	var footer string
 	if m.toast != "" {
-		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
+		footer = attribution + lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
 	} else if m.err != nil {
-		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
+		footer = attribution + lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
 	} else if m.activeTab == tabDownloads {
 		footer = footerStyle.Render("[P] Pause/Resume  [X] Cancel  [R] Retry  [BS] Remove  [C] Clear  [Shift+R] Refresh  [TAB] Browse")
 	} else {
@@ -674,9 +680,9 @@ func (m AppModel) View() string {
 			footerStyle = footerStyle.MarginTop(0)
 			footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C")).Render(m.notice) + "\n"
 		}
-		if showsCatalogueRows(m.results) {
+		if attribution != "" {
 			footerStyle = footerStyle.MarginTop(0)
-			footer += lipgloss.NewStyle().Foreground(lipgloss.Color("#6272A4")).Render(catalog.Attribution) + "\n"
+			footer += attribution
 		}
 		footer += footerStyle.Render("[ENTER] Play" + dlHint + "[S] Search  " + tabRange + " Categories  [TAB] Next Tab  [Q] Quit")
 	}

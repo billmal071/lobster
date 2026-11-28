@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -236,5 +237,27 @@ func TestCatalogueListingShowsTheTMDBAttribution(t *testing.T) {
 func TestProviderListingShowsNoTMDBAttribution(t *testing.T) {
 	if view := browseView([]media.SearchResult{{ID: "movie/slug-1", Title: "From Provider"}}); strings.Contains(view, catalog.Attribution) {
 		t.Error("a provider's own listing carries the TMDB attribution")
+	}
+}
+
+func TestAttributionStaysVisibleBesideAToastOrError(t *testing.T) {
+	rows := []media.SearchResult{{ID: "movie/603", Title: "The Matrix", FromCatalogue: true}}
+	cases := map[string]func(*AppModel){
+		"toast": func(m *AppModel) { m.toast = "Queued: The Matrix" },
+		"error": func(m *AppModel) { m.err = errors.New("boom") },
+	}
+	for name, set := range cases {
+		m := AppModel{list: list.New(nil, list.NewDefaultDelegate(), 10, 10), activeTab: tabMovies, width: 160, height: 40, results: rows}
+		set(&m)
+		view := m.View()
+		if !strings.Contains(view, catalog.Attribution) {
+			t.Errorf("%s: view lacks the TMDB attribution", name)
+		}
+		if name == "toast" && !strings.Contains(view, "Queued: The Matrix") {
+			t.Error("toast no longer shown")
+		}
+		if name == "error" && !strings.Contains(view, "boom") {
+			t.Error("error no longer shown")
+		}
 	}
 }
