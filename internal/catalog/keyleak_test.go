@@ -100,6 +100,9 @@ func TestRedirectOffHostIsNotFollowed(t *testing.T) {
 	if _, err := c.Trending(media.Movie); err == nil {
 		t.Fatal("redirect off-host should fail")
 	}
+	if len(rt.requests) != 1 {
+		t.Fatalf("%d requests, want exactly the one that was redirected", len(rt.requests))
+	}
 	for _, r := range rt.requests {
 		if r.URL.Host != "api.themoviedb.org" {
 			t.Errorf("followed redirect to %s", r.URL.Host)
@@ -160,16 +163,24 @@ func TestNoClientErrorOrNoticeCarriesTheKey(t *testing.T) {
 	for name, respond := range cases {
 		t.Run(name, func(t *testing.T) {
 			c := New(testKey)
-			c.http.Transport = roundTripFunc(respond)
+			var reached int
+			c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				reached++
+				return respond(r)
+			})
 			calls := map[string]func() error{
 				"list":    func() error { _, err := c.Trending(media.Movie); return err },
 				"details": func() error { _, err := c.Details("movie/1"); return err },
 				"season":  func() error { _, err := c.Season("tv/1", 1); return err },
 			}
 			for call, do := range calls {
+				before := reached
 				err := do()
 				if err == nil {
 					t.Fatalf("%s: no error", call)
+				}
+				if reached == before {
+					t.Fatalf("%s: the injected failure was never reached", call)
 				}
 				for _, text := range []string{err.Error(), fmt.Sprintf("%+v", err), fallbackNotice(err)} {
 					if strings.Contains(text, testKey) || strings.Contains(text, "api_key") {

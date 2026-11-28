@@ -115,7 +115,7 @@ func (p *Provider) providerID(id string) (string, error) {
 	if !known {
 		return id, nil
 	}
-	_, pid, err := p.resolve(row)
+	_, pid, err := p.resolve(row, row)
 	return pid, err
 }
 
@@ -124,10 +124,7 @@ func (p *Provider) providerID(id string) (string, error) {
 // it, that listing wins whole, title, type and year together, even when the
 // lookup found nothing. Otherwise a recovered year is stored for the
 // remembered ID and the caller's own title stands.
-func (p *Provider) hydrate(row media.SearchResult) media.SearchResult {
-	p.mu.Lock()
-	before := p.rows[row.ID]
-	p.mu.Unlock()
+func (p *Provider) hydrate(before, row media.SearchResult) media.SearchResult {
 	row = p.Dated(row)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -155,7 +152,10 @@ func (p *Provider) ResolveRow(r media.SearchResult) media.SearchResult {
 	if !r.FromCatalogue || !IsID(r.ID) || r.ProviderID != "" {
 		return r
 	}
-	dated, id, err := p.resolve(r)
+	p.mu.Lock()
+	before := p.rows[r.ID]
+	p.mu.Unlock()
+	dated, id, err := p.resolve(r, before)
 	if err != nil {
 		r.Unresolved = true
 		return r
@@ -176,12 +176,14 @@ func MintsTMDBShapedIDs(p provider.Provider) bool {
 	return ok && m.MintsTMDBShapedIDs()
 }
 
-func (p *Provider) resolve(row media.SearchResult) (media.SearchResult, string, error) {
+// resolve matches row on the provider. before is the remembered row as the
+// caller last read it, to tell a listing that changed it during hydration.
+func (p *Provider) resolve(row, before media.SearchResult) (media.SearchResult, string, error) {
 	if MintsTMDBShapedIDs(p.Provider) {
 		return row, row.ID, nil
 	}
 	if row.Year == "" {
-		row = p.hydrate(row)
+		row = p.hydrate(before, row)
 	}
 	key := resolveKey{row.ID, titlekey.Normalize(row.Title), row.Year, row.Type}
 	if key.title == "" {

@@ -1041,3 +1041,21 @@ func TestSeasonsOfADirectIDProviderNeverWaitForTMDBDetails(t *testing.T) {
 type mintingShowProvider struct{ showProvider }
 
 func (*mintingShowProvider) MintsTMDBShapedIDs() bool { return true }
+
+func TestHydrationComparesAgainstTheRowTheCallerRead(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/dystopia-2020", Title: "Dystopia", Type: media.TV, Year: "2020"},
+	}}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"id":1,"first_air_date":"2020-01-15"}`)
+	})
+	p := Wrap(inner, c, General)
+	read := media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}
+	// A listing replaces the row after the caller read it, before hydration.
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Dystopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+	_, pid, err := p.resolve(read, read)
+	if err != nil || pid != "tv/dystopia-2020" {
+		t.Fatalf("resolved %q, %v; want tv/dystopia-2020 from the newer listing", pid, err)
+	}
+}

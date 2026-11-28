@@ -111,7 +111,9 @@ type Config struct {
 	TMDBAPIKey string `toml:"tmdb_api_key"`
 }
 
-// String and GoString keep the secrets in Config out of any %v, %+v or %#v.
+// String and GoString keep the secrets in Config out of %v, %+v and %#v when a
+// Config or *Config is the operand. They do not redact a Config held in an
+// unexported field of another value.
 func (c Config) String() string   { return "lobster config (fields not printed)" }
 func (c Config) GoString() string { return c.String() }
 
