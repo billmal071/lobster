@@ -124,3 +124,17 @@ func TestModePickerKeepsALongPartialListWithinTheTerminal(t *testing.T) {
 		t.Errorf("view lost the notice, the count left out or the mode entries:\n%s", view)
 	}
 }
+
+func TestPartialListLabelNeverExceedsItsRowBudget(t *testing.T) {
+	eps := []media.Episode{{ID: "1", Number: 1}, {ID: "3", Number: 3}}
+	for rows := 1; rows <= 3; rows++ {
+		got := partialListLabel(eps, 36, rows)
+		n := strings.Count(got, "\n") + 1
+		if n > rows {
+			t.Errorf("rows=%d: label %q takes %d lines", rows, got, n)
+		}
+		if !strings.Contains(got, "Partial list") {
+			t.Errorf("rows=%d: label %q must still say the list is partial", rows, got)
+		}
+	}
+}

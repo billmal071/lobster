@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"lobster/internal/media"
 	"lobster/internal/provider"
@@ -17,8 +18,12 @@ type byIDLookup struct {
 	seasons  map[string][]media.Season
 	episodes map[string][]media.Episode
 	errs     map[string]error
-	mu       sync.Mutex
-	asked    []string
+	// once holds errors returned on the first call for a key only.
+	once map[string]error
+	// slow lists keys whose call blocks until the context-free wait below ends.
+	slow  map[string]time.Duration
+	mu    sync.Mutex
+	asked []string
 }
 
 func (b *byIDLookup) Search(string) ([]media.SearchResult, error) { return b.results, nil }
@@ -26,14 +31,21 @@ func (b *byIDLookup) Search(string) ([]media.SearchResult, error) { return b.res
 func (b *byIDLookup) GetSeasons(id string) ([]media.Season, error) {
 	b.mu.Lock()
 	b.asked = append(b.asked, "seasons:"+id)
+	err, transient := b.once["seasons:"+id]
+	delete(b.once, "seasons:"+id)
 	b.mu.Unlock()
+	if transient {
+		return nil, err
+	}
 	return b.seasons[id], b.errs["seasons:"+id]
 }
 
 func (b *byIDLookup) GetEpisodes(id, _ string) ([]media.Episode, error) {
 	b.mu.Lock()
 	b.asked = append(b.asked, "episodes:"+id)
+	d := b.slow["episodes:"+id]
 	b.mu.Unlock()
+	time.Sleep(d)
 	return b.episodes[id], b.errs["episodes:"+id]
 }
 

@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"lobster/internal/media"
 	"lobster/internal/provider"
@@ -63,6 +65,86 @@ func TestAKeptEntrysYearDoesNotWidenTheRefsYearWindow(t *testing.T) {
 					t.Fatalf("reserve holds %q, want it excluded", c.id)
 				}
 			}
+		}
+	}
+}
+
+// A candidate whose season lookup failed transiently is the same work and must
+// stay retriable when another candidate is kept but cannot list the episodes.
+func TestAFailedCandidateStaysInTheReserveBesideAKeptOne(t *testing.T) {
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a", "b"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(1, 2), "b": seasonsOf(1, 2)},
+		episodes:     map[string][]media.Episode{"a": oneEpisode("a-s1e1")},
+		once:         map[string]error{"seasons:a": errBoom},
+	}
+	hits, failed := scanFor(t, p, []int{1, 2})
+	a, err := confirmedEpisodeList(hits, failed, 1, "Show")
+	if err != nil || a == nil || a.hit.id != "a" {
+		t.Fatalf("answer = %+v, err = %v; want a's list, recovered after its transient failure", a, err)
+	}
+}
+
+// Reserve lookups get their own deadline: retained lookups that used the whole
+// budget must not cancel them.
+func TestReserveRecoveryIsNotCancelledByRetainedLookupsThatUsedTheDeadline(t *testing.T) {
+	old := episodesFallbackTimeout
+	episodesFallbackTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { episodesFallbackTimeout = old })
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a", "b"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(1, 2), "b": seasonsOf(1, 2)},
+		episodes:     map[string][]media.Episode{"b": oneEpisode("b-s1e1")},
+		slow:         map[string]time.Duration{"episodes:a": 400 * time.Millisecond},
+	}
+	hits, failed := scanFor(t, p, []int{1, 2})
+	a, err := confirmedEpisodeList(hits, failed, 1, "Show")
+	if err != nil || a == nil || a.hit.id != "b" {
+		t.Fatalf("answer = %+v, err = %v; want b's list from the reserve", a, err)
+	}
+}
+
+// A reserve is consulted once however the hits sharing it are ordered.
+func TestAReserveSharedByNonAdjacentHitsIsAskedOnce(t *testing.T) {
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		seasons:      map[string][]media.Season{"r": seasonsOf(1)},
+		episodes:     map[string][]media.Episode{"r": oneEpisode("r-s1e1")},
+		once:         nil,
+	}
+	res := &candidateReserve{provider: p, candidates: []reserveCandidate{{id: "r", title: "Show"}}}
+	h1 := &seasonHit{seasonLookup: seasonLookup{provider: p, kind: lookupListed, seasons: seasonsOf(2)}, reserve: res}
+	other := &seasonHit{seasonLookup: seasonLookup{provider: &stubProvider{}, kind: lookupListed, seasons: seasonsOf(2)}}
+	h2 := &seasonHit{seasonLookup: seasonLookup{provider: p, kind: lookupListed, seasons: seasonsOf(2)}, reserve: res}
+	lists, _ := episodeLists([]*seasonHit{h1, other, h2}, 1)
+	n := 0
+	for _, c := range p.asked {
+		if c == "episodes:r" {
+			n++
+		}
+	}
+	if n != 1 || len(lists) != 1 {
+		t.Fatalf("episodes:r asked %d times, lists = %d; want the reserve asked once and listed once", n, len(lists))
+	}
+}
+
+// A reserve candidate whose season lookup keeps failing keeps the batch honest
+// for every season, not just the first.
+func TestASeasonListerKeepsAFailingReserveVisibleAcrossSeasons(t *testing.T) {
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a", "b"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(1, 2), "b": seasonsOf(1, 2)},
+		errs:         map[string]error{"seasons:b": errBoom},
+	}
+	hostileEnv(t)
+	chainOf(t, p)
+	l := newSeasonLister(&stubProvider{seasons: seasonsOf(1, 2)}, media.SearchResult{ID: "x/1", Title: "Show", Type: media.TV}, seasonsOf(1, 2)...)
+	for _, n := range []int{1, 2} {
+		if eps, err := l.episodes(media.Season{ID: fmt.Sprint(n), Number: n}); err == nil {
+			t.Fatalf("season %d: %d episodes, no error; want the failed reserve lookup reported", n, len(eps))
 		}
 	}
 }

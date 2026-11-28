@@ -575,6 +575,7 @@ const partialListPrefix = "Partial list, standalone releases:"
 
 // partialListLabel names the episodes of a list with gaps as ranges ("2-4, 7")
 // on lines of at most width, leaving out trailing ranges to stay within rows lines.
+// When not even one range fits in rows (at least 1), it says only "Partial list".
 func partialListLabel(episodes []media.Episode, width, rows int) string {
 	runs := episodeRuns(episodes)
 	lines := func(keep int) []string {
@@ -602,6 +603,13 @@ func partialListLabel(episodes []media.Episode, width, rows int) string {
 	if len(lines(keep)) > rows {
 		keep = sort.Search(len(runs)-1, func(i int) bool { return len(lines(i+1)) > rows })
 		keep = min(max(keep, 1), len(runs))
+	}
+	if rows >= 1 && len(lines(keep)) > rows {
+		// Not even one range fits: say only that the list is partial, within
+		// the budget, rather than overflow the dialog. With no row at all the
+		// dialog already overflows, and the disclosure is kept over the height.
+		short := wrapWords([]string{"Partial", "list"}, width)
+		return strings.Join(short[:min(len(short), rows)], "\n")
 	}
 	return strings.Join(lines(keep), "\n")
 }

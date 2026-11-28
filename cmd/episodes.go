@@ -804,12 +804,24 @@ func episodeLists(hits []*seasonHit, wantSeason int) ([]*episodeAnswer, bool) {
 	}
 	wg.Wait()
 
+	// A reserve is asked once, and its answers follow the last hit that shares
+	// it, wherever the hits sit relative to each other. It gets its own
+	// deadline: retained lookups that used the whole budget must not leave it
+	// a cancelled context.
+	lastShare := make(map[*candidateReserve]int)
+	for i, h := range hits {
+		if h.reserve != nil {
+			lastShare[h.reserve] = i
+		}
+	}
+	reserveCtx, cancelReserve := context.WithTimeout(context.Background(), episodesFallbackTimeout)
+	defer cancelReserve()
 	extras := make(map[*candidateReserve][]*episodeAnswer)
 	var extrasMu sync.Mutex
 	reserveFailed := false
 	for i, h := range hits {
 		r := h.reserve
-		if r == nil || (i+1 < len(hits) && hits[i+1].reserve == r) {
+		if r == nil || lastShare[r] != i {
 			continue
 		}
 		if slices.ContainsFunc(answers, func(a *episodeAnswer) bool {
@@ -820,7 +832,7 @@ func episodeLists(hits []*seasonHit, wantSeason int) ([]*episodeAnswer, bool) {
 		wg.Add(1)
 		go func(r *candidateReserve) {
 			defer wg.Done()
-			found, failed := r.episodeLists(ctx, wantSeason)
+			found, failed := r.episodeLists(reserveCtx, wantSeason)
 			extrasMu.Lock()
 			extras[r] = found
 			reserveFailed = reserveFailed || failed
@@ -834,7 +846,7 @@ func episodeLists(hits []*seasonHit, wantSeason int) ([]*episodeAnswer, bool) {
 		if a != nil {
 			listed = append(listed, a)
 		}
-		if r := hits[i].reserve; r != nil && (i+1 == len(hits) || hits[i+1].reserve != r) {
+		if r := hits[i].reserve; r != nil && lastShare[r] == i {
 			listed = append(listed, extras[r]...)
 		}
 	}
@@ -929,8 +941,11 @@ type candidateReserve struct {
 
 type reserveCandidate struct {
 	id, title string
-	probed    bool
-	look      seasonLookup
+	// rank is the candidate's place in the ranked search results, which is the
+	// order the reserve asks in.
+	rank   int
+	probed bool
+	look   seasonLookup
 }
 
 // probeSeasons asks one fallback provider whether it has req's work and can
@@ -957,7 +972,23 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 	}
 	sameWork := req
 	reserve := &candidateReserve{provider: p}
+	// failedCands are candidates whose season lookup errored. Once a work is
+	// kept they are reserved unprobed when they are that work, so a transient
+	// failure is retried if the kept hits cannot list the episodes.
+	type failedCand struct {
+		c    media.SearchResult
+		rank int
+	}
+	var failedCands []failedCand
 	defer func() {
+		if len(hits) > 0 {
+			for _, f := range failedCands {
+				if sameWorkAsKept(f.c, req, sameWork) {
+					reserve.candidates = append(reserve.candidates, reserveCandidate{id: f.c.ID, title: f.c.Title, rank: f.rank})
+				}
+			}
+			slices.SortStableFunc(reserve.candidates, func(a, b reserveCandidate) int { return a.rank - b.rank })
+		}
 		if len(reserve.candidates) == 0 {
 			return
 		}
@@ -980,6 +1011,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		switch look.kind {
 		case lookupFailed:
 			failed = true
+			failedCands = append(failedCands, failedCand{c: c, rank: i})
 		case lookupListed:
 			look.provider, look.id = p, c.ID
 			listed := &seasonHit{seasonLookup: look, title: c.Title}
@@ -987,9 +1019,9 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 				sameWork.Year = c.Year
 			}
 			if listsEverySeason(seasons, wants) {
-				for _, later := range candidates[i+1:] {
+				for j, later := range candidates[i+1:] {
 					if resolver.Matches(later, req) && sameWorkAsKept(later, req, sameWork) {
-						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title})
+						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, rank: i + 1 + j})
 					}
 				}
 				hits = append([]*seasonHit{listed}, hits...)
@@ -1001,7 +1033,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			if len(hits) == 0 || look.gap == gapShort || addsWantedSeason(hits, seasons, wants) {
 				hits = append(hits, listed)
 			} else {
-				reserve.candidates = append(reserve.candidates, reserveCandidate{id: c.ID, title: c.Title, probed: true, look: look})
+				reserve.candidates = append(reserve.candidates, reserveCandidate{id: c.ID, title: c.Title, rank: i, probed: true, look: look})
 			}
 		}
 	}
