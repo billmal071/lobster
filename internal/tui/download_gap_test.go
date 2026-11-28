@@ -156,3 +156,26 @@ func TestStartKeepsSeasonsListedBesideACatalogueGap(t *testing.T) {
 		t.Fatalf("err = %v, seasons = %d; want both listed seasons offered and no error", d.err, len(d.seasons))
 	}
 }
+
+func TestSeasonPickerDisclosesAPartialSeasonList(t *testing.T) {
+	d := newDownloadDialog()
+	cmd := d.start(media.SearchResult{ID: "eztv/1", Type: media.TV}, gappedSeasonsProvider{}, nil, "")
+	msg := cmd()
+	d.Update(msg)
+	if d.step != dlStepPickSeason || len(d.seasons) != 2 {
+		t.Fatalf("step = %v, seasons = %d; want the gapped seasons still selectable", d.step, len(d.seasons))
+	}
+	view := d.View(120, 40)
+	if !strings.Contains(view, "Partial season list") {
+		t.Errorf("season picker does not say the season list is partial:\n%s", view)
+	}
+}
+
+func TestACompleteSeasonListCarriesNoPartialNotice(t *testing.T) {
+	d := newDownloadDialog()
+	d.active = true
+	d.Update(dlSeasonsMsg{seasons: []media.Season{{ID: "1", Number: 1}, {ID: "2", Number: 2}}})
+	if view := d.View(120, 40); strings.Contains(view, "Partial season list") {
+		t.Errorf("complete list flagged partial:\n%s", view)
+	}
+}

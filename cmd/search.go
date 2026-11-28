@@ -420,8 +420,8 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 			// it got the season it asked for.
 			seasonIdx = seasonIndex(seasons, season)
 			if seasonIdx < 0 {
-				// One season list is not the show. VidNest's GetSeasons stops
-				// at the first season it cannot probe for streams, so a real,
+				// One season list is not the show. A provider that probes seasons
+				// for streams stops at the first it cannot reach, so a real,
 				// non-empty list can still be short of the show — and
 				// `episodes` already asks the rest of the chain before
 				// refusing. Making the same move here is what keeps the two
@@ -547,9 +547,8 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 		unlisted := err != nil || len(episodes) == 0
 		if unlisted || (batchMenu && listShortfall.mayBeTruncated()) {
 			// The primary has season data but cannot enumerate this season's
-			// episodes. MovieBox and VidNest are exactly that shape: their
-			// season counts are measured while their episode listings are
-			// not available at all, and they now say so rather than
+			// episodes. A provider whose season counts are measured while
+			// it has no episode index is that shape; it says so rather than
 			// generating a list nobody can tell from a real one.
 			//
 			// Ask the chain for the list first, exactly as `episodes` does.
@@ -643,7 +642,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 			//
 			// Out of options, so say who could not answer and what to do
 			// instead. "episode listing unavailable" on its own leaves a user
-			// under a MovieBox or VidNest primary with a dead end.
+			// under such a primary with a dead end.
 			//
 			// `episodes` is not a second search — the recovery above already
 			// asked the same chain — but it is a different report: it prints

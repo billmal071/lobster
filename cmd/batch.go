@@ -405,8 +405,8 @@ func parseSeasonRange(input string, seasons []media.Season) ([]media.Season, err
 // provider cannot answer, and scanning that chain at most once however many
 // seasons it is asked about, until a retry round forgets the scan.
 //
-// A primary can enumerate seasons and not episodes — MovieBox and VidNest both
-// do — and a multi-season batch then recorded one synthetic failure per season
+// A primary can enumerate seasons and not episodes — a provider that measures
+// seasons without an episode index does — and a multi-season batch then recorded one synthetic failure per season
 // and downloaded nothing, for a show the chain could list in full. The list is
 // all that is needed here: downloads resolve their streams by title, season
 // and episode number through makeStreamResolver, not by episode ID, so a list

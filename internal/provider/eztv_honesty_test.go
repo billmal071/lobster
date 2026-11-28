@@ -87,6 +87,11 @@ const eztvFiveShowsTMDB = `{"results":[
 
 // eztvFiveShowServer serves five TV hits with imdb ids 1000011..1000015, each holding one release, and counts API calls per imdb id.
 func eztvFiveShowServer(t *testing.T, delay time.Duration, hang bool, inflight, peak *int32) (*EZTV, *sync.Map) {
+	return eztvFiveShowServerGated(t, delay, hang, nil, inflight, peak)
+}
+
+// eztvFiveShowServerGated is eztvFiveShowServer with gate, when set, run by each API handler in place of the delay.
+func eztvFiveShowServerGated(t *testing.T, delay time.Duration, hang bool, gate func(), inflight, peak *int32) (*EZTV, *sync.Map) {
 	t.Helper()
 	perID := &sync.Map{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +119,11 @@ func eztvFiveShowServer(t *testing.T, delay time.Duration, hang bool, inflight, 
 				}
 				return
 			}
-			time.Sleep(delay)
+			if gate != nil {
+				gate()
+			} else {
+				time.Sleep(delay)
+			}
 			fmt.Fprint(w, eztvEpisodesBody([2]int{1, 1}))
 		default:
 			http.NotFound(w, r)
@@ -139,12 +148,54 @@ func eztvHitsFor(perID *sync.Map, id string) int32 {
 
 func TestEZTVProbeRunsAtMostThreeAtATime(t *testing.T) {
 	var inflight, peak int32
-	p, _ := eztvFiveShowServer(t, 60*time.Millisecond, false, &inflight, &peak)
-	if ids := eztvResultIDs(t, p); len(ids) != 5 {
-		t.Fatalf("ids = %v, want all 5", ids)
+	entered := make(chan struct{}, 5)
+	release := make(chan struct{})
+	var once sync.Once
+	releaseAll := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+	gate := func() {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
 	}
-	if got := atomic.LoadInt32(&peak); got > 3 || got < 2 {
-		t.Fatalf("peak concurrent probes = %d, want 2 or 3", got)
+	p, _ := eztvFiveShowServerGated(t, 0, false, gate, &inflight, &peak)
+	type outcome struct {
+		n   int
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := p.Search("show")
+		done <- outcome{len(res), err}
+	}()
+	// Overlap is required: wait for several handlers to be inside at once. A
+	// limiter that serialized the probes would never admit the second.
+	for i := 0; i < 3; i++ {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("only %d probes in flight at once, want 3", i)
+		}
+	}
+	// The limit holds: a fourth probe must not start while three are held.
+	select {
+	case <-entered:
+		t.Fatal("a fourth probe started while three were in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	releaseAll()
+	select {
+	case o := <-done:
+		if o.err != nil || o.n != 5 {
+			t.Fatalf("results = %d, err = %v, want all 5", o.n, o.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("search did not finish after the probes were released")
+	}
+	if got := atomic.LoadInt32(&peak); got != 3 {
+		t.Fatalf("peak concurrent probes = %d, want 3", got)
 	}
 }
 
@@ -248,5 +299,24 @@ func TestEZTVAbsenceMessageIsScopedToStandaloneReleases(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no standalone release") {
 		t.Errorf("err = %q, want it to say no standalone release was found: a season pack may hold the episode", err)
+	}
+}
+
+func TestEZTVAWalkThatNeverFetchedIsNotAbsence(t *testing.T) {
+	p := eztvServeBody(t, eztvEpisodesBody([2]int{1, 1}))
+	old := eztvBudget
+	eztvBudget = time.Nanosecond
+	t.Cleanup(func() { eztvBudget = old })
+	time.Sleep(time.Millisecond)
+	_, err := p.GetSeasons("eztv/1")
+	if err == nil || errors.Is(err, ErrNotCarried) {
+		t.Fatalf("err = %v, want the context error: no page was fetched, so nothing was learned about the show", err)
+	}
+}
+
+func TestEZTVAnEmptyFetchedCatalogueIsStillNotCarried(t *testing.T) {
+	p := eztvServeBody(t, `{"torrents_count":0,"limit":100,"page":1}`)
+	if _, err := p.GetSeasons("eztv/1"); !errors.Is(err, ErrNotCarried) {
+		t.Fatalf("err = %v, want ErrNotCarried: a response arrived and held nothing", err)
 	}
 }

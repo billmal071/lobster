@@ -102,7 +102,7 @@ func combineLists(primary seasonLookup, hits []*seasonHit, scanFailed bool, want
 		if sel, ok := pickSeason(h.seasons, want); ok {
 			lacks := primary.kind == lookupAbsent || (primary.kind == lookupListed && primary.gap != gapShort)
 			return seasonResolution{verdict: seasonFound, season: sel, answer: seasonAnswer{
-				seasonLookup: h.seasonLookup, alts: hits[i+1:], scanFailed: scanFailed, primaryLacks: lacks,
+				seasonLookup: h.seasonLookup, alts: hits[i+1:], scanFailed: scanFailed, primaryLacks: lacks, reserve: h.reserve,
 			}}
 		}
 	}

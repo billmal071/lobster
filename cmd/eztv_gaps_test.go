@@ -497,7 +497,7 @@ func TestEpisodesSaysAGappedSeasonListIsAllTheProviderCarries(t *testing.T) {
 		t.Fatalf("episodesRun: %v", err)
 	}
 	msg := seasonListWarning(t, buf.Bytes())
-	if strings.Contains(msg, "may be missing") || !strings.Contains(msg, "does not carry every season") {
+	if strings.Contains(msg, "may be missing") || !strings.Contains(msg, "standalone releases") {
 		t.Fatalf("message = %q, want the confirmed catalogue gap stated, not hedged", msg)
 	}
 }

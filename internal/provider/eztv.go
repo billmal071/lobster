@@ -236,6 +236,7 @@ func (e *EZTV) catalogue(id string) ([]eztvTorrent, bool, error) {
 	var all []eztvTorrent
 	partial := false
 	reachedEnd := false
+	fetched := false
 	ctx, cancel := context.WithTimeout(context.Background(), eztvBudget)
 	defer cancel()
 	for page := 1; page <= eztvMaxPages && ctx.Err() == nil; page++ {
@@ -249,6 +250,7 @@ func (e *EZTV) catalogue(id string) ([]eztvTorrent, bool, error) {
 			}
 			return nil, false, err
 		}
+		fetched = true
 		all = append(all, resp.Torrents...)
 		// A page past the end carries no torrents key at all, so a short or
 		// empty page ends the walk as surely as reaching the count does.
@@ -256,6 +258,10 @@ func (e *EZTV) catalogue(id string) ([]eztvTorrent, bool, error) {
 			reachedEnd = true
 			break
 		}
+	}
+	if len(all) == 0 && !fetched {
+		// The budget ran out before any page was requested: nothing was learned.
+		return nil, false, fmt.Errorf("eztv: catalogue walk for %s did not start: %w", id, ctx.Err())
 	}
 	if len(all) == 0 {
 		return nil, false, fmt.Errorf("eztv: no torrents for %s (%w)", id, ErrNotCarried)

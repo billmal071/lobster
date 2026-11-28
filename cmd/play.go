@@ -83,7 +83,7 @@ func init() {
 //
 // Shared by play and episodes rather than living in playRun: while only play
 // applied it, a ref from `find --base flixhq.ws` played fine but listed
-// nothing under episodes, because a MovieBox provider was handed a FlixHQ ID
+// nothing under episodes, because a provider was handed another provider's ID
 // and reported "no seasons found". The two commands must agree on what one ref
 // means.
 // The storage backend is a startup decision (loadConfig, cmd/root.go) and this
@@ -177,8 +177,8 @@ func validateSeasonEpisode(p provider.Provider, r playRef, season, episode int) 
 		// play season one while reporting success — or a primary that
 		// undercounts, which is a different thing entirely.
 		//
-		// VidNest's GetSeasons probes each season for streams and stops at the
-		// first it cannot reach, so a real, non-empty list is not proof the
+		// A provider that probes each season for streams stops at the first
+		// it cannot reach, so a real, non-empty list is not proof the
 		// show ends there. `episodes` asks the chain before refusing
 		// (resolveSeason), and if this gate refused on the primary's list
 		// alone the two commands would contradict each other on one ref:

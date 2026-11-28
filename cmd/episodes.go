@@ -63,8 +63,9 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 		wantSeason = seasonUnspecified
 	}
 	look := lookupPrimarySeasons(primary, r.ID)
-	// VidNest's GetSeasons stops at the first season it cannot probe, so one
-	// list can be short of the show: resolveSeason asks the chain before refusing.
+	// A provider's season list can be short of the show (one that measures
+	// seasons by probing stops at the first it cannot reach): resolveSeason
+	// asks the chain before refusing.
 	res := resolveSeason(primary, seasonRequest(r), look, wantSeason)
 	switch res.verdict {
 	case seasonNoList:
@@ -129,19 +130,16 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	if err != nil || len(eps) == 0 {
 		// Enumerating seasons and enumerating episodes are different
 		// questions, and a provider can answer the first and not the second:
-		// MovieBox reports a real season count from cached search data while
-		// its episode listing needs authentication, and VidNest measures
-		// seasons by probing for streams but has no episode index at all.
-		// Both now return an error rather than a generated list, so without
-		// this the command would be exit 3 for every show under such a
-		// primary.
+		// A provider that measures seasons from search data or stream probes
+		// may have no episode index at all. It returns an error rather than a
+		// generated list, so without this the command would be exit 3 for
+		// every show under such a primary.
 		//
 		// Whoever answered here, the chain is asked next — and every hit in it
 		// is asked, not just the first. Selecting a source on "can you
 		// enumerate seasons?" and then making one GetEpisodes call meant a
 		// single seasons-yes/episodes-no provider ended the search for a show
-		// the rest of the chain could list; the real chain leads with two of
-		// exactly that shape (VidNest, MovieBox).
+		// the rest of the chain could list.
 		//
 		// src.alts is already in hand when the season list came from the
 		// chain, so that case costs no extra scan. Only a primary-sourced
@@ -150,6 +148,10 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 		alts, scanFailed := src.alts, src.scanFailed
 		if src.fromPrimary {
 			alts, scanFailed = fallbackSeasonScan(primary, seasonRequest(r), []int{wantSeason})
+		} else if src.reserve != nil {
+			// The selected hit is not asked again, but its provider's reserve
+			// candidates are the same work and may list what it could not.
+			alts = append([]*seasonHit{{reserve: src.reserve}}, alts...)
 		}
 		lists, listFailed := episodeLists(alts, wantSeason)
 		fallbackFailed = len(lists) == 0 && (scanFailed || listFailed)
@@ -224,7 +226,7 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	if seasonGap != gapNone {
 		message := fmt.Sprintf("%s flagged its season list as incomplete, so the seasons above may be missing some", providerLabel(p))
 		if seasonGap == gapCatalogue {
-			message = fmt.Sprintf("%s does not carry every season of %q, so the seasons above are the ones it has", providerLabel(p), r.Title)
+			message = fmt.Sprintf("%s has standalone releases for only some seasons of %q, so the seasons above are the ones it lists", providerLabel(p), r.Title)
 		}
 		w = append(w, map[string]any{
 			"code":     "season_list_incomplete",
@@ -562,6 +564,9 @@ type seasonAnswer struct {
 	scanFailed bool
 	// primaryLacks reports that the primary answered without this season.
 	primaryLacks bool
+	// reserve is the selected fallback hit's same-work candidates it did not
+	// keep, for recovering episodes the hit itself cannot list.
+	reserve *candidateReserve
 }
 
 // seasonRequest is the ref as the resolver sees it: the ID/Title/Year all
@@ -935,7 +940,8 @@ type reserveCandidate struct {
 // it; otherwise the first that lists any, followed by each later one that lists
 // a season in wants the ones kept so far lack or whose list was cut short. Once
 // one is kept, a later candidate is considered only when resolver.ConfidentMatch
-// takes it for the same work, judged by the first kept candidate's year. The
+// takes it for the same work as both the ref and the first kept candidate (a kept
+// candidate's year never widens the ref's). The
 // same-work candidates it does not keep, probed or not, go to the kept hits'
 // shared reserve. failed is true when any lookup errored or timed out rather than answering,
 // whichever candidates were kept, and when a list that lacks a season in wants
@@ -965,7 +971,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			debugf("episodes: fallback %T candidate %q (ID: %s) is not the requested work, skipping", p, c.Title, c.ID)
 			continue
 		}
-		if len(hits) > 0 && !resolver.ConfidentMatch(c, sameWork) {
+		if len(hits) > 0 && !sameWorkAsKept(c, req, sameWork) {
 			debugf("episodes: fallback %T candidate %q (%s, ID: %s) is not the work already kept, skipping", p, c.Title, c.Year, c.ID)
 			continue
 		}
@@ -982,7 +988,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			}
 			if listsEverySeason(seasons, wants) {
 				for _, later := range candidates[i+1:] {
-					if resolver.Matches(later, req) && resolver.ConfidentMatch(later, sameWork) {
+					if resolver.Matches(later, req) && sameWorkAsKept(later, req, sameWork) {
 						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title})
 					}
 				}
@@ -1000,6 +1006,13 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		}
 	}
 	return hits, failed
+}
+
+// sameWorkAsKept judges c against the ref as well as the first kept candidate,
+// so a kept entry's year cannot widen the window the ref allows. A one-year
+// discrepancy with either is tolerated; an exact ID match is always the work.
+func sameWorkAsKept(c media.SearchResult, req, kept resolver.Request) bool {
+	return resolver.ConfidentMatch(c, req) && resolver.ConfidentMatch(c, kept)
 }
 
 func addsWantedSeason(kept []*seasonHit, seasons []media.Season, wants []int) bool {

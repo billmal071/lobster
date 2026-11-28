@@ -39,9 +39,11 @@ type downloadDialog struct {
 	manager   *dlmanager.Manager
 	outputDir string
 
-	seasons  []media.Season
-	episodes []media.Episode
-	partial  bool
+	seasons []media.Season
+	// seasonsPartial reports that the season list was flagged incomplete.
+	seasonsPartial bool
+	episodes       []media.Episode
+	partial        bool
 
 	seasonCursor  int
 	modeCursor    int
@@ -74,7 +76,7 @@ func (d *downloadDialog) start(item media.SearchResult, p provider.Provider, mgr
 	d.provider = p
 	d.manager = mgr
 	d.outputDir = outputDir
-	d.seasons = nil
+	d.seasons, d.seasonsPartial = nil, false
 	d.episodes, d.partial = nil, false
 	d.seasonCursor = 0
 	d.modeCursor = 0
@@ -91,7 +93,7 @@ func (d *downloadDialog) start(item media.SearchResult, p provider.Provider, mgr
 		if len(seasons) == 0 {
 			return dlSeasonsMsg{err: errors.New("no seasons found")}
 		}
-		return dlSeasonsMsg{seasons: seasons}
+		return dlSeasonsMsg{seasons: seasons, partial: err != nil}
 	}
 }
 
@@ -105,6 +107,7 @@ func (d *downloadDialog) cancel() {
 
 type dlSeasonsMsg struct {
 	seasons []media.Season
+	partial bool
 	err     error
 }
 
@@ -127,7 +130,7 @@ func (d *downloadDialog) Update(msg tea.Msg) (bool, tea.Cmd) {
 			d.err = msg.err
 			return true, nil
 		}
-		d.seasons = msg.seasons
+		d.seasons, d.seasonsPartial = msg.seasons, msg.partial
 		if len(d.seasons) == 1 {
 			// Skip season selection if only one season
 			d.step = dlStepLoadEpisodes
@@ -472,6 +475,9 @@ func (d *downloadDialog) View(width, height int) string {
 				lines = append(lines, normalStyle.Render("  "+label))
 			}
 		}
+		if d.seasonsPartial {
+			lines = append(lines, "", labelStyle.Render(partialSeasonsNotice))
+		}
 		content = strings.Join(lines, "\n")
 
 	case dlStepLoadEpisodes:
@@ -482,6 +488,9 @@ func (d *downloadDialog) View(width, height int) string {
 		lines = append(lines, titleStyle.Render(fmt.Sprintf("Download: %s", d.item.Title)))
 		if d.seasonCursor < len(d.seasons) {
 			lines = append(lines, labelStyle.Render(fmt.Sprintf("Season %d - %d episodes", d.seasons[d.seasonCursor].Number, len(d.episodes))))
+		}
+		if d.seasonsPartial {
+			lines = append(lines, labelStyle.Render(partialSeasonsNotice))
 		}
 		var modes []string
 		for i, label := range modeLabels {
@@ -559,6 +568,8 @@ func (d *downloadDialog) View(width, height int) string {
 	// Center the dialog
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, frame(content))
 }
+
+const partialSeasonsNotice = "Partial season list: other seasons may exist."
 
 const partialListPrefix = "Partial list, standalone releases:"
 
