@@ -1024,11 +1024,20 @@ func TestHydrationUsesTheWholeListingThatChangedMeanwhileEvenWhenYearsAgree(t *t
 }
 
 func TestSeasonsOfADirectIDProviderNeverWaitForTMDBDetails(t *testing.T) {
-	inner := &tmdbIDProvider{fakeInner: &fakeInner{}}
+	inner := &mintingShowProvider{}
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected TMDB request %s", r.URL.Path)
 	})
 	p := Wrap(inner, c, General)
 	p.remember([]media.SearchResult{{ID: "tv/37854", Title: "One Piece", Type: media.TV, FromCatalogue: true}})
-	p.GetSeasons("tv/37854")
+	if _, err := p.GetSeasons("tv/37854"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/37854" {
+		t.Fatalf("seasons asked for %v, want the direct ID", inner.seasonIDs)
+	}
 }
+
+type mintingShowProvider struct{ showProvider }
+
+func (*mintingShowProvider) MintsTMDBShapedIDs() bool { return true }
