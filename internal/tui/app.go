@@ -198,6 +198,19 @@ func showsCatalogueRows(rows []media.SearchResult) bool {
 	return false
 }
 
+// showsCatalogueData reports whether what is on screen came from TMDB: a
+// catalogue row, or the TMDB details of a row the provider listed itself.
+func (m AppModel) showsCatalogueData() bool {
+	if showsCatalogueRows(m.results) {
+		return true
+	}
+	if m.currentDetail == nil || m.currentItem == nil || !catalog.IsID(m.currentItem.ID) {
+		return false
+	}
+	w, ok := m.providerForActiveTab().(*catalog.Provider)
+	return ok && w.HasCatalogue()
+}
+
 func unwrapProvider(p provider.Provider) provider.Provider {
 	if w, ok := p.(*catalog.Provider); ok {
 		return w.Unwrap()
@@ -270,6 +283,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.list.Title = "Search: " + m.searchInput.Value()
 				m.results = nil // Clear current results to show loader
+				m.list.SetItems(nil)
 				m.currentItem = nil
 				m.notice = ""
 				m.tabReqGen++
@@ -659,15 +673,20 @@ func (m AppModel) View() string {
 
 	// The TMDB attribution accompanies catalogue rows whatever the footer shows.
 	var attribution string
-	if m.activeTab != tabDownloads && showsCatalogueRows(m.results) {
+	if m.activeTab != tabDownloads && m.showsCatalogueData() {
 		attribution = lipgloss.NewStyle().Foreground(lipgloss.Color("#6272A4")).Render(catalog.Attribution) + "\n"
+	}
+	// A fallback notice likewise stays up beside a toast or error.
+	var notice string
+	if m.activeTab != tabDownloads && m.notice != "" {
+		notice = lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C")).Render(m.notice) + "\n"
 	}
 
 	var footer string
 	if m.toast != "" {
-		footer = attribution + lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
+		footer = notice + attribution + lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
 	} else if m.err != nil {
-		footer = attribution + lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
+		footer = notice + attribution + lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
 	} else if m.activeTab == tabDownloads {
 		footer = footerStyle.Render("[P] Pause/Resume  [X] Cancel  [R] Retry  [BS] Remove  [C] Clear  [Shift+R] Refresh  [TAB] Browse")
 	} else {
@@ -676,9 +695,9 @@ func (m AppModel) View() string {
 		if m.dlManager != nil && m.activeTab != tabLiveTV {
 			dlHint = "  [D] Download  "
 		}
-		if m.notice != "" {
+		if notice != "" {
 			footerStyle = footerStyle.MarginTop(0)
-			footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C")).Render(m.notice) + "\n"
+			footer = notice
 		}
 		if attribution != "" {
 			footerStyle = footerStyle.MarginTop(0)

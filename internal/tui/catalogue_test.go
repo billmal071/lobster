@@ -261,3 +261,45 @@ func TestAttributionStaysVisibleBesideAToastOrError(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchClearsTheShownRowsSoTheAttributionLeavesWithThem(t *testing.T) {
+	m := browseModel(tabMovies, searchStub{found: oneRow("hit")})
+	row := media.SearchResult{ID: "movie/603", Title: "The Matrix", FromCatalogue: true}
+	m.results = []media.SearchResult{row}
+	m.list.SetItems([]list.Item{listItem{result: row}})
+
+	m, _ = submitSearch(t, m, "hit")
+	if n := len(m.list.Items()); n != 0 {
+		t.Fatalf("list still holds %d rows while the search is pending", n)
+	}
+}
+
+func TestNativeRowWithTMDBDetailsShowsTheAttribution(t *testing.T) {
+	row := media.SearchResult{ID: "movie/550", Title: "Fight Club", Type: media.Movie}
+	m := AppModel{
+		list: list.New(nil, list.NewDefaultDelegate(), 10, 10), activeTab: tabMovies, width: 160, height: 40,
+		results: []media.SearchResult{row}, currentItem: &row, currentDetail: &media.ContentDetail{},
+		provider: catalog.Wrap(stubProvider{}, catalog.New("k"), catalog.General),
+	}
+	if !strings.Contains(m.View(), catalog.Attribution) {
+		t.Error("TMDB-sourced details are shown without the attribution")
+	}
+	m.provider = catalog.Wrap(stubProvider{}, nil, catalog.General)
+	if strings.Contains(m.View(), catalog.Attribution) {
+		t.Error("attribution shown with no TMDB key")
+	}
+}
+
+func TestNoticeStaysVisibleBesideAToastOrError(t *testing.T) {
+	cases := map[string]func(*AppModel){
+		"toast": func(m *AppModel) { m.toast = "Queued: The Matrix" },
+		"error": func(m *AppModel) { m.err = errors.New("boom") },
+	}
+	for name, set := range cases {
+		m := AppModel{list: list.New(nil, list.NewDefaultDelegate(), 10, 10), activeTab: tabMovies, width: 160, height: 40, notice: "TMDB key rejected; showing the provider's list instead"}
+		set(&m)
+		if !strings.Contains(m.View(), "TMDB key rejected") {
+			t.Errorf("%s: the fallback notice is hidden", name)
+		}
+	}
+}

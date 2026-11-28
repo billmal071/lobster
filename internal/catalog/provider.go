@@ -38,9 +38,10 @@ type Provider struct {
 	hintDone bool
 	rows     map[string]media.SearchResult
 	resolved map[resolveKey]string
-	// seasonShow is the provider's show ID that issued each catalogue ID's
-	// seasons, so its episodes are asked of the same show.
-	seasonShow map[string]string
+	// seasonShow is the provider's show ID that issued each season of a
+	// catalogue ID, so a season's episodes are asked of the show whose
+	// season list held it, whichever later call changed the resolution.
+	seasonShow map[seasonKey]string
 }
 
 // Wrap returns inner with catalogue lists. A nil client keeps inner's lists
@@ -51,6 +52,10 @@ func Wrap(inner provider.Provider, c *Client, k Kind) *Provider {
 
 // Unwrap returns the wrapped provider.
 func (p *Provider) Unwrap() provider.Provider { return p.Provider }
+
+// HasCatalogue reports whether a TMDB client backs this provider's lists and
+// details.
+func (p *Provider) HasCatalogue() bool { return p.client != nil }
 
 // TakeNotice returns the pending one-line notice and clears it.
 func (p *Provider) TakeNotice() string {
@@ -166,6 +171,8 @@ func (p *Provider) ResolveRow(r media.SearchResult) media.SearchResult {
 	return r
 }
 
+type seasonKey struct{ id, seasonID string }
+
 type resolveKey struct {
 	id, title, year string
 	mt              media.MediaType
@@ -268,12 +275,15 @@ func (p *Provider) GetSeasons(id string) ([]media.Season, error) {
 		return nil, err
 	}
 	seasons, err := p.Provider.GetSeasons(pid)
-	if err == nil && IsID(id) {
+	// A partial list still names real seasons whose episodes can be read.
+	if IsID(id) && len(seasons) > 0 && (err == nil || errors.Is(err, provider.ErrIncompleteEpisodeList)) {
 		p.mu.Lock()
 		if p.seasonShow == nil {
-			p.seasonShow = map[string]string{}
+			p.seasonShow = map[seasonKey]string{}
 		}
-		p.seasonShow[id] = pid
+		for _, s := range seasons {
+			p.seasonShow[seasonKey{id, s.ID}] = pid
+		}
 		p.mu.Unlock()
 	}
 	return seasons, err
@@ -281,7 +291,7 @@ func (p *Provider) GetSeasons(id string) ([]media.Season, error) {
 
 func (p *Provider) GetEpisodes(id, seasonID string) ([]media.Episode, error) {
 	p.mu.Lock()
-	pid, pinned := p.seasonShow[id]
+	pid, pinned := p.seasonShow[seasonKey{id, seasonID}]
 	p.mu.Unlock()
 	if !pinned {
 		var err error
@@ -320,7 +330,7 @@ func (p *Provider) TrendingWithNotice(mt media.MediaType) ([]media.SearchResult,
 	if err != nil {
 		fb, ferr := p.Provider.Trending(mt)
 		if ferr != nil {
-			return fb, "", ferr
+			return fb, "", fmt.Errorf("%w; the provider's list failed too: %w", err, ferr)
 		}
 		return fb, fallbackNotice(err), nil
 	}
@@ -343,10 +353,11 @@ func (p *Provider) Recent(mt media.MediaType) ([]media.SearchResult, error) {
 	res, err := p.client.Recent(mt)
 	if err != nil {
 		fb, ferr := p.Provider.Recent(mt)
-		if ferr == nil {
-			p.setNotice(fallbackNotice(err))
+		if ferr != nil {
+			return fb, fmt.Errorf("%w; the provider's list failed too: %w", err, ferr)
 		}
-		return fb, ferr
+		p.setNotice(fallbackNotice(err))
+		return fb, nil
 	}
 	p.remember(res)
 	return res, nil

@@ -13,11 +13,20 @@ func identifyCatalogueRow(p provider.Provider, r media.SearchResult) (media.Sear
 	if !r.FromCatalogue || r.Year != "" {
 		return r, nil
 	}
-	if w, ok := p.(*catalog.Provider); ok {
-		r = w.Dated(r)
-		p = w.Unwrap()
+	outer, wrapped := p.(*catalog.Provider)
+	if wrapped {
+		p = outer.Unwrap()
 	}
 	w := catalog.Wrap(p, configuredCatalogClient(), catalog.General)
+	if catalog.MintsTMDBShapedIDs(p) {
+		// The provider's own IDs are the catalogue's, so no title match, and
+		// no year to tell remakes apart, is involved.
+		r.ProviderID = ""
+		return w.ResolveRow(r), nil
+	}
+	if wrapped {
+		r = outer.Dated(r)
+	}
 	r, err := datedCatalogueRow(w, r)
 	if err != nil {
 		return r, err

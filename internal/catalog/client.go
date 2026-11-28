@@ -57,8 +57,12 @@ type Client struct {
 	mu      sync.Mutex
 	started uint64
 	cache   map[string]cacheEntry
-	imgOnce sync.Once
-	imgBase string
+	// inflight counts the fetches under way for each key. A key with one is
+	// not evicted, so a newer answer stays to supersede an older fetch that
+	// finishes after it.
+	inflight map[string]int
+	imgOnce  sync.Once
+	imgBase  string
 }
 
 // New returns a client for the given key, or nil when the key is blank.
@@ -97,7 +101,18 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 	}
 	c.started++
 	start := c.started
+	if c.inflight == nil {
+		c.inflight = map[string]int{}
+	}
+	c.inflight[cacheKey]++
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.inflight[cacheKey]--; c.inflight[cacheKey] <= 0 {
+			delete(c.inflight, cacheKey)
+		}
+		c.mu.Unlock()
+	}()
 
 	full := url.Values{}
 	for k, v := range q {
@@ -147,14 +162,15 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 
 	c.mu.Lock()
 	// A fetch that began earlier but finished later must not replace, or
-	// evict others for, the answer of one that began after it.
+	// evict others for, the answer of one that began after it, and returns
+	// that newer answer so a caller never remembers the older one over it.
 	if e, ok := c.cache[cacheKey]; ok && e.start > start {
 		c.mu.Unlock()
-		return body, nil
+		return e.body, nil
 	}
 	now := c.now()
 	for k, e := range c.cache {
-		if now.Sub(e.at) >= cacheTTL {
+		if now.Sub(e.at) >= cacheTTL && c.inflight[k] == 0 {
 			delete(c.cache, k)
 		}
 	}
@@ -163,9 +179,12 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 		oldest, first := "", true
 		var oldestAt time.Time
 		for k, e := range c.cache {
-			if first || e.at.Before(oldestAt) {
+			if c.inflight[k] == 0 && (first || e.at.Before(oldestAt)) {
 				oldest, oldestAt, first = k, e.at, false
 			}
+		}
+		if first {
+			break // every entry has a fetch under way
 		}
 		delete(c.cache, oldest)
 	}

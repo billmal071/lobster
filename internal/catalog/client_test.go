@@ -77,6 +77,9 @@ func TestDecodeListEdgeCases(t *testing.T) {
 			if strings.Join(ids, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("ids = %v, want %v", ids, tc.want)
 			}
+			if tc.name == "malformed year kept empty" && len(got) == 1 && got[0].Year != "" {
+				t.Errorf("year = %q, want it empty for a malformed release date", got[0].Year)
+			}
 			for _, r := range got {
 				if r.Poster != "" && !strings.HasPrefix(r.Poster, "http") {
 					t.Errorf("poster %q is not a URL", r.Poster)
@@ -614,8 +617,20 @@ func TestAnEarlierFetchDoesNotOverwriteALaterStartedOne(t *testing.T) {
 	releaseOnce := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(releaseOnce)
 	done := make(chan struct{})
-	go func() { c.Details("tv/1"); close(done) }()
-	<-started
+	var firstYear string
+	go func() {
+		if d, err := c.Details("tv/1"); err == nil {
+			firstYear = d.Year
+		}
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("the earlier Details returned before its request reached the server")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the earlier Details request never reached the server")
+	}
 	c.mu.Lock()
 	c.cache = map[string]cacheEntry{}
 	c.mu.Unlock()
@@ -624,6 +639,9 @@ func TestAnEarlierFetchDoesNotOverwriteALaterStartedOne(t *testing.T) {
 	}
 	releaseOnce()
 	<-done
+	if firstYear != "2020" {
+		t.Fatalf("the earlier fetch returned year %q, want the newer cached 2020 it was superseded by", firstYear)
+	}
 	if d, err := c.Details("tv/1"); err != nil || d.Year != "2020" {
 		t.Fatalf("Details after the earlier fetch finished = %+v, %v; want the later 2020 kept", d, err)
 	}
@@ -651,5 +669,59 @@ func TestAnEarlierFetchDoesNotEvictTheLaterOneUnderCapacityPressure(t *testing.T
 	defer c.mu.Unlock()
 	if e, ok := c.cache[key]; !ok || e.start != 99 {
 		t.Fatalf("entry = %+v, %v; want the later fetch's answer kept", e, ok)
+	}
+}
+
+func TestAnEarlierFetchKeepsTheLaterAnswerThroughCapacityPressure(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	var n atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/2") {
+			io.WriteString(w, `{"id":2,"first_air_date":"2000-01-15"}`)
+			return
+		}
+		i := n.Add(1)
+		started <- struct{}{}
+		if i == 1 {
+			<-release
+			io.WriteString(w, `{"id":1,"first_air_date":"2013-01-15"}`)
+			return
+		}
+		io.WriteString(w, `{"id":1,"first_air_date":"2020-01-15"}`)
+	})
+	var once sync.Once
+	releaseOnce := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseOnce)
+	done := make(chan struct{})
+	var firstYear string
+	go func() {
+		if d, err := c.Details("tv/1"); err == nil {
+			firstYear = d.Year
+		}
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("the earlier Details returned before its request reached the server")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the earlier Details request never reached the server")
+	}
+	if d, err := c.Details("tv/1"); err != nil || d.Year != "2020" {
+		t.Fatalf("later Details = %+v, %v", d, err)
+	}
+	c.mu.Lock()
+	for i := 0; i < maxCacheEntries; i++ {
+		c.cache["k"+strconv.Itoa(i)] = cacheEntry{body: []byte("{}"), at: time.Now().Add(time.Minute), start: 1}
+	}
+	c.mu.Unlock()
+	if _, err := c.Details("tv/2"); err != nil {
+		t.Fatal(err)
+	}
+	releaseOnce()
+	<-done
+	if firstYear != "2020" {
+		t.Fatalf("the earlier fetch returned year %q, want the later 2020 kept through eviction pressure", firstYear)
 	}
 }

@@ -1059,3 +1059,74 @@ func TestHydrationComparesAgainstTheRowTheCallerRead(t *testing.T) {
 		t.Fatalf("resolved %q, %v; want tv/dystopia-2020 from the newer listing", pid, err)
 	}
 }
+
+// perShowProvider issues season IDs that belong to the show asked for.
+type perShowProvider struct{ *showProvider }
+
+func (s perShowProvider) GetSeasons(id string) ([]media.Season, error) {
+	s.seasonIDs = append(s.seasonIDs, id)
+	return []media.Season{{ID: "season-of-" + id, Number: 1}}, s.seasonsErr
+}
+
+func twoUtopias() *showProvider {
+	return &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/utopia-2013", Title: "Utopia", Type: media.TV, Year: "2013"},
+	}}
+}
+
+func TestEpisodesGoToTheShowThatIssuedTheSeasonWhenSeasonListsOverlap(t *testing.T) {
+	inner := twoUtopias()
+	p := Wrap(perShowProvider{inner}, okServer(t), General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true}})
+	first, err := p.GetSeasons("tv/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+	if _, err := p.GetSeasons("tv/1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetEpisodes("tv/1", first[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.episodeIDs) != 1 || inner.episodeIDs[0] != "tv/utopia-2013" {
+		t.Fatalf("episodes asked for %v; want tv/utopia-2013, the show whose season list held that season", inner.episodeIDs)
+	}
+}
+
+func TestEpisodesOfAPartialSeasonListUseTheShowThatIssuedIt(t *testing.T) {
+	inner := twoUtopias()
+	inner.seasonsErr = provider.ErrIncompleteEpisodeList
+	p := Wrap(inner, okServer(t), General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true}})
+	seasons, err := p.GetSeasons("tv/1")
+	if !errors.Is(err, provider.ErrIncompleteEpisodeList) || len(seasons) != 1 {
+		t.Fatalf("GetSeasons = %v, %v; want the partial list and its error passed through", seasons, err)
+	}
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+	if _, err := p.GetEpisodes("tv/1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.episodeIDs) != 1 || inner.episodeIDs[0] != "tv/utopia-2013" {
+		t.Fatalf("episodes asked for %v; want tv/utopia-2013", inner.episodeIDs)
+	}
+}
+
+func TestRejectedKeyWithFailingProviderReportsBothErrors(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	boom := errors.New("provider down")
+	p := Wrap(&fakeInner{err: boom}, c, General)
+	for name, call := range map[string]func() error{
+		"Trending": func() error { _, err := p.Trending(media.Movie); return err },
+		"Recent":   func() error { _, err := p.Recent(media.Movie); return err },
+	} {
+		err := call()
+		if !errors.Is(err, boom) || !errors.Is(err, ErrKeyRejected) {
+			t.Errorf("%s error = %v; want both the provider's error and ErrKeyRejected", name, err)
+		}
+		if n := p.TakeNotice(); n != "" {
+			t.Errorf("%s left notice %q although no provider list is shown", name, n)
+		}
+	}
+}

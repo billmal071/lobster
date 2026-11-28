@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"lobster/internal/catalog"
@@ -13,11 +14,11 @@ import (
 	"lobster/internal/media"
 )
 
-func tmdbDetails(t *testing.T, status int, body string) *int {
+func tmdbDetails(t *testing.T, status int, body string) *atomic.Int32 {
 	t.Helper()
-	calls := 0
+	calls := new(atomic.Int32)
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
-		calls++
+		calls.Add(1)
 		rw.WriteHeader(status)
 		io.WriteString(rw, body)
 	}))
@@ -32,7 +33,7 @@ func tmdbDetails(t *testing.T, status int, body string) *int {
 	c.TMDBAPIKey = "k"
 	cfg = c
 	newCatalogClient = func(k string) *catalog.Client { return catalog.NewWithBase(k, srv.URL, srv.Client()) }
-	return &calls
+	return calls
 }
 
 func yearlessResume() media.HistoryEntry {
@@ -159,8 +160,8 @@ func TestARowTheTUIResolvedIsNotDatedAgainBeforePlayback(t *testing.T) {
 	if err != nil || got.ProviderID != "tv/some-show-2013" {
 		t.Fatalf("identifyCatalogueRow = %+v, %v; want tv/some-show-2013", got, err)
 	}
-	if *calls != 0 {
-		t.Fatalf("TMDB details asked %d times for a row the TUI already dated", *calls)
+	if calls.Load() != 0 {
+		t.Fatalf("TMDB details asked %d times for a row the TUI already dated", calls.Load())
 	}
 }
 
@@ -200,5 +201,18 @@ func TestDownloadDialogFallbackUsesTheYearTheTUIAlreadyRecoveredWhenTMDBLaterFai
 	eps, err := tuiEpisodeListFallback(w, rows[0], 1)
 	if err != nil || len(eps) != 22 {
 		t.Fatalf("tuiEpisodeListFallback = %d episodes, %v; want the 2013 series' 22", len(eps), err)
+	}
+}
+
+type mintingProvider struct{ *stubProvider }
+
+func (mintingProvider) MintsTMDBShapedIDs() bool { return true }
+
+func TestYearlessCatalogueRowUsesTheDirectIDOfAProviderThatMintsTMDBIDsWhenDetailsFail(t *testing.T) {
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	row := media.SearchResult{ID: "tv/37854", Title: "Some Show", Type: media.TV, FromCatalogue: true}
+	got, err := identifyCatalogueRow(mintingProvider{&stubProvider{}}, row)
+	if err != nil || got.ProviderID != "tv/37854" || got.Unresolved {
+		t.Fatalf("identifyCatalogueRow = %+v, %v; want the direct ID with no year needed", got, err)
 	}
 }

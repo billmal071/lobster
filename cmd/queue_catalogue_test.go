@@ -66,7 +66,7 @@ func TestQueuedYearlessDownloadFromBeforeTheCatalogueFlagStillResolvesByTitle(t 
 	if _, err := makeStreamResolver(&stubProvider{})(req); err != nil {
 		t.Fatalf("makeStreamResolver = %v", err)
 	}
-	if *calls != 0 {
-		t.Fatalf("TMDB asked %d times for a row the catalogue did not produce", *calls)
+	if calls.Load() != 0 {
+		t.Fatalf("TMDB asked %d times for a row the catalogue did not produce", calls.Load())
 	}
 }
