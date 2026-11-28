@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"lobster/internal/config"
 	"lobster/internal/media"
@@ -171,8 +172,10 @@ var tmdbShapedID = regexp.MustCompile(`^(tv|movie)/[0-9]+$`)
 
 // legacyIssuer returns the base token to credit with the ID of a ref that
 // records no issuer (playRun calls it only when searchResult named none), or
-// "" when none can be credited. idOwner still requires that token to name
-// primary, so a Base that is not primary's own credits nobody.
+// "" when none can be credited. The token returned is primary's own
+// (searchProviderBase), which is what idOwner compares against, so an alias
+// such as "1shows.org" for TBCPL is credited as "tbcpl" and a Base that does
+// not spell primary's token credits nobody.
 //
 // Base alone is not proof: older refs stamped the configured base, and a
 // fallback row could carry it. A legacy ref is credited only when primary is
@@ -188,5 +191,15 @@ func (r playRef) legacyIssuer(primary provider.Provider) string {
 	if m == nil || m[1] != r.Type {
 		return ""
 	}
-	return config.NormalizeBase(r.Base)
+	token := searchProviderBase(primary)
+	if token == "" {
+		return ""
+	}
+	base := config.NormalizeBase(r.Base)
+	// "1shows.org" is a TBCPL base that does not spell "tbcpl"; credit it as
+	// the token idOwner compares against.
+	if baseSpellsToken(base, token) || (token == "tbcpl" && strings.Contains(base, "1shows")) {
+		return token
+	}
+	return ""
 }

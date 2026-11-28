@@ -83,3 +83,20 @@ func TestOnlyTMDBShapedPrimariesCreditALegacyRefsBase(t *testing.T) {
 		t.Errorf("FlixHQWS primary: legacyIssuer = %q, want none", got)
 	}
 }
+
+// "1shows.org" is a real TBCPL base whose spelling contains no "tbcpl", so the
+// credited token must be TBCPL's own for idOwner to accept it.
+func TestLegacyRefWithTBCPLAliasBaseReachesTheOwnerPath(t *testing.T) {
+	tb := provider.NewTBCPL("1shows.org")
+	for _, base := range []string{"1shows.org", "tbcpl", " 1Shows.org "} {
+		ref := playRef{ID: "tv/219", Title: "Kyle XY", Type: "tv", Base: base}
+		sr := media.SearchResult{ID: ref.ID, Provider: ref.legacyIssuer(tb)}
+		if idOwner(tb, sr) == nil {
+			t.Errorf("Base %q: idOwner = nil, want TBCPL", base)
+		}
+	}
+	other := playRef{ID: "tv/219", Title: "Kyle XY", Type: "tv", Base: "flixhq.ws"}
+	if got := other.legacyIssuer(tb); got != "" {
+		t.Errorf("unrelated base credited as %q, want none", got)
+	}
+}
