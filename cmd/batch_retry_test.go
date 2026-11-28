@@ -19,7 +19,10 @@ func confirmRetries(t *testing.T, yes int) {
 	if err := os.WriteFile(count, []byte("0\n"), 0o644); err != nil {
 		t.Fatalf("writing the answer count: %v", err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nread n < '%s'\nif [ \"$n\" -ge %d ]; then exit 97; fi\necho $((n+1)) > '%s'\nprintf '0\\tYes\\n'\n", count, yes, count)
+	// The counter path reaches the shim as data, not as script text, so a
+	// temp dir containing a quote cannot break the script.
+	t.Setenv("LOBSTER_TEST_FZF_COUNT", count)
+	script := fmt.Sprintf("#!/bin/sh\nread n < \"$LOBSTER_TEST_FZF_COUNT\"\nif [ \"$n\" -ge %d ]; then exit 97; fi\necho $((n+1)) > \"$LOBSTER_TEST_FZF_COUNT\"\nprintf '0\\tYes\\n'\n", yes)
 	if err := os.WriteFile(filepath.Join(dir, "fzf"), []byte(script), 0o755); err != nil {
 		t.Fatalf("writing fzf shim: %v", err)
 	}

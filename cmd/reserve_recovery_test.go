@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -145,6 +146,53 @@ func TestASeasonListerKeepsAFailingReserveVisibleAcrossSeasons(t *testing.T) {
 	for _, n := range []int{1, 2} {
 		if eps, err := l.episodes(media.Season{ID: fmt.Sprint(n), Number: n}); err == nil {
 			t.Fatalf("season %d: %d episodes, no error; want the failed reserve lookup reported", n, len(eps))
+		}
+	}
+}
+
+// A reserve ordered after a complete list cannot change which list is used, so
+// it is not asked (it could cost a whole extra deadline).
+func TestAReserveAfterACompleteListIsNotAsked(t *testing.T) {
+	first := &byIDLookup{stubProvider: &stubProvider{}, episodes: map[string][]media.Episode{"f": oneEpisode("f-s1e1")}}
+	later := &byIDLookup{
+		stubProvider: &stubProvider{},
+		seasons:      map[string][]media.Season{"r": seasonsOf(1)},
+		episodes:     map[string][]media.Episode{"r": oneEpisode("r-s1e1")},
+	}
+	res := &candidateReserve{provider: later, candidates: []reserveCandidate{{id: "r", title: "Show"}}}
+	h1 := &seasonHit{seasonLookup: seasonLookup{provider: first, id: "f", kind: lookupListed, seasons: seasonsOf(1)}}
+	h2 := &seasonHit{seasonLookup: seasonLookup{provider: later, id: "l", kind: lookupListed, seasons: seasonsOf(1)}, reserve: res}
+	lists, _ := episodeLists([]*seasonHit{h1, h2}, 1)
+	if len(lists) != 1 || lists[0].hit != h1 {
+		t.Fatalf("lists = %d, want only the first provider's complete list", len(lists))
+	}
+	for _, c := range later.asked {
+		if c == "seasons:r" || c == "episodes:r" {
+			t.Fatalf("calls = %v, want the later reserve left unasked", later.asked)
+		}
+	}
+}
+
+// A reserve stops starting provider calls once its deadline has passed.
+func TestAReserveStopsAskingOnceItsDeadlineHasPassed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		seasons:      map[string][]media.Season{"a": seasonsOf(1), "b": seasonsOf(1)},
+		episodes:     map[string][]media.Episode{"b": oneEpisode("b-s1e1")},
+		after:        func(string) { cancel() },
+	}
+	res := &candidateReserve{provider: p, candidates: []reserveCandidate{{id: "a", title: "Show"}, {id: "b", title: "Show"}}}
+	found, failed := res.episodeLists(ctx, 1)
+	if len(found) != 0 || !failed {
+		t.Fatalf("found = %d, failed = %v; want nothing found and the unfinished work flagged", len(found), failed)
+	}
+	time.Sleep(50 * time.Millisecond) // a call launched past the deadline would have landed by now
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.asked {
+		if c == "seasons:b" || c == "episodes:b" {
+			t.Fatalf("calls = %v, want b left unasked after the deadline", p.asked)
 		}
 	}
 }

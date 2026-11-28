@@ -20,8 +20,10 @@ type byIDLookup struct {
 	errs     map[string]error
 	// once holds errors returned on the first call for a key only.
 	once map[string]error
-	// slow lists keys whose call blocks until the context-free wait below ends.
-	slow  map[string]time.Duration
+	// slow lists keys whose call sleeps this long before answering.
+	slow map[string]time.Duration
+	// after, when set, runs at the end of each GetEpisodes call.
+	after func(id string)
 	mu    sync.Mutex
 	asked []string
 }
@@ -46,6 +48,9 @@ func (b *byIDLookup) GetEpisodes(id, _ string) ([]media.Episode, error) {
 	d := b.slow["episodes:"+id]
 	b.mu.Unlock()
 	time.Sleep(d)
+	if b.after != nil {
+		defer b.after(id)
+	}
 	return b.episodes[id], b.errs["episodes:"+id]
 }
 

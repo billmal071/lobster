@@ -829,6 +829,13 @@ func episodeLists(hits []*seasonHit, wantSeason int) ([]*episodeAnswer, bool) {
 		}) {
 			continue
 		}
+		// A complete list from an earlier hit outranks anything this reserve
+		// could add for every list preference, so asking it only costs time.
+		if slices.ContainsFunc(answers[:i], func(a *episodeAnswer) bool {
+			return a != nil && !a.shortfall.mayBeTruncated()
+		}) {
+			continue
+		}
 		wg.Add(1)
 		go func(r *candidateReserve) {
 			defer wg.Done()
@@ -862,6 +869,11 @@ func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int) ([]
 	var found []*episodeAnswer
 	failed := false
 	for i := range r.candidates {
+		if ctx.Err() != nil {
+			// The deadline passed: start no more provider calls, and say the
+			// remaining candidates went unasked.
+			return found, true
+		}
 		c := &r.candidates[i]
 		if !c.probed {
 			seasons, err := seasonsWithContext(ctx, r.provider, c.id)
@@ -880,6 +892,9 @@ func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int) ([]
 		if !ok {
 			failed = failed || c.look.gap == gapShort
 			continue
+		}
+		if ctx.Err() != nil {
+			return found, true
 		}
 		eps, err := episodesWithContext(ctx, r.provider, c.id, sel.ID)
 		shortfall := episodeShortfall{}
