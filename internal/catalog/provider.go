@@ -128,6 +128,9 @@ func (p *Provider) keepRow(row media.SearchResult) media.SearchResult {
 	defer p.mu.Unlock()
 	cur, ok := p.rows[row.ID]
 	if ok && cur.Year != "" {
+		if row.Year == cur.Year {
+			return row // the year was already stored; the caller's title stands
+		}
 		return cur
 	}
 	if ok && row.Year != "" {

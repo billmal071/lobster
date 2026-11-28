@@ -146,13 +146,20 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 	}
 
 	c.mu.Lock()
+	// A fetch that began earlier but finished later must not replace, or
+	// evict others for, the answer of one that began after it.
+	if e, ok := c.cache[cacheKey]; ok && e.start > start {
+		c.mu.Unlock()
+		return body, nil
+	}
 	now := c.now()
 	for k, e := range c.cache {
 		if now.Sub(e.at) >= cacheTTL {
 			delete(c.cache, k)
 		}
 	}
-	for len(c.cache) >= maxCacheEntries {
+	_, replacing := c.cache[cacheKey]
+	for !replacing && len(c.cache) >= maxCacheEntries {
 		oldest, first := "", true
 		var oldestAt time.Time
 		for k, e := range c.cache {
@@ -162,11 +169,7 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 		}
 		delete(c.cache, oldest)
 	}
-	// A fetch that began earlier but finished later must not replace the
-	// answer of one that began after it.
-	if e, ok := c.cache[cacheKey]; !ok || e.start < start {
-		c.cache[cacheKey] = cacheEntry{body: body, at: now, start: start}
-	}
+	c.cache[cacheKey] = cacheEntry{body: body, at: now, start: start}
 	c.mu.Unlock()
 	return body, nil
 }

@@ -610,6 +610,9 @@ func TestAnEarlierFetchDoesNotOverwriteALaterStartedOne(t *testing.T) {
 		}
 		io.WriteString(w, `{"id":1,"first_air_date":"2020-01-15"}`)
 	})
+	var once sync.Once
+	releaseOnce := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseOnce)
 	done := make(chan struct{})
 	go func() { c.Details("tv/1"); close(done) }()
 	<-started
@@ -619,9 +622,34 @@ func TestAnEarlierFetchDoesNotOverwriteALaterStartedOne(t *testing.T) {
 	if d, err := c.Details("tv/1"); err != nil || d.Year != "2020" {
 		t.Fatalf("later Details = %+v, %v", d, err)
 	}
-	close(release)
+	releaseOnce()
 	<-done
 	if d, err := c.Details("tv/1"); err != nil || d.Year != "2020" {
 		t.Fatalf("Details after the earlier fetch finished = %+v, %v; want the later 2020 kept", d, err)
+	}
+}
+
+func TestAnEarlierFetchDoesNotEvictTheLaterOneUnderCapacityPressure(t *testing.T) {
+	var c *Client
+	const key = "/search/tv?query=a"
+	c, _ = newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		// While this fetch is in flight a later-started one for the same key
+		// completes, and the cache fills up with other entries.
+		c.mu.Lock()
+		old := time.Now().Add(-time.Minute)
+		c.cache[key] = cacheEntry{body: []byte(`{"results":[1]}`), at: old, start: 99}
+		for i := 0; i < maxCacheEntries-1; i++ {
+			c.cache["k"+strconv.Itoa(i)] = cacheEntry{body: []byte("{}"), at: time.Now(), start: 99}
+		}
+		c.mu.Unlock()
+		io.WriteString(w, `{"results":[]}`)
+	})
+	if _, err := c.get("/search/tv", url.Values{"query": {"a"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.cache[key]; !ok || e.start != 99 {
+		t.Fatalf("entry = %+v, %v; want the later fetch's answer kept", e, ok)
 	}
 }

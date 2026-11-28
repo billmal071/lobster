@@ -968,3 +968,17 @@ func TestHydrationTakesANewerListingsTitleWithItsYear(t *testing.T) {
 		t.Fatalf("seasons asked for %v; want tv/dystopia-2020, the newer listing's title and year together", inner.seasonIDs)
 	}
 }
+
+func TestRememberedYearDoesNotReplaceTheSuppliedTitle(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/dystopia-2020", Title: "Dystopia", Type: media.TV, Year: "2020"},
+	}}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	p := Wrap(inner, c, General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+	got := p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Dystopia", Type: media.TV, FromCatalogue: true})
+	if got.ProviderID != "tv/dystopia-2020" || got.Title != "Dystopia" {
+		t.Fatalf("ResolveRow = %+v, want the supplied Dystopia matched on the remembered year", got)
+	}
+}
