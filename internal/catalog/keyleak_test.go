@@ -36,13 +36,17 @@ func TestKeyOnlyGoesToTMDBAPIHost(t *testing.T) {
 	c := New(testKey)
 	c.http.Transport = rt
 
-	c.Trending(media.Movie)
-	c.Anime()
-	c.Search("x")
-	c.Details("movie/1")
-
-	if len(rt.requests) == 0 {
-		t.Fatal("no requests recorded")
+	for name, call := range map[string]func(){
+		"Trending": func() { c.Trending(media.Movie) },
+		"Anime":    func() { c.Anime() },
+		"Search":   func() { c.Search("x") },
+		"Details":  func() { c.Details("movie/1") },
+	} {
+		before := len(rt.requests)
+		call()
+		if len(rt.requests) == before {
+			t.Errorf("%s sent no request", name)
+		}
 	}
 	for _, r := range rt.requests {
 		if r.URL.Host != "api.themoviedb.org" || r.URL.Scheme != "https" {
@@ -116,7 +120,12 @@ func TestCacheKeyExcludesSecret(t *testing.T) {
 	rt := &recordingTransport{respond: func(r *http.Request) *http.Response { return jsonResp(r, `{"results":[]}`) }}
 	c := New(testKey)
 	c.http.Transport = rt
-	c.Trending(media.Movie)
+	if _, err := c.Trending(media.Movie); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.cache) == 0 {
+		t.Fatal("nothing cached, so no key was checked")
+	}
 	for k := range c.cache {
 		if strings.Contains(k, testKey) {
 			t.Errorf("cache key holds the secret: %s", k)

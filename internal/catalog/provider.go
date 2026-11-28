@@ -38,6 +38,9 @@ type Provider struct {
 	hintDone bool
 	rows     map[string]media.SearchResult
 	resolved map[resolveKey]string
+	// seasonShow is the provider's show ID that issued each catalogue ID's
+	// seasons, so its episodes are asked of the same show.
+	seasonShow map[string]string
 }
 
 // Wrap returns inner with catalogue lists. A nil client keeps inner's lists
@@ -112,24 +115,26 @@ func (p *Provider) providerID(id string) (string, error) {
 	if !known {
 		return id, nil
 	}
-	if row.Year == "" {
-		row = p.keepRow(p.Dated(row))
-	}
 	_, pid, err := p.resolve(row)
 	return pid, err
 }
 
-// keepRow returns the row to resolve with after its year was looked up. A
-// newer listing that dated the same ID meanwhile wins whole, title, type and
-// year together, even when the lookup found nothing. Otherwise a recovered year
-// is stored for the remembered ID.
-func (p *Provider) keepRow(row media.SearchResult) media.SearchResult {
+// hydrate returns the row to resolve with once its missing year is looked up.
+// If a newer listing changed the remembered row during the lookup and dated
+// it, that listing wins whole, title, type and year together, even when the
+// lookup found nothing. Otherwise a recovered year is stored for the
+// remembered ID and the caller's own title stands.
+func (p *Provider) hydrate(row media.SearchResult) media.SearchResult {
+	p.mu.Lock()
+	before := p.rows[row.ID]
+	p.mu.Unlock()
+	row = p.Dated(row)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cur, ok := p.rows[row.ID]
 	if ok && cur.Year != "" {
-		if row.Year == cur.Year {
-			return row // the year was already stored; the caller's title stands
+		if cur == before {
+			return row
 		}
 		return cur
 	}
@@ -176,7 +181,7 @@ func (p *Provider) resolve(row media.SearchResult) (media.SearchResult, string, 
 		return row, row.ID, nil
 	}
 	if row.Year == "" {
-		row = p.keepRow(p.Dated(row))
+		row = p.hydrate(row)
 	}
 	key := resolveKey{row.ID, titlekey.Normalize(row.Title), row.Year, row.Type}
 	if key.title == "" {
@@ -260,13 +265,27 @@ func (p *Provider) GetSeasons(id string) ([]media.Season, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.Provider.GetSeasons(pid)
+	seasons, err := p.Provider.GetSeasons(pid)
+	if err == nil && IsID(id) {
+		p.mu.Lock()
+		if p.seasonShow == nil {
+			p.seasonShow = map[string]string{}
+		}
+		p.seasonShow[id] = pid
+		p.mu.Unlock()
+	}
+	return seasons, err
 }
 
 func (p *Provider) GetEpisodes(id, seasonID string) ([]media.Episode, error) {
-	pid, err := p.providerID(id)
-	if err != nil {
-		return nil, err
+	p.mu.Lock()
+	pid, pinned := p.seasonShow[id]
+	p.mu.Unlock()
+	if !pinned {
+		var err error
+		if pid, err = p.providerID(id); err != nil {
+			return nil, err
+		}
 	}
 	return p.Provider.GetEpisodes(pid, seasonID)
 }

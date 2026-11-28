@@ -756,11 +756,11 @@ func TestSeasonsOfAYearlessCatalogueRowNeverReachTheProviderOnATitleMatch(t *tes
 	inner := &showProvider{results: []media.SearchResult{{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"}}}
 	p := Wrap(inner, okServer(t), General)
 	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}})
-	_, _ = p.GetSeasons("tv/1")
-	for _, id := range inner.seasonIDs {
-		if id == "tv/utopia-2020" {
-			t.Fatalf("provider was asked for the seasons of %s, matched on title alone", id)
-		}
+	if _, err := p.GetSeasons("tv/1"); err == nil {
+		t.Error("GetSeasons of a yearless row succeeded")
+	}
+	if len(inner.seasonIDs) != 0 {
+		t.Fatalf("provider was asked for the seasons of %v, matched on title alone", inner.seasonIDs)
 	}
 }
 
@@ -981,4 +981,54 @@ func TestRememberedYearDoesNotReplaceTheSuppliedTitle(t *testing.T) {
 	if got.ProviderID != "tv/dystopia-2020" || got.Title != "Dystopia" {
 		t.Fatalf("ResolveRow = %+v, want the supplied Dystopia matched on the remembered year", got)
 	}
+}
+
+func TestEpisodesUseTheShowTheSeasonsCameFromAfterARefresh(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/utopia-2013", Title: "Utopia", Type: media.TV, Year: "2013"},
+	}}
+	p := Wrap(inner, okServer(t), General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true}})
+	if _, err := p.GetSeasons("tv/1"); err != nil {
+		t.Fatal(err)
+	}
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+	if _, err := p.GetEpisodes("tv/1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.episodeIDs) != 1 || inner.episodeIDs[0] != "tv/utopia-2013" {
+		t.Fatalf("episodes asked for %v; want tv/utopia-2013, the show that issued the season", inner.episodeIDs)
+	}
+}
+
+func TestHydrationUsesTheWholeListingThatChangedMeanwhileEvenWhenYearsAgree(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/dystopia-2020", Title: "Dystopia", Type: media.TV, Year: "2020"},
+	}}
+	var p *Provider
+	row := media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p.remember([]media.SearchResult{{ID: "tv/1", Title: "Dystopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+		io.WriteString(w, `{"id":1,"first_air_date":"2020-01-15"}`)
+	})
+	p = Wrap(inner, c, General)
+	p.remember([]media.SearchResult{row})
+	if _, err := p.GetSeasons("tv/1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/dystopia-2020" {
+		t.Fatalf("seasons asked for %v; want tv/dystopia-2020", inner.seasonIDs)
+	}
+}
+
+func TestSeasonsOfADirectIDProviderNeverWaitForTMDBDetails(t *testing.T) {
+	inner := &tmdbIDProvider{fakeInner: &fakeInner{}}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected TMDB request %s", r.URL.Path)
+	})
+	p := Wrap(inner, c, General)
+	p.remember([]media.SearchResult{{ID: "tv/37854", Title: "One Piece", Type: media.TV, FromCatalogue: true}})
+	p.GetSeasons("tv/37854")
 }
