@@ -417,14 +417,21 @@ func TestCacheIsBoundedAndKeepsFreshHits(t *testing.T) {
 		io.WriteString(w, `{"results":[]}`)
 	})
 	for i := 0; i < maxCacheEntries+20; i++ {
-		c.get("/search/tv", url.Values{"query": {strconv.Itoa(i)}}, nil)
+		if _, err := c.get("/search/tv", url.Values{"query": {strconv.Itoa(i)}}, nil); err != nil {
+			t.Fatalf("fill request %d: %v", i, err)
+		}
+	}
+	if n.Load() != maxCacheEntries+20 {
+		t.Fatalf("server saw %d requests, want %d", n.Load(), maxCacheEntries+20)
 	}
 	if len(c.cache) > maxCacheEntries {
 		t.Fatalf("cache holds %d entries, limit %d", len(c.cache), maxCacheEntries)
 	}
 	before := n.Load()
 	last := maxCacheEntries + 19
-	c.get("/search/tv", url.Values{"query": {strconv.Itoa(last)}}, nil)
+	if _, err := c.get("/search/tv", url.Values{"query": {strconv.Itoa(last)}}, nil); err != nil {
+		t.Fatalf("repeat request: %v", err)
+	}
 	if n.Load() != before {
 		t.Error("most recent entry was evicted; fresh hit should be served from cache")
 	}
@@ -557,5 +564,64 @@ func TestEmptyButWellFormedBodiesAreValidAndCached(t *testing.T) {
 				t.Fatalf("server saw %d requests, want 1 (the empty body is cached)", n)
 			}
 		})
+	}
+}
+
+func TestSeasonRejectsAResponseForAnotherSeasonOrShow(t *testing.T) {
+	var body atomic.Value
+	var calls atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.WriteString(w, body.Load().(string))
+	})
+	for name, bad := range map[string]string{
+		"season":         `{"season_number":3,"episodes":[{"episode_number":1,"name":"x","season_number":3,"show_id":1399}]}`,
+		"episode season": `{"episodes":[{"episode_number":1,"name":"x","season_number":3,"show_id":1399}]}`,
+		"show":           `{"season_number":2,"episodes":[{"episode_number":1,"name":"x","season_number":2,"show_id":7}]}`,
+	} {
+		body.Store(bad)
+		if _, err := c.Season("tv/1399", 2); err == nil {
+			t.Errorf("%s mismatch accepted", name)
+		}
+	}
+	body.Store(`{"season_number":2,"episodes":[{"episode_number":1,"name":"Pilot","season_number":2,"show_id":1399}]}`)
+	eps, err := c.Season("tv/1399", 2)
+	if err != nil || len(eps) != 1 {
+		t.Fatalf("corrected response = %v, %v; want it served after the mismatches", eps, err)
+	}
+	body.Store(`{"season_number":2,"episodes":[]}`)
+	c2, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body.Load().(string)) })
+	if _, err := c2.Season("tv/1399", 2); err != nil {
+		t.Errorf("correctly identified empty season rejected: %v", err)
+	}
+}
+
+func TestAnEarlierFetchDoesNotOverwriteALaterStartedOne(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	var n atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		i := n.Add(1)
+		started <- struct{}{}
+		if i == 1 {
+			<-release
+			io.WriteString(w, `{"id":1,"first_air_date":"2013-01-15"}`)
+			return
+		}
+		io.WriteString(w, `{"id":1,"first_air_date":"2020-01-15"}`)
+	})
+	done := make(chan struct{})
+	go func() { c.Details("tv/1"); close(done) }()
+	<-started
+	c.mu.Lock()
+	c.cache = map[string]cacheEntry{}
+	c.mu.Unlock()
+	if d, err := c.Details("tv/1"); err != nil || d.Year != "2020" {
+		t.Fatalf("later Details = %+v, %v", d, err)
+	}
+	close(release)
+	<-done
+	if d, err := c.Details("tv/1"); err != nil || d.Year != "2020" {
+		t.Fatalf("Details after the earlier fetch finished = %+v, %v; want the later 2020 kept", d, err)
 	}
 }

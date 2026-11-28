@@ -43,8 +43,9 @@ var (
 )
 
 type cacheEntry struct {
-	body []byte
-	at   time.Time
+	body  []byte
+	at    time.Time
+	start uint64 // order in which the fetch that produced body began
 }
 
 // Client is a TMDB API client. A nil *Client means no key is configured.
@@ -54,6 +55,7 @@ type Client struct {
 	http    *http.Client
 	now     func() time.Time
 	mu      sync.Mutex
+	started uint64
 	cache   map[string]cacheEntry
 	imgOnce sync.Once
 	imgBase string
@@ -93,6 +95,8 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 		c.mu.Unlock()
 		return e.body, nil
 	}
+	c.started++
+	start := c.started
 	c.mu.Unlock()
 
 	full := url.Values{}
@@ -158,7 +162,11 @@ func (c *Client) get(path string, q url.Values, check func([]byte) error) ([]byt
 		}
 		delete(c.cache, oldest)
 	}
-	c.cache[cacheKey] = cacheEntry{body: body, at: now}
+	// A fetch that began earlier but finished later must not replace the
+	// answer of one that began after it.
+	if e, ok := c.cache[cacheKey]; !ok || e.start < start {
+		c.cache[cacheKey] = cacheEntry{body: body, at: now, start: start}
+	}
 	c.mu.Unlock()
 	return body, nil
 }
@@ -351,19 +359,37 @@ func (c *Client) Details(id string) (*Detail, error) {
 }
 
 type seasonBody struct {
-	StatusCode int `json:"status_code"`
-	Episodes   []struct {
-		Number int    `json:"episode_number"`
-		Name   string `json:"name"`
+	StatusCode   int  `json:"status_code"`
+	SeasonNumber *int `json:"season_number"`
+	Episodes     []struct {
+		Number       int    `json:"episode_number"`
+		Name         string `json:"name"`
+		SeasonNumber *int   `json:"season_number"`
+		ShowID       *int   `json:"show_id"`
 	} `json:"episodes"`
 }
 
-func checkSeason(body []byte) error {
-	var sb seasonBody
-	if err := json.Unmarshal(body, &sb); err != nil || sb.StatusCode != 0 || sb.Episodes == nil {
-		return errors.New("decoding TMDB season failed")
+// checkSeason accepts a season response that is well formed and, where TMDB
+// names the season and show it belongs to, is the one asked for.
+func checkSeason(showID string, season int) func([]byte) error {
+	return func(body []byte) error {
+		var sb seasonBody
+		if err := json.Unmarshal(body, &sb); err != nil || sb.StatusCode != 0 || sb.Episodes == nil {
+			return errors.New("decoding TMDB season failed")
+		}
+		if sb.SeasonNumber != nil && *sb.SeasonNumber != season {
+			return errors.New("TMDB answered for a different season")
+		}
+		for _, e := range sb.Episodes {
+			if e.SeasonNumber != nil && *e.SeasonNumber != season {
+				return errors.New("TMDB answered with an episode of a different season")
+			}
+			if e.ShowID != nil && strconv.Itoa(*e.ShowID) != showID {
+				return errors.New("TMDB answered with an episode of a different show")
+			}
+		}
+		return nil
 	}
-	return nil
 }
 
 // Season lists a TV season's episodes.
@@ -375,7 +401,7 @@ func (c *Client) Season(id string, season int) ([]media.Episode, error) {
 	if season < 1 {
 		return nil, fmt.Errorf("invalid season %d", season)
 	}
-	body, err := c.get("/tv/"+n+"/season/"+strconv.Itoa(season), nil, checkSeason)
+	body, err := c.get("/tv/"+n+"/season/"+strconv.Itoa(season), nil, checkSeason(n, season))
 	if err != nil {
 		return nil, err
 	}

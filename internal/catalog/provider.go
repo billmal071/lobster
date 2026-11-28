@@ -113,31 +113,28 @@ func (p *Provider) providerID(id string) (string, error) {
 		return id, nil
 	}
 	if row.Year == "" {
-		row = p.Dated(row)
-		row.Year = p.keepYear(id, row.Year)
+		row = p.keepRow(p.Dated(row))
 	}
 	_, pid, err := p.resolve(row)
 	return pid, err
 }
 
-// keepYear stores a year recovered for a remembered catalogue ID and returns
-// the year to resolve with. A row that gained a year meanwhile, from a newer
-// listing, keeps its own, and that year is returned instead.
-func (p *Provider) keepYear(id, year string) string {
-	if year == "" {
-		return ""
-	}
+// keepRow returns the row to resolve with after its year was looked up. A
+// newer listing that dated the same ID meanwhile wins whole, title, type and
+// year together, even when the lookup found nothing. Otherwise a recovered year
+// is stored for the remembered ID.
+func (p *Provider) keepRow(row media.SearchResult) media.SearchResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	cur, ok := p.rows[id]
-	if !ok {
-		return year
+	cur, ok := p.rows[row.ID]
+	if ok && cur.Year != "" {
+		return cur
 	}
-	if cur.Year == "" {
-		cur.Year = year
-		p.rows[id] = cur
+	if ok && row.Year != "" {
+		cur.Year = row.Year
+		p.rows[row.ID] = cur
 	}
-	return cur.Year
+	return row
 }
 
 // ResolveRow names the wrapped provider's own ID for a catalogue row in
@@ -176,8 +173,7 @@ func (p *Provider) resolve(row media.SearchResult) (media.SearchResult, string, 
 		return row, row.ID, nil
 	}
 	if row.Year == "" {
-		row = p.Dated(row)
-		row.Year = p.keepYear(row.ID, row.Year)
+		row = p.keepRow(p.Dated(row))
 	}
 	key := resolveKey{row.ID, titlekey.Normalize(row.Title), row.Year, row.Type}
 	if key.title == "" {

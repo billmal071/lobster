@@ -927,3 +927,44 @@ func TestResolveRowYearHydrationKeepsANewerYearRememberedMeanwhile(t *testing.T)
 		t.Fatalf("ResolveRow = %+v, want tv/utopia-2020 from the year now stored", resolved)
 	}
 }
+
+func TestFailedDetailsStillUseTheYearRememberedMeanwhile(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+	}}
+	var p *Provider
+	row := media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		dated := row
+		dated.Year = "2020"
+		p.remember([]media.SearchResult{dated})
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	p = Wrap(inner, c, General)
+	p.remember([]media.SearchResult{row})
+	got := p.ResolveRow(row)
+	if got.Unresolved || got.ProviderID != "tv/utopia-2020" {
+		t.Fatalf("ResolveRow = %+v, want tv/utopia-2020 from the remembered 2020 listing", got)
+	}
+}
+
+func TestHydrationTakesANewerListingsTitleWithItsYear(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/dystopia-2020", Title: "Dystopia", Type: media.TV, Year: "2020"},
+	}}
+	var p *Provider
+	row := media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p.remember([]media.SearchResult{{ID: "tv/1", Title: "Dystopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+		io.WriteString(w, `{"id":1,"first_air_date":"2013-01-15"}`)
+	})
+	p = Wrap(inner, c, General)
+	p.remember([]media.SearchResult{row})
+	if _, err := p.GetSeasons("tv/1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/dystopia-2020" {
+		t.Fatalf("seasons asked for %v; want tv/dystopia-2020, the newer listing's title and year together", inner.seasonIDs)
+	}
+}

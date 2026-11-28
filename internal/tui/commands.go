@@ -128,8 +128,25 @@ func tuiDeduplicateResults(primary []media.SearchResult, fallbackGroups [][]medi
 	seen := make(map[string]entry)
 	var merged []media.SearchResult
 
+	// A catalogue row is a specific work: two of one title and different
+	// years are both kept. A fallback row folds into the catalogue row of its
+	// year; one with no year is taken to be a listing of a catalogue row.
+	catalogueTitle := map[string]bool{}
 	addResult := func(r media.SearchResult) {
 		key := strings.ToLower(strings.TrimSpace(r.Title))
+		dated := key + "\x00" + r.Year
+		switch {
+		case r.FromCatalogue && r.Year != "":
+			catalogueTitle[key] = true
+			key = dated
+		case r.Year != "":
+			if _, ok := seen[dated]; ok {
+				key = dated
+			}
+		}
+		if !r.FromCatalogue && r.Year == "" && catalogueTitle[key] {
+			return
+		}
 		score := tuiResultScore(r)
 		if e, exists := seen[key]; exists {
 			if score > e.score {
