@@ -144,7 +144,9 @@ func TestYearlessCatalogueRowLeftUnresolvedIsAskedOfThePrimaryOnceTheCatalogueNa
 }
 
 func TestARowTheTUIResolvedIsNotDatedAgainBeforePlayback(t *testing.T) {
+	var origCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		origCalls.Add(1)
 		io.WriteString(rw, `{"id":37854,"first_air_date":"2013-04-01"}`)
 	}))
 	t.Cleanup(srv.Close)
@@ -156,12 +158,13 @@ func TestARowTheTUIResolvedIsNotDatedAgainBeforePlayback(t *testing.T) {
 	row := w.ResolveRow(media.SearchResult{ID: "tv/37854", Title: "Some Show", Type: media.TV, FromCatalogue: true})
 
 	calls := tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	before := origCalls.Load()
 	got, err := identifyCatalogueRow(w, row)
 	if err != nil || got.ProviderID != "tv/some-show-2013" {
 		t.Fatalf("identifyCatalogueRow = %+v, %v; want tv/some-show-2013", got, err)
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("TMDB details asked %d times for a row the TUI already dated", calls.Load())
+	if calls.Load() != 0 || origCalls.Load() != before {
+		t.Fatalf("TMDB details asked %d+%d times for a row the TUI already dated", calls.Load(), origCalls.Load()-before)
 	}
 }
 

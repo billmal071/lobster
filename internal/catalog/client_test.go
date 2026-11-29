@@ -133,7 +133,7 @@ func TestEndpoints(t *testing.T) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path+"?"+r.URL.Query().Encode())
 		mu.Unlock()
-		io.WriteString(w, `{"results":[{"id":1,"title":"T","name":"T"}]}`)
+		io.WriteString(w, `{"results":[{"id":1,"media_type":"movie","title":"T","name":"T"}]}`)
 	})
 	calls := []struct {
 		name string
@@ -723,5 +723,33 @@ func TestAnEarlierFetchKeepsTheLaterAnswerThroughCapacityPressure(t *testing.T) 
 	<-done
 	if firstYear != "2020" {
 		t.Fatalf("the earlier fetch returned year %q, want the later 2020 kept through eviction pressure", firstYear)
+	}
+}
+
+func TestMultiSearchDropsRowsWithoutAMediaType(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"results":[{"id":7,"name":"Someone"},{"id":603,"media_type":"movie","title":"The Matrix"}]}`)
+	})
+	got, err := c.Search("x")
+	if err != nil || len(got) != 1 || got[0].ID != "movie/603" {
+		t.Fatalf("Search = %+v, %v; want only movie/603", got, err)
+	}
+}
+
+func TestYearIsTakenOnlyFromADigitYear(t *testing.T) {
+	for in, want := range map[string]string{"2013-04-01": "2013", "+123-04-01": "", "-123-04-01": "", "0000-00-00": "", "soon": ""} {
+		if got := year(in); got != want {
+			t.Errorf("year(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCheckSeasonComparesShowIDsNumerically(t *testing.T) {
+	body := []byte(`{"episodes":[{"show_id":1399,"episode_number":1}]}`)
+	if err := checkSeason("01399", 1)(body); err != nil {
+		t.Fatalf("checkSeason(01399) = %v, want the same show accepted", err)
+	}
+	if err := checkSeason("1400", 1)(body); err == nil {
+		t.Fatal("checkSeason accepted another show")
 	}
 }

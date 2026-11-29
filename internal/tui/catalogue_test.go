@@ -204,8 +204,9 @@ func TestSelectionKeepsANativeProviderRowUnresolved(t *testing.T) {
 	inner := &tvSearchStub{}
 	general, _ := wrapProviders(inner, provider.NewAnimeOnsen(), &config.Config{})
 	row := &media.SearchResult{ID: "movie/550", Title: "Not Listed Here", Type: media.Movie}
+	want := *row
 	got, _ := finishSelection(row, general)
-	if *got != *row {
+	if *got != want {
 		t.Fatalf("native row = %+v, want it unchanged", *got)
 	}
 }

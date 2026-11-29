@@ -64,6 +64,9 @@ func TestV4TokenGoesInHeaderNotURL(t *testing.T) {
 	c := New(token)
 	c.http.Transport = rt
 	c.Trending(media.Movie)
+	if len(rt.requests) == 0 {
+		t.Fatal("Trending sent no request")
+	}
 	r := rt.requests[0]
 	if r.Header.Get("Authorization") != "Bearer "+token {
 		t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
@@ -78,6 +81,9 @@ func TestV3KeyGoesInQuery(t *testing.T) {
 	c := New(testKey)
 	c.http.Transport = rt
 	c.Trending(media.Movie)
+	if len(rt.requests) == 0 {
+		t.Fatal("Trending sent no request")
+	}
 	if got := rt.requests[0].URL.Query().Get("api_key"); got != testKey {
 		t.Errorf("api_key = %q", got)
 	}

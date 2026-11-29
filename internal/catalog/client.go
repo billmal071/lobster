@@ -278,7 +278,11 @@ func (c *Client) Search(query string) ([]media.SearchResult, error) {
 	q := url.Values{}
 	q.Set("query", query)
 	q.Set("include_adult", "false")
-	return c.list("/search/multi", q, media.Movie)
+	body, err := c.get("/search/multi", q, checkList)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRows(body, media.Movie, true, func() string { return c.images() })
 }
 
 // Detail is ContentDetail plus the IMDb id TMDB links the title to.
@@ -406,7 +410,7 @@ func checkSeason(showID string, season int) func([]byte) error {
 			if e.SeasonNumber != nil && *e.SeasonNumber != season {
 				return errors.New("TMDB answered with an episode of a different season")
 			}
-			if e.ShowID != nil && strconv.Itoa(*e.ShowID) != showID {
+			if want, err := strconv.Atoi(showID); e.ShowID != nil && (err != nil || *e.ShowID != want) {
 				return errors.New("TMDB answered with an episode of a different show")
 			}
 		}
@@ -461,6 +465,12 @@ func checkList(body []byte) error {
 }
 
 func decodeList(body []byte, def media.MediaType, imageBase func() string) ([]media.SearchResult, error) {
+	return decodeRows(body, def, false, imageBase)
+}
+
+// decodeRows decodes list rows. A row without a media_type takes def, unless
+// typed is set: a multi search also returns people, whose rows carry none.
+func decodeRows(body []byte, def media.MediaType, typed bool, imageBase func() string) ([]media.SearchResult, error) {
 	rows, err := listRows(body)
 	if err != nil {
 		return nil, err
@@ -483,6 +493,9 @@ func decodeList(body []byte, def media.MediaType, imageBase func() string) ([]me
 		mt := def
 		switch row.MediaType {
 		case "":
+			if typed {
+				continue
+			}
 		case "movie":
 			mt = media.Movie
 		case "tv":
@@ -513,10 +526,8 @@ func decodeList(body []byte, def media.MediaType, imageBase func() string) ([]me
 
 func year(dates ...string) string {
 	for _, d := range dates {
-		if len(d) >= 4 {
-			if _, err := strconv.Atoi(d[:4]); err == nil {
-				return d[:4]
-			}
+		if len(d) >= 4 && d[:4] != "0000" && strings.Trim(d[:4], "0123456789") == "" {
+			return d[:4]
 		}
 	}
 	return ""
