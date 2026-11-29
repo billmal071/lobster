@@ -388,6 +388,8 @@ func fallbackRequest(content media.SearchResult, season, episode int, accept fun
 		Episode:   episode,
 		Quality:   cfgQuality(),
 		Owner:     owner,
+
+		YearRequired: content.FromCatalogue,
 	}
 }
 

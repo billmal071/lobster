@@ -104,6 +104,10 @@ type Request struct {
 	// Owner is the provider ID belongs to. It is asked for ID directly instead
 	// of searching by Title.
 	Owner provider.Provider
+	// YearRequired marks a request whose Year is the work's own and must be
+	// compared: with no Year, SameWork admits only the same ID, never a title
+	// match whose year cannot be checked.
+	YearRequired bool
 }
 
 // resolveWithProvider tries to resolve a stream using the given provider and
@@ -207,6 +211,9 @@ func Admits(c media.SearchResult, req Request) bool {
 func SameWork(c media.SearchResult, req Request) bool {
 	if req.ID != "" && c.ID == req.ID {
 		return true
+	}
+	if req.YearRequired && req.Year == "" {
+		return false
 	}
 	return Matches(c, req) && !yearsConflict(c.Year, req.Year)
 }

@@ -216,3 +216,25 @@ func TestYearlessCatalogueRowUsesTheDirectIDOfAProviderThatMintsTMDBIDsWhenDetai
 		t.Fatalf("identifyCatalogueRow = %+v, %v; want the direct ID with no year needed", got, err)
 	}
 }
+
+func TestYearlessDirectIDCatalogueRowIsDatedWhenTheCatalogueNamesItsYear(t *testing.T) {
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+	row := media.SearchResult{ID: "tv/37854", Title: "Some Show", Type: media.TV, FromCatalogue: true}
+	got, err := identifyCatalogueRow(mintingProvider{&stubProvider{}}, row)
+	if err != nil || got.Year != "2013" || got.ProviderID != "tv/37854" {
+		t.Fatalf("identifyCatalogueRow = %+v, %v; want the direct ID dated 2013", got, err)
+	}
+}
+
+func TestYearlessDirectIDCatalogueRowNeverRecoversOntoASameTitledSeriesOfUnknownYear(t *testing.T) {
+	url := catalogueHarness(t)
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	fb := newListingChainProvider(url)
+	fb.results[0].Year = "2020"
+	withFallbackChain(t, fb)
+	item := media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Type: media.TV}
+
+	if eps, err := tuiEpisodeListFallback(mintingProvider{&stubProvider{}}, item, 1); err == nil {
+		t.Fatalf("tuiEpisodeListFallback = %d episodes of a series whose year could not be compared", len(eps))
+	}
+}

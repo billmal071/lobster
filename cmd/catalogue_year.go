@@ -21,6 +21,9 @@ func identifyCatalogueRow(p provider.Provider, r media.SearchResult) (media.Sear
 	if catalog.MintsTMDBShapedIDs(p) {
 		// The provider's own IDs are the catalogue's, so no title match, and
 		// no year to tell remakes apart, is involved.
+		// Dating is best effort: the direct ID stands without it, but a
+		// year lets fallback recovery tell a remake from the work.
+		r = w.Dated(r)
 		r.ProviderID = ""
 		return w.ResolveRow(r), nil
 	}

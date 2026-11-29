@@ -356,3 +356,19 @@ func TestResolveWithProviderStreamsTheRequestedYearAmongSameTitledRows(t *testin
 		t.Fatalf("got %v / %v, want the 2013 film's stream", got, err)
 	}
 }
+
+func TestSameWorkRefusesATitleOnlyCandidateWhenTheRequiredYearIsUnknown(t *testing.T) {
+	c := media.SearchResult{ID: "x1", Title: "Some Show", Type: media.TV, Year: "2020"}
+	if SameWork(c, Request{ID: "tv/1", Title: "Some Show", MediaType: media.TV, YearRequired: true}) {
+		t.Fatal("SameWork admitted a candidate whose year cannot be compared")
+	}
+	if !SameWork(c, Request{ID: "tv/1", Title: "Some Show", MediaType: media.TV}) {
+		t.Fatal("SameWork refused a title match when no year was required")
+	}
+	if !SameWork(c, Request{ID: "tv/1", Title: "Some Show", Year: "2020", MediaType: media.TV, YearRequired: true}) {
+		t.Fatal("SameWork refused a dated match")
+	}
+	if !SameWork(media.SearchResult{ID: "tv/1"}, Request{ID: "tv/1", YearRequired: true}) {
+		t.Fatal("SameWork refused the same ID")
+	}
+}

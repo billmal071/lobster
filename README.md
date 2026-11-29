@@ -490,7 +490,10 @@ lists; title search needs the environment variable (see below).
   by title and year (`tbcpl`, `1shows.org` and `vidrock` take its TMDB ID
   as their own). The catalogue supplies lists and details, never streams.
   A catalogue title TMDB gives no release year for is not played or
-  downloaded, since a title alone cannot tell it from a same-titled remake. A
+  downloaded by a source that matches by title, since a title alone cannot
+  tell it from a same-titled remake. Sources that take its TMDB ID as their
+  own still play it, and if one cannot list its seasons, the fallback sources
+  are tried only with a known year, never on the title alone. A
   queued download of a catalogue title asks TMDB for its year when it starts. Resuming a catalogue title
   from history, which stores no year, opens the usual picker when the source
   lists that title, so you confirm which work it is. If the source lists none,

@@ -615,6 +615,8 @@ func contentRequest(content media.SearchResult) resolver.Request {
 		Title:     content.Title,
 		Year:      content.Year,
 		MediaType: content.Type,
+
+		YearRequired: content.FromCatalogue,
 	}
 }
 
