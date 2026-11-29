@@ -44,9 +44,7 @@ func TestTBCPLWatchNeedsNoCatalogForATMDBShapedID(t *testing.T) {
 	if !strings.Contains(stream.URL, "/tv/") {
 		t.Errorf("unexpected stream URL %q", stream.URL)
 	}
-	for _, path := range catalogHits {
-		if strings.Contains(path, "search") || strings.Contains(path, "/3/") {
-			t.Errorf("Watch asked the catalog: %s", path)
-		}
+	if len(catalogHits) != 0 {
+		t.Errorf("Watch asked the catalog: %v", catalogHits)
 	}
 }
