@@ -457,6 +457,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				alt, altSeasons, altSel := res.answer, res.answer.seasons, res.season
 				debugf("season %d recovered from %T", altSel.Number, alt.provider)
 				p, providerID, seasons, seasonsPartial = alt.provider, alt.id, altSeasons, alt.gap == gapShort
+				warnAdoptedSeasonGap(alt.seasonLookup, title)
 				// The season came out of this very list, so the lookup cannot
 				// miss; clamp anyway rather than index with -1.
 				if seasonIdx = seasonIndex(seasons, altSel.Number); seasonIdx < 0 {
@@ -588,6 +589,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				providerID = answer.hit.id
 				seasons = answer.hit.seasons
 				seasonsPartial = answer.hit.gap == gapShort
+				warnAdoptedSeasonGap(answer.hit.seasonLookup, title)
 				// The season came out of this very list, so the lookup
 				// cannot miss; clamp anyway rather than index with -1.
 				if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
@@ -1319,6 +1321,17 @@ func initDownloadManager(c *config.Config) (*dlmanager.Manager, func(), error) {
 	}
 
 	return mgr, cleanup, nil
+}
+
+// warnAdoptedSeasonGap says so when a recovery moved playback onto a chain
+// provider whose season list is a catalogue gap, the way the primary's own list
+// is warned about before recovery. The list is complete for what the provider
+// carries, so this is a warning and not a partial-season flag.
+func warnAdoptedSeasonGap(look seasonLookup, title string) {
+	if look.gap != gapCatalogue {
+		return
+	}
+	warnf("%s has no standalone release for some seasons of %q: %v", providerLabel(look.provider), title, look.err)
 }
 
 func warnShortList(sf episodeShortfall, p provider.Provider, season int, title string) {

@@ -1,0 +1,240 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"lobster/internal/media"
+	"lobster/internal/player"
+	"lobster/internal/provider"
+	"lobster/internal/resolver"
+)
+
+func askedCall(p *byIDLookup, call string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.asked {
+		if c == call {
+			return true
+		}
+	}
+	return false
+}
+
+// prefixWithReserve is one hit whose own list is a flagged prefix and whose
+// shared reserve holds a complete list for the same season.
+func prefixWithReserve() (*seasonHit, *byIDLookup) {
+	first := &byIDLookup{
+		stubProvider: &stubProvider{},
+		episodes:     map[string][]media.Episode{"f": oneEpisode("f-s1e1")},
+		errs:         map[string]error{"episodes:f": fmt.Errorf("%w: page 2 failed", provider.ErrIncompleteEpisodeList)},
+	}
+	reserved := &byIDLookup{
+		stubProvider: &stubProvider{},
+		seasons:      map[string][]media.Season{"r": seasonsOf(1)},
+		episodes:     map[string][]media.Episode{"r": oneEpisode("r-s1e1")},
+	}
+	res := &candidateReserve{provider: reserved, candidates: []reserveCandidate{{id: "r", title: "Show"}}}
+	hit := &seasonHit{seasonLookup: seasonLookup{provider: first, id: "f", kind: lookupListed, seasons: seasonsOf(1)}, reserve: res}
+	return hit, reserved
+}
+
+// A first-listed caller reads only the first answer, so a reserve whose answers
+// would follow a flagged prefix is not worth a lookup budget. A caller that
+// wants a confirmed list still needs it.
+func TestAReserveAfterAFlaggedPrefixIsAskedOnlyWhenAConfirmedListIsWanted(t *testing.T) {
+	cases := []struct {
+		pref      listPreference
+		wantAsked bool
+		wantLists int
+	}{
+		{firstListed, false, 1},
+		{confirmedElseFirst, true, 2},
+		{confirmedOnly, true, 2},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprint(c.pref), func(t *testing.T) {
+			hit, reserved := prefixWithReserve()
+			lists, _ := episodeListsFor([]*seasonHit{hit}, 1, c.pref)
+			if got := askedCall(reserved, "episodes:r"); got != c.wantAsked {
+				t.Fatalf("reserve asked = %v, want %v", got, c.wantAsked)
+			}
+			if len(lists) != c.wantLists || lists[0].hit != hit {
+				t.Fatalf("lists = %d, want %d led by the prefix", len(lists), c.wantLists)
+			}
+		})
+	}
+}
+
+// A reserve ordered before every answer can still supply the first one, so a
+// first-listed caller keeps asking it.
+func TestAReserveBeforeEveryAnswerIsStillAskedForAFirstListedCaller(t *testing.T) {
+	reserved := &byIDLookup{
+		stubProvider: &stubProvider{},
+		seasons:      map[string][]media.Season{"r": seasonsOf(1)},
+		episodes:     map[string][]media.Episode{"r": oneEpisode("r-s1e1")},
+	}
+	res := &candidateReserve{provider: reserved, candidates: []reserveCandidate{{id: "r", title: "Show"}}}
+	lacking := &byIDLookup{stubProvider: &stubProvider{}}
+	complete := &byIDLookup{stubProvider: &stubProvider{}, episodes: map[string][]media.Episode{"c": oneEpisode("c-s1e1")}}
+	h0 := &seasonHit{seasonLookup: seasonLookup{provider: lacking, id: "l", kind: lookupListed, seasons: seasonsOf(1)}, reserve: res}
+	h1 := &seasonHit{seasonLookup: seasonLookup{provider: complete, id: "c", kind: lookupListed, seasons: seasonsOf(1)}}
+	lists, _ := episodeListsFor([]*seasonHit{h0, h1}, 1, firstListed)
+	if !askedCall(reserved, "episodes:r") {
+		t.Fatal("reserve not asked, want it asked: it is ordered before the only answer")
+	}
+	if len(lists) != 2 || lists[0].hit.id != "r" {
+		t.Fatalf("lists = %d, first from %q; want the reserve's list ahead of the later hit", len(lists), lists[0].hit.id)
+	}
+}
+
+// The scan deadline passes while candidate b is being asked: candidate c must
+// not be started, a is still kept, and the scan is reported as unfinished.
+func TestProbeSeasonsStartsNoCandidateAfterTheDeadline(t *testing.T) {
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a", "b", "c"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(1), "b": seasonsOf(1, 2), "c": seasonsOf(2)},
+		slow:         map[string]time.Duration{"seasons:b": 400 * time.Millisecond},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	hits, failed := probeSeasons(ctx, p, resolver.Request{ID: "x/1", Title: "Show", MediaType: media.TV}, []int{2})
+	if got := hitIDs(hits); !reflect.DeepEqual(got, []string{"a"}) || !failed {
+		t.Fatalf("hits = %v, failed = %v; want [a] kept and the scan flagged unfinished", got, failed)
+	}
+	time.Sleep(50 * time.Millisecond) // a call started past the deadline would have been recorded by now
+	if askedCall(p, "seasons:c") {
+		t.Fatalf("calls = %v, want c left unasked after the deadline", p.asked)
+	}
+}
+
+// Candidates left once nothing is outstanding are not a deadline: no failure.
+func TestProbeSeasonsIsNotUnfinishedWhenTheDeadlineHoldsOut(t *testing.T) {
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a", "b"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(1), "b": seasonsOf(1, 2)},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	hits, failed := probeSeasons(ctx, p, resolver.Request{ID: "x/1", Title: "Show", MediaType: media.TV}, []int{2})
+	if got := hitIDs(hits); !reflect.DeepEqual(got, []string{"b", "a"}) || failed {
+		t.Fatalf("hits = %v, failed = %v; want [b a] and a finished scan", got, failed)
+	}
+}
+
+// A yearless first candidate is still the work later ones are judged against:
+// the ref's own title fits both editions, the kept one's does not.
+func TestProbeSeasonsKeepsToTheFirstKeptTitleWhenItHasNoYear(t *testing.T) {
+	edition := func(id, title string) media.SearchResult {
+		return media.SearchResult{ID: id, Title: title, Type: media.TV}
+	}
+	req := resolver.Request{ID: "x/1", Title: "The Office", MediaType: media.TV}
+	cases := []struct {
+		name    string
+		results []media.SearchResult
+		seasons map[string][]media.Season
+		wantIDs []string
+	}{
+		{
+			"a sibling edition is not the kept work",
+			[]media.SearchResult{edition("us", "The Office (US)"), edition("uk", "The Office (UK)")},
+			map[string][]media.Season{"us": seasonsOf(1), "uk": seasonsOf(1, 2)},
+			[]string{"us"},
+		},
+		{
+			"the unqualified title still supplies the kept work's other season",
+			[]media.SearchResult{edition("plain", "The Office"), edition("us", "The Office (US)")},
+			map[string][]media.Season{"plain": seasonsOf(1), "us": seasonsOf(1, 2)},
+			[]string{"us", "plain"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &byIDLookup{stubProvider: &stubProvider{}, results: c.results, seasons: c.seasons}
+			hits, _ := probeSeasons(context.Background(), p, req, []int{1, 2})
+			if got := hitIDs(hits); !reflect.DeepEqual(got, c.wantIDs) {
+				t.Fatalf("candidates kept = %v, want %v", got, c.wantIDs)
+			}
+			for _, h := range hits {
+				if h.reserve == nil {
+					continue
+				}
+				for _, rc := range h.reserve.candidates {
+					if rc.id == "uk" {
+						t.Fatalf("reserve holds %q, want the other edition excluded", rc.id)
+					}
+				}
+			}
+		})
+	}
+}
+
+func catalogueGappedFallback(t *testing.T, seasons ...int) {
+	t.Helper()
+	fb := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(seasons...)},
+		episodes:     map[string][]media.Episode{"a": oneEpisode("a-e1")},
+		errs:         map[string]error{"seasons:a": gapErr()},
+	}
+	hostileEnv(t)
+	chainOf(t, fb)
+}
+
+func seasonGapWarnings(warnings []string) []string {
+	var out []string
+	for _, w := range warnings {
+		if strings.Contains(w, "has no standalone release for some seasons") {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// The primary lists a season list that lacks the requested season; the chain
+// supplies it from a list with a catalogue gap. Playback moves onto that list,
+// so the gap is said out loud.
+func TestResolveAndPlayWarnsWhenSeasonRecoveryAdoptsAGappedList(t *testing.T) {
+	warnings := captureWarnings(t)
+	catalogueGappedFallback(t, 1, 3)
+	playStreamHarness(t, &stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 100}})
+	primary := &stubProvider{seasons: seasonsOf(1), episodes: oneEpisode("p-e1")}
+	_ = resolveAndPlay(primary, media.SearchResult{ID: "x/1", Title: "Show", Type: media.TV}, 3, 1)
+	if got := seasonGapWarnings(*warnings); len(got) != 1 {
+		t.Fatalf("warnings = %q, want one season-gap warning for the adopted list", *warnings)
+	}
+}
+
+// The primary lists the season but cannot list its episodes; the chain's
+// provider can, from a season list with a catalogue gap.
+func TestResolveAndPlayWarnsWhenEpisodeRecoveryAdoptsAGappedList(t *testing.T) {
+	warnings := captureWarnings(t)
+	catalogueGappedFallback(t, 1, 3)
+	playStreamHarness(t, &stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 100}})
+	primary := &stubProvider{seasons: seasonsOf(1, 2), episodesErr: errBoom}
+	_ = resolveAndPlay(primary, media.SearchResult{ID: "x/1", Title: "Show", Type: media.TV}, 1, 1)
+	if got := seasonGapWarnings(*warnings); len(got) != 1 {
+		t.Fatalf("warnings = %q, want one season-gap warning for the adopted list", *warnings)
+	}
+}
+
+func TestWarnAdoptedSeasonGapIsSilentUnlessTheListHasACatalogueGap(t *testing.T) {
+	warnings := captureWarnings(t)
+	for _, gap := range []listGap{gapNone, gapShort} {
+		warnAdoptedSeasonGap(seasonLookup{provider: &stubProvider{}, gap: gap, err: errBoom}, "Show")
+	}
+	if len(*warnings) != 0 {
+		t.Fatalf("warnings = %q, want none for a list without a catalogue gap", *warnings)
+	}
+	warnAdoptedSeasonGap(seasonLookup{provider: &stubProvider{}, gap: gapCatalogue, err: gapErr()}, "Show")
+	if got := seasonGapWarnings(*warnings); len(got) != 1 || !strings.Contains(got[0], `"Show"`) {
+		t.Fatalf("warnings = %q, want one naming the show", *warnings)
+	}
+}

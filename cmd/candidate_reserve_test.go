@@ -35,7 +35,9 @@ func (b *byIDLookup) GetSeasons(id string) ([]media.Season, error) {
 	b.asked = append(b.asked, "seasons:"+id)
 	err, transient := b.once["seasons:"+id]
 	delete(b.once, "seasons:"+id)
+	d := b.slow["seasons:"+id]
 	b.mu.Unlock()
+	time.Sleep(d)
 	if transient {
 		return nil, err
 	}

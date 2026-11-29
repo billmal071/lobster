@@ -158,7 +158,7 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 			}
 			alts = append(held, alts...)
 		}
-		lists, listFailed := episodeLists(alts, wantSeason)
+		lists, listFailed := episodeListsFor(alts, wantSeason, firstListed)
 		fallbackFailed = len(lists) == 0 && (scanFailed || listFailed)
 		if len(lists) > 0 {
 			a := lists[0]
@@ -611,7 +611,7 @@ func fallbackEpisodeList(primary provider.Provider, content media.SearchResult, 
 	if pref == firstListed {
 		return firstEpisodeList(hits, seasonNumber)
 	}
-	lists, _ := episodeLists(hits, seasonNumber)
+	lists, _ := episodeListsFor(hits, seasonNumber, pref)
 	if a := firstConfirmed(lists); a != nil || pref == confirmedOnly {
 		return a
 	}
@@ -743,14 +743,14 @@ type episodeAnswer struct {
 }
 
 func firstEpisodeList(hits []*seasonHit, wantSeason int) *episodeAnswer {
-	if lists, _ := episodeLists(hits, wantSeason); len(lists) > 0 {
+	if lists, _ := episodeListsFor(hits, wantSeason, firstListed); len(lists) > 0 {
 		return lists[0]
 	}
 	return nil
 }
 
 func confirmedEpisodeList(hits []*seasonHit, scanFailed bool, season int, title string) (*episodeAnswer, error) {
-	lists, listFailed := episodeLists(hits, season)
+	lists, listFailed := episodeListsFor(hits, season, confirmedOnly)
 	if a := firstConfirmed(lists); a != nil {
 		return a, nil
 	}
@@ -772,7 +772,20 @@ func confirmedEpisodeList(hits []*seasonHit, scanFailed bool, season int, title 
 // timeout, is minutes of silence on a degraded chain, and `episodes` exists so
 // an agent is never left waiting. The result is in provider order, so it does
 // not depend on which provider was quickest.
+//
+// It is episodeListsFor for a caller that may want a confirmed list, which is
+// the preference that asks every reserve it might need.
 func episodeLists(hits []*seasonHit, wantSeason int) ([]*episodeAnswer, bool) {
+	return episodeListsFor(hits, wantSeason, confirmedElseFirst)
+}
+
+// episodeListsFor is episodeLists for a caller with a list preference. A
+// first-listed caller reads only the first answer, so a reserve whose answers
+// would follow one already in hand, a flagged prefix included, is not asked: it
+// could only cost a further lookup budget. A reserve ordered before every
+// answer still is, and a caller that prefers or requires a confirmed list keeps
+// the confirmation checks.
+func episodeListsFor(hits []*seasonHit, wantSeason int, pref listPreference) ([]*episodeAnswer, bool) {
 	if len(hits) == 0 {
 		return nil, false
 	}
@@ -833,6 +846,11 @@ func episodeLists(hits []*seasonHit, wantSeason int) ([]*episodeAnswer, bool) {
 		if slices.ContainsFunc(answers, func(a *episodeAnswer) bool {
 			return a != nil && a.hit.reserve == r && !a.shortfall.mayBeTruncated()
 		}) {
+			continue
+		}
+		// Answers from this hit or an earlier one come before everything this
+		// reserve could add, and a first-listed caller reads only the first.
+		if pref == firstListed && slices.ContainsFunc(answers[:i+1], func(a *episodeAnswer) bool { return a != nil }) {
 			continue
 		}
 		// A complete list from an earlier hit outranks anything this reserve
@@ -977,7 +995,9 @@ type reserveCandidate struct {
 // a season in wants the ones kept so far lack or whose list was cut short. Once
 // one is kept, a later candidate is considered only when resolver.ConfidentMatch
 // takes it for the same work as both the ref and the first kept candidate (a kept
-// candidate's year never widens the ref's). The
+// candidate's year never widens the ref's, and its title is the one later
+// candidates must fit even when it has no year). A candidate not yet asked when
+// ctx expires is left unasked and failed is set. The
 // same-work candidates it does not keep, probed or not, go to the kept hits'
 // shared reserve. failed is true when any lookup errored or timed out rather than answering,
 // whichever candidates were kept, and when a list that lacks a season in wants
@@ -1027,6 +1047,15 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			debugf("episodes: fallback %T candidate %q (%s, ID: %s) is not the work already kept, skipping", p, c.Title, c.Year, c.ID)
 			continue
 		}
+		// Past the deadline no further candidate is asked: the call would start
+		// a provider request after the scan has given up, and an unasked
+		// candidate is not a negative answer. The hits kept so far stand, and
+		// the scan is reported as unfinished.
+		if ctx.Err() != nil {
+			debugf("episodes: fallback %T scan deadline passed before candidate %q (ID: %s) was asked", p, c.Title, c.ID)
+			failed = true
+			break
+		}
 		seasons, err := seasonsWithContext(ctx, p, c.ID)
 		look := classifySeasonLookup(seasons, err)
 		switch look.kind {
@@ -1036,8 +1065,16 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		case lookupListed:
 			look.provider, look.id = p, c.ID
 			listed := &seasonHit{seasonLookup: look, title: c.Title}
-			if len(hits) == 0 && c.Year != "" {
-				sameWork.Year = c.Year
+			// The first kept candidate is the work later ones are judged
+			// against, whether or not it carries a year. Its title is what
+			// keeps sibling editions ("The Office (US)" and "(UK)") apart when
+			// the ref's own title fits both; its year narrows the window only
+			// when it has one.
+			if len(hits) == 0 {
+				sameWork.Title = c.Title
+				if c.Year != "" {
+					sameWork.Year = c.Year
+				}
 			}
 			if listsEverySeason(seasons, wants) {
 				for j, later := range candidates[i+1:] {
