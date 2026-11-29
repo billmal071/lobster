@@ -148,10 +148,15 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 		alts, scanFailed := src.alts, src.scanFailed
 		if src.fromPrimary {
 			alts, scanFailed = fallbackSeasonScan(primary, seasonRequest(r), []int{wantSeason})
-		} else if src.reserve != nil {
-			// The selected hit is not asked again, but its provider's reserve
-			// candidates are the same work and may list what it could not.
-			alts = append([]*seasonHit{{reserve: src.reserve}}, alts...)
+		} else if len(src.reserves) > 0 {
+			// The selected hit is not asked again, but the reserve candidates
+			// of it and of the hits ranked before it are the same work and may
+			// list what it could not.
+			held := make([]*seasonHit, 0, len(src.reserves)+len(alts))
+			for _, r := range src.reserves {
+				held = append(held, &seasonHit{reserve: r})
+			}
+			alts = append(held, alts...)
 		}
 		lists, listFailed := episodeLists(alts, wantSeason)
 		fallbackFailed = len(lists) == 0 && (scanFailed || listFailed)
@@ -564,9 +569,10 @@ type seasonAnswer struct {
 	scanFailed bool
 	// primaryLacks reports that the primary answered without this season.
 	primaryLacks bool
-	// reserve is the selected fallback hit's same-work candidates it did not
-	// keep, for recovering episodes the hit itself cannot list.
-	reserve *candidateReserve
+	// reserves are the same-work candidates the selected fallback hit and the
+	// hits ranked before it did not keep, for recovering episodes the selected
+	// hit itself cannot list.
+	reserves []*candidateReserve
 }
 
 // seasonRequest is the ref as the resolver sees it: the ID/Title/Year all

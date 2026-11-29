@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"slices"
 
 	"lobster/internal/media"
 	"lobster/internal/provider"
@@ -101,8 +102,16 @@ func combineLists(primary seasonLookup, hits []*seasonHit, scanFailed bool, want
 	for i, h := range hits {
 		if sel, ok := pickSeason(h.seasons, want); ok {
 			lacks := primary.kind == lookupAbsent || (primary.kind == lookupListed && primary.gap != gapShort)
+			// Earlier hits lacked the season, but their reserves hold other
+			// candidates of the same work that may list it and its episodes.
+			var reserves []*candidateReserve
+			for _, e := range hits[:i+1] {
+				if e.reserve != nil && !slices.Contains(reserves, e.reserve) {
+					reserves = append(reserves, e.reserve)
+				}
+			}
 			return seasonResolution{verdict: seasonFound, season: sel, answer: seasonAnswer{
-				seasonLookup: h.seasonLookup, alts: hits[i+1:], scanFailed: scanFailed, primaryLacks: lacks, reserve: h.reserve,
+				seasonLookup: h.seasonLookup, alts: hits[i+1:], scanFailed: scanFailed, primaryLacks: lacks, reserves: reserves,
 			}}
 		}
 	}

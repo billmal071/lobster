@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"lobster/internal/config"
 	"lobster/internal/media"
 	"lobster/internal/provider"
 )
@@ -137,6 +138,9 @@ func TestBatchRejectsAPrefixFromAProbeFailure(t *testing.T) {
 
 func eztvPrimaryFromBase(t *testing.T, torrents string) (*provider.EZTV, *int32) {
 	t.Helper()
+	// The fixture serves the keyless show page for /tv/; a TMDB key in the
+	// developer's environment would send lookups down the keyed path instead.
+	t.Setenv(config.TMDBKeyEnv, "")
 	var apiHits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

@@ -196,3 +196,36 @@ func TestAReserveStopsAskingOnceItsDeadlineHasPassed(t *testing.T) {
 		}
 	}
 }
+
+// A later provider's hit is selected for the season, but cannot list its
+// episodes; an earlier provider that lacked the season still holds a same-work
+// candidate (its season lookup failed transiently) that can. The earlier
+// provider's reserve must stay available for recovery.
+func TestEpisodesRecoversFromAnEarlierProvidersReserveWhenALaterHitIsSelected(t *testing.T) {
+	hostileEnv(t)
+	early := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      []media.SearchResult{titled("a1", ""), titled("a2", "")},
+		seasons:      map[string][]media.Season{"a1": seasonsOf(1), "a2": seasonsOf(1, 2)},
+		episodes:     map[string][]media.Episode{"a2": oneEpisode("a2-s2e1")},
+		once:         map[string]error{"seasons:a2": errBoom},
+	}
+	late := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      []media.SearchResult{titled("b", "")},
+		seasons:      map[string][]media.Season{"b": seasonsOf(1, 2)},
+	}
+	chainOf(t, early, late)
+	buf := captureAgentOut(t)
+	primary := &stubProvider{seasonsErr: provider.ErrNoResults}
+	withBase(t, "eztv")
+	withStubProvider(t, primary)
+	withStubProviderBase(t, primary, "eztv")
+	withEpisodesFlags(t, tvRef(t, ""), 2)
+	if err := episodesRun(episodesCmd, nil); err != nil {
+		t.Fatalf("episodesRun: %v, want a2's season 2 list from the earlier provider's reserve", err)
+	}
+	if !strings.Contains(buf.String(), `"number":1`) && !strings.Contains(buf.String(), `"number": 1`) {
+		t.Fatalf("output = %s, want one episode", buf.String())
+	}
+}
