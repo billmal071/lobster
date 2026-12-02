@@ -52,7 +52,10 @@ func TestAKeptEntrysYearDoesNotWidenTheRefsYearWindow(t *testing.T) {
 		episodes:     map[string][]media.Episode{"c": oneEpisode("c-s2e1")},
 	}
 	req := resolver.Request{ID: "x/1", Title: "Some Show", Year: "2015", MediaType: media.TV}
-	hits, _ := probeSeasons(t.Context(), p, req, []int{1, 2})
+	hits, failed := probeSeasons(t.Context(), p, req, []int{1, 2})
+	if failed || len(hits) == 0 || hits[0].id != "a" {
+		t.Fatalf("hits = %v, failed = %v; want a kept by a scan that did not fail", hitIDs(hits), failed)
+	}
 	for _, h := range hits {
 		if h.id == "c" {
 			t.Fatalf("kept %q: the 2017 entry is not the 2015 work", h.id)
