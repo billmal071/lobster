@@ -63,8 +63,11 @@ func TestAReserveAfterAFlaggedPrefixIsAskedOnlyWhenAConfirmedListIsWanted(t *tes
 			if got := askedCall(reserved, "episodes:r"); got != c.wantAsked {
 				t.Fatalf("reserve asked = %v, want %v", got, c.wantAsked)
 			}
-			if len(lists) != c.wantLists || lists[0].hit != hit {
-				t.Fatalf("lists = %d, want %d led by the prefix", len(lists), c.wantLists)
+			if len(lists) != c.wantLists {
+				t.Fatalf("lists = %d, want %d", len(lists), c.wantLists)
+			}
+			if lists[0].hit != hit {
+				t.Fatalf("first list from %q, want the prefix", lists[0].hit.id)
 			}
 		})
 	}
@@ -87,8 +90,11 @@ func TestAReserveBeforeEveryAnswerIsStillAskedForAFirstListedCaller(t *testing.T
 	if !askedCall(reserved, "episodes:r") {
 		t.Fatal("reserve not asked, want it asked: it is ordered before the only answer")
 	}
-	if len(lists) != 2 || lists[0].hit.id != "r" {
-		t.Fatalf("lists = %d, first from %q; want the reserve's list ahead of the later hit", len(lists), lists[0].hit.id)
+	if len(lists) != 2 {
+		t.Fatalf("lists = %d, want 2", len(lists))
+	}
+	if lists[0].hit.id != "r" {
+		t.Fatalf("first list from %q; want the reserve's list ahead of the later hit", lists[0].hit.id)
 	}
 }
 
