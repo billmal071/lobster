@@ -45,7 +45,7 @@ func (m AppModel) redrawPosterCmd(headerH, tabBarH int) tea.Cmd {
 	if m.out == nil || !m.posterVisible() || m.posterB64 == "" {
 		return nil
 	}
-	lm := computeLayout(m.width, m.height, headerH, tabBarH, m.isSearching, m.posterImgW, m.posterImgH)
+	lm := m.layout(headerH, tabBarH)
 	seq := poster.PositionedImage(lm.bandRow, lm.bandCol, lm.posterCols, lm.posterRows, m.posterB64)
 	key := m.posterKey()
 	return tea.Tick(16*time.Millisecond, func(time.Time) tea.Msg {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"lobster/internal/catalog"
 	"lobster/internal/config"
@@ -302,5 +303,35 @@ func TestNoticeStaysVisibleBesideAToastOrError(t *testing.T) {
 		if !strings.Contains(m.View(), "TMDB key rejected") {
 			t.Errorf("%s: the fallback notice is hidden", name)
 		}
+	}
+}
+
+func narrowView(fromCatalogue bool) (AppModel, []string) {
+	rows := []media.SearchResult{{ID: "movie/603", Title: "The Matrix", FromCatalogue: fromCatalogue}}
+	m := AppModel{list: list.New(nil, list.NewDefaultDelegate(), 10, 10), activeTab: tabMovies, width: 60, height: 30, results: rows}
+	return m, strings.Split(ansi.Strip(m.View()), "\n")
+}
+
+func TestAttributionWrapsWithinANarrowTerminal(t *testing.T) {
+	m, lines := narrowView(true)
+	var words []string
+	for _, l := range lines {
+		if strings.Contains(l, "TMDB") {
+			if w := ansi.StringWidth(strings.TrimRight(l, " ")); w > m.width+2*docMarginH {
+				t.Errorf("attribution line is %d columns in a %d-column terminal: %q", w, m.width+2*docMarginH, l)
+			}
+			words = append(words, strings.Fields(l)...)
+		}
+	}
+	if got := strings.Join(words, " "); got != catalog.Attribution {
+		t.Fatalf("attribution reads %q, want %q", got, catalog.Attribution)
+	}
+}
+
+func TestWrappedAttributionTakesItsRowsFromTheBrowseArea(t *testing.T) {
+	_, plain := narrowView(false)
+	_, attributed := narrowView(true)
+	if len(attributed) != len(plain) {
+		t.Fatalf("view is %d rows with the attribution and %d without", len(attributed), len(plain))
 	}
 }

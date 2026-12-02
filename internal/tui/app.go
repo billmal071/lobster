@@ -200,6 +200,21 @@ func showsCatalogueRows(rows []media.SearchResult) bool {
 
 // showsCatalogueData reports whether what is on screen came from TMDB: a
 // catalogue row, or the TMDB details of a row the provider listed itself.
+func (m AppModel) layout(headerH, tabBarH int) layoutMetrics {
+	height := m.height
+	if a := m.attributionLines(); a != "" {
+		height -= lipgloss.Height(a) - 1
+	}
+	return computeLayout(m.width, height, headerH, tabBarH, m.isSearching, m.posterImgW, m.posterImgH)
+}
+
+func (m AppModel) attributionLines() string {
+	if m.activeTab == tabDownloads || !m.showsCatalogueData() {
+		return ""
+	}
+	return lipgloss.NewStyle().Width(m.width).Foreground(lipgloss.Color("#6272A4")).Render(catalog.Attribution)
+}
+
 func (m AppModel) showsCatalogueData() bool {
 	if showsCatalogueRows(m.results) {
 		return true
@@ -655,7 +670,7 @@ func (m AppModel) View() string {
 
 	headerH := lipgloss.Height(header)
 	tabBarH := lipgloss.Height(tabBar)
-	lm := computeLayout(m.width, m.height, headerH, tabBarH, m.isSearching, m.posterImgW, m.posterImgH)
+	lm := m.layout(headerH, tabBarH)
 
 	var mainContent string
 	if m.activeTab == tabDownloads {
@@ -672,9 +687,9 @@ func (m AppModel) View() string {
 		Padding(0, 2)
 
 	// The TMDB attribution accompanies catalogue rows whatever the footer shows.
-	var attribution string
-	if m.activeTab != tabDownloads && m.showsCatalogueData() {
-		attribution = lipgloss.NewStyle().Foreground(lipgloss.Color("#6272A4")).Render(catalog.Attribution) + "\n"
+	attribution := m.attributionLines()
+	if attribution != "" {
+		attribution += "\n"
 	}
 	// A fallback notice likewise stays up beside a toast or error.
 	var notice string
@@ -869,7 +884,7 @@ func (m AppModel) tabTitle(t tab) string {
 }
 
 func (m AppModel) renderBrowseContent(headerH, tabBarH int) string {
-	lm := computeLayout(m.width, m.height, headerH, tabBarH, m.isSearching, m.posterImgW, m.posterImgH)
+	lm := m.layout(headerH, tabBarH)
 
 	// ----- Hero band (poster box + detail text), full width -----
 	band := m.renderHeroBand(lm)
