@@ -189,15 +189,6 @@ func finishSelection(r *media.SearchResult, p provider.Provider) (*media.SearchR
 	return r, unwrapProvider(p)
 }
 
-func showsCatalogueRows(rows []media.SearchResult) bool {
-	for _, r := range rows {
-		if r.FromCatalogue {
-			return true
-		}
-	}
-	return false
-}
-
 // showsCatalogueData reports whether what is on screen came from TMDB: a
 // catalogue row, or the TMDB details of a row the provider listed itself.
 func (m AppModel) layout(headerH, tabBarH int) layoutMetrics {
@@ -216,7 +207,7 @@ func (m AppModel) attributionLines() string {
 }
 
 func (m AppModel) showsCatalogueData() bool {
-	if showsCatalogueRows(m.results) {
+	if catalog.HasCatalogueRows(m.results) {
 		return true
 	}
 	if m.currentDetail == nil || m.currentItem == nil || !catalog.IsID(m.currentItem.ID) {

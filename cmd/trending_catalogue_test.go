@@ -187,3 +187,36 @@ func TestTrendingPlaysAProviderRowWithoutResolvingIt(t *testing.T) {
 		t.Fatalf("played %+v, want the provider's row untouched", played)
 	}
 }
+
+func TestTrendingAndRecentPrintTheTMDBAttributionOnlyForCatalogueLists(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{"catalogue list", "abc", true},
+		{"provider list", "", false},
+	}
+	for _, c := range cases {
+		for name, run := range map[string]func(*cobra.Command, []string) error{"trending": trendingRun, "recent": recentRun} {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				catalogueFixture(t, c.key, func(rw http.ResponseWriter, r *http.Request) {
+					io.WriteString(rw, `{"results":[{"id":603,"title":"The Matrix","release_date":"1999-03-30"}]}`)
+				})
+				prevProv, prevSel, prevPlay := agentProvider, selectItem, playSelected
+				t.Cleanup(func() { agentProvider, selectItem, playSelected = prevProv, prevSel, prevPlay })
+				agentProvider = func() provider.Provider { return &tvSearchProvider{} }
+				selectItem = func(string, []string) (int, error) { return 0, nil }
+				playSelected = func(provider.Provider, media.SearchResult, int, int) error { return nil }
+				out := captureStdout(t)
+
+				if err := run(nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(out(), catalog.Attribution); got != c.want {
+					t.Fatalf("attribution printed = %v, want %v (stdout %q)", got, c.want, out())
+				}
+			})
+		}
+	}
+}

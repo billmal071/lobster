@@ -88,7 +88,8 @@ func resolveCatalogueRow(p provider.Provider, r media.SearchResult) media.Search
 }
 
 // listResults reads the trending or recent list from the TMDB catalogue when
-// tmdb_api_key is set, and from p otherwise or when the catalogue fails.
+// tmdb_api_key is set, and from p otherwise or when the catalogue fails. It
+// prints the TMDB attribution when any row came from the catalogue.
 func listResults(p provider.Provider, mt media.MediaType, recent bool) ([]media.SearchResult, error) {
 	var client *catalog.Client
 	if cfg != nil {
@@ -104,6 +105,9 @@ func listResults(p provider.Provider, mt media.MediaType, recent bool) ([]media.
 	}
 	if n := cp.TakeNotice(); n != "" {
 		warnf("%s", n)
+	}
+	if catalog.HasCatalogueRows(results) {
+		fmt.Println(catalog.Attribution)
 	}
 	return results, err
 }

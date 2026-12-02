@@ -178,6 +178,15 @@ type resolveKey struct {
 	mt              media.MediaType
 }
 
+func HasCatalogueRows(rows []media.SearchResult) bool {
+	for _, r := range rows {
+		if r.FromCatalogue {
+			return true
+		}
+	}
+	return false
+}
+
 func MintsTMDBShapedIDs(p provider.Provider) bool {
 	m, ok := p.(interface{ MintsTMDBShapedIDs() bool })
 	return ok && m.MintsTMDBShapedIDs()
