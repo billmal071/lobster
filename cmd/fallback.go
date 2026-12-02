@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"lobster/internal/catalog"
 	"lobster/internal/config"
 	"lobster/internal/dlmanager"
 	"lobster/internal/media"
@@ -559,7 +558,7 @@ func makeStreamResolver(primary provider.Provider) dlmanager.StreamResolver {
 		// torrent sources are left out of the race: the queue cannot open a
 		// magnet (streamToResultChecked), so one winning would fail the
 		// download while a scraper that could have served it was abandoned.
-		content, err := datedCatalogueRow(catalog.Wrap(primary, configuredCatalogClient(), catalog.General),
+		_, content, err := datedCatalogueRow(primary,
 			media.SearchResult{ID: req.MediaID, Title: req.Title, Year: req.Year, Type: mt, FromCatalogue: req.FromCatalogue})
 		if err != nil {
 			return nil, err
