@@ -510,7 +510,8 @@ lists; title search needs the environment variable (see below).
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. The
 TUI shows this notice in its footer while a list from the catalogue is on
-screen. TMDB's terms allow non-commercial use only and require you to use your
+screen, and `lobster trending` and `lobster recent` print it above a list from
+the catalogue. TMDB's terms allow non-commercial use only and require you to use your
 own key; read them at https://www.themoviedb.org/api-terms-of-use before
 enabling this.
 
