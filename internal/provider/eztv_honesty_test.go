@@ -315,7 +315,7 @@ func TestEZTVAWalkThatNeverFetchedIsNotAbsence(t *testing.T) {
 	var hits int32
 	eztvPagedServer(t, &hits, true, 0, 0)
 	old := eztvBudget
-	eztvBudget = time.Nanosecond
+	eztvBudget = -time.Second // a deadline already in the past, whatever the clock resolution
 	t.Cleanup(func() { eztvBudget = old })
 	_, err := NewEZTV().GetSeasons("eztv/1")
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNotCarried) {
