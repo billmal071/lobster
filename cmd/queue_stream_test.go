@@ -137,3 +137,25 @@ func TestMakeStreamResolverPlaysAYearlessCatalogueRowFromAPrimaryThatMintsTMDBID
 		t.Fatalf("result = %+v, want the primary's stream for its own ID", res)
 	}
 }
+
+func TestMakeStreamResolverNeverDownloadsASameTitledFallbackForAYearlessRowItsTMDBIDPrimaryCannotServe(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{Base: "vidrock", Quality: "1080"}
+	t.Cleanup(func() { cfg = prev })
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusPartialContent) }))
+	t.Cleanup(cdn.Close)
+	primary := &mintingStreamProvider{}
+	for _, year := range []string{"", "2020"} {
+		withRecordingFallbackChain(t, &magnetProvider{
+			stubStreamProvider: stubStreamProvider{stream: &media.Stream{URL: cdn.URL + "/remake.m3u8"}},
+			results:            []media.SearchResult{{ID: "fb/show", Title: "Show", Year: year, Type: media.TV}},
+		})
+
+		res, err := makeStreamResolver(primary)(dlmanager.ResolveRequest{MediaID: "tv/1396", Title: "Show", MediaType: "tv", Season: 1, Episode: 2, FromCatalogue: true})
+		if err == nil {
+			t.Fatalf("fallback row dated %q: downloaded %+v for a yearless catalogue row", year, res)
+		}
+	}
+}
