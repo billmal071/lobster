@@ -1,10 +1,12 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,11 +16,21 @@ import (
 
 func TestEZTVGapErrorsAreCatalogueVerdicts(t *testing.T) {
 	p := eztvServeBody(t, eztvEpisodesBody([2]int{5, 1}, [2]int{5, 3}, [2]int{7, 1}))
-	if _, err := p.GetEpisodes("eztv/1", "5"); !errors.Is(err, ErrNotCarried) {
-		t.Errorf("GetEpisodes gap err = %v, want it to wrap ErrNotCarried", err)
+	eps, err := p.GetEpisodes("eztv/1", "5")
+	var epNums []int
+	for _, e := range eps {
+		epNums = append(epNums, e.Number)
 	}
-	if _, err := p.GetSeasons("eztv/1"); !errors.Is(err, ErrNotCarried) {
-		t.Errorf("GetSeasons gap err = %v, want it to wrap ErrNotCarried", err)
+	if !reflect.DeepEqual(epNums, []int{1, 3}) || !IsCatalogueGap(err) {
+		t.Errorf("GetEpisodes = %v, err = %v; want [1 3] with a catalogue-gap error", epNums, err)
+	}
+	seasons, err := p.GetSeasons("eztv/1")
+	var seasonNums []int
+	for _, s := range seasons {
+		seasonNums = append(seasonNums, s.Number)
+	}
+	if !reflect.DeepEqual(seasonNums, []int{5, 7}) || !IsCatalogueGap(err) {
+		t.Errorf("GetSeasons = %v, err = %v; want [5 7] with a catalogue-gap error", seasonNums, err)
 	}
 }
 
@@ -130,11 +142,8 @@ func eztvFiveShowServerGated(t *testing.T, delay time.Duration, hang bool, gate 
 		}
 	}))
 	t.Cleanup(srv.Close)
-	old := eztvBase
-	eztvBase = srv.URL
-	t.Cleanup(func() { eztvBase = old })
 	p := NewEZTV().AsPrimary()
-	p.tmdbBaseURL = srv.URL
+	p.SetBaseURLs(srv.URL, srv.URL)
 	return p, perID
 }
 
@@ -152,7 +161,6 @@ func TestEZTVProbeRunsAtMostThreeAtATime(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(releaseAll)
 	gate := func() {
 		entered <- struct{}{}
 		select {
@@ -161,6 +169,7 @@ func TestEZTVProbeRunsAtMostThreeAtATime(t *testing.T) {
 		}
 	}
 	p, _ := eztvFiveShowServerGated(t, 0, false, gate, &inflight, &peak)
+	t.Cleanup(releaseAll)
 	type outcome struct {
 		n   int
 		err error
@@ -303,14 +312,17 @@ func TestEZTVAbsenceMessageIsScopedToStandaloneReleases(t *testing.T) {
 }
 
 func TestEZTVAWalkThatNeverFetchedIsNotAbsence(t *testing.T) {
-	p := eztvServeBody(t, eztvEpisodesBody([2]int{1, 1}))
+	var hits int32
+	eztvPagedServer(t, &hits, true, 0, 0)
 	old := eztvBudget
 	eztvBudget = time.Nanosecond
 	t.Cleanup(func() { eztvBudget = old })
-	time.Sleep(time.Millisecond)
-	_, err := p.GetSeasons("eztv/1")
-	if err == nil || errors.Is(err, ErrNotCarried) {
+	_, err := NewEZTV().GetSeasons("eztv/1")
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNotCarried) {
 		t.Fatalf("err = %v, want the context error: no page was fetched, so nothing was learned about the show", err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 0 {
+		t.Fatalf("page requests = %d, want 0 once the budget has run out", got)
 	}
 }
 
