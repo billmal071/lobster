@@ -588,6 +588,19 @@ Built to remove the shell attack surface entirely.
 
 ---
 
+## Credits
+
+<img src="site/assets/tmdb/tmdb-primary-long-blue.svg" alt="TMDB" width="200">
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+The optional TMDB catalogue (see "TMDB catalogue (optional)" above) lists titles
+from the TMDB API once you set `tmdb_api_key` or `LOBSTER_TMDB_KEY`. The logo is
+TMDB's "Primary long (blue)" SVG from
+https://www.themoviedb.org/about/logos-attribution, unaltered.
+
+---
+
 ## License
 
 Licensed under the **GNU General Public License v2.0** — see [LICENSE](LICENSE).
