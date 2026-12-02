@@ -1130,3 +1130,26 @@ func TestRejectedKeyWithFailingProviderReportsBothErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRowIgnoresAProviderRowWithNoID(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "", Title: "Utopia", Type: media.TV, Year: "2013"},
+	}}
+	p := Wrap(inner, okServer(t), General)
+	got := p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true})
+	if !got.Unresolved || got.ProviderID != "" {
+		t.Fatalf("ResolveRow = %+v, want Unresolved when the only match has no ID", got)
+	}
+}
+
+func TestResolveRowPicksTheRealMatchBesideAnIDlessTwin(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "", Title: "Utopia", Type: media.TV, Year: "2013"},
+		{ID: "tv/utopia-2013", Title: "Utopia", Type: media.TV, Year: "2013"},
+	}}
+	p := Wrap(inner, okServer(t), General)
+	got := p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true})
+	if got.Unresolved || got.ProviderID != "tv/utopia-2013" {
+		t.Fatalf("ResolveRow = %+v, want tv/utopia-2013", got)
+	}
+}

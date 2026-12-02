@@ -221,7 +221,7 @@ func (p *Provider) resolve(row, before media.SearchResult) (media.SearchResult, 
 	exact := map[string]bool{}
 	loose := map[string]bool{}
 	for _, r := range results {
-		if r.Type != row.Type || titlekey.Normalize(r.Title) != key.title {
+		if r.ID == "" || r.Type != row.Type || titlekey.Normalize(r.Title) != key.title {
 			continue
 		}
 		if row.Year != "" && r.Year != "" && r.Year != row.Year {
