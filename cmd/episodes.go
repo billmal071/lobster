@@ -1055,6 +1055,13 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		if ctx.Err() != nil {
 			debugf("episodes: fallback %T scan deadline passed before candidate %q (ID: %s) was asked", p, c.Title, c.ID)
 			failed = true
+			if len(hits) > 0 {
+				for j, later := range candidates[i:] {
+					if resolver.Matches(later, req) && sameWorkAsKept(later, req, sameWork) {
+						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, rank: i + j})
+					}
+				}
+			}
 			break
 		}
 		seasons, err := seasonsWithContext(ctx, p, c.ID)

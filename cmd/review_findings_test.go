@@ -132,6 +132,67 @@ func TestProbeSeasonsStartsNoCandidateAfterTheDeadline(t *testing.T) {
 	}
 }
 
+type cancelOnSeasons struct {
+	*byIDLookup
+	id     string
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnSeasons) GetSeasons(id string) ([]media.Season, error) {
+	if id == c.id {
+		c.cancel()
+	}
+	return c.byIDLookup.GetSeasons(id)
+}
+
+func probeWithDeadlineAtB(t *testing.T) ([]*seasonHit, bool, *byIDLookup) {
+	t.Helper()
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      showResults("a", "b", "c"),
+		seasons:      map[string][]media.Season{"a": seasonsOf(1), "c": seasonsOf(1, 2)},
+		episodes:     map[string][]media.Episode{"c": oneEpisode("c-s1e1")},
+		errs: map[string]error{
+			"seasons:b":  fmt.Errorf("upstream down"),
+			"episodes:a": fmt.Errorf("upstream down"),
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hits, failed := probeSeasons(ctx, &cancelOnSeasons{byIDLookup: p, id: "b", cancel: cancel},
+		resolver.Request{ID: "x/1", Title: "Show", MediaType: media.TV}, []int{2})
+	return hits, failed, p
+}
+
+func TestProbeSeasonsReservesTheCandidatesLeftUnaskedAtTheDeadline(t *testing.T) {
+	hits, failed, p := probeWithDeadlineAtB(t)
+	if got := hitIDs(hits); !reflect.DeepEqual(got, []string{"a"}) || !failed {
+		t.Fatalf("hits = %v, failed = %v; want [a] kept and the scan flagged unfinished", got, failed)
+	}
+	if askedCall(p, "seasons:c") {
+		t.Fatalf("calls = %v, want c left unasked after the deadline", p.asked)
+	}
+	var got []reserveCandidate
+	if hits[0].reserve != nil {
+		got = hits[0].reserve.candidates
+	}
+	want := []reserveCandidate{{id: "b", title: "Show", rank: 1}, {id: "c", title: "Show", rank: 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("reserve = %+v, want %+v", got, want)
+	}
+}
+
+func TestEpisodeListsReachACandidateLeftUnaskedAtTheDeadline(t *testing.T) {
+	hits, _, p := probeWithDeadlineAtB(t)
+	lists, _ := episodeListsFor(hits, 1, confirmedElseFirst)
+	if len(lists) == 0 {
+		t.Fatalf("no lists, calls = %v; want c's season 1 list", p.asked)
+	}
+	if lists[0].hit.id != "c" {
+		t.Fatalf("first list from %q, want c", lists[0].hit.id)
+	}
+}
+
 // Candidates left once nothing is outstanding are not a deadline: no failure.
 func TestProbeSeasonsIsNotUnfinishedWhenTheDeadlineHoldsOut(t *testing.T) {
 	p := &byIDLookup{
