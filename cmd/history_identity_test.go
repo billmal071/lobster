@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
+	"lobster/internal/config"
 	"lobster/internal/history"
 	"lobster/internal/media"
 	"lobster/internal/player"
@@ -73,5 +76,75 @@ func TestHistoryIdentityIsStableWhicheverProviderListedTheEpisodes(t *testing.T)
 	}
 	if entries[0].Season != 1 || entries[0].Episode != 22 {
 		t.Fatalf("history row = S%dE%d, want S1E22", entries[0].Season, entries[0].Episode)
+	}
+}
+
+func newNyaaSequelChainProvider(url string) *listingChainProvider {
+	return &listingChainProvider{
+		stubProvider: &stubProvider{
+			results:          []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+			seasons:          []media.Season{{ID: "f2", Number: 2}},
+			episodesBySeason: map[string][]media.Episode{"f2": twentyTwoEpisodes()},
+		},
+		url: url,
+	}
+}
+
+func TestHistoryKeepsTheSelectedSeasonWhenANyaaSequelEntryListsTheEpisodes(t *testing.T) {
+	hostileEnv(t)
+	pl := &countingPlayer{stubPlayerImpl: stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 100}}}
+	playStreamHarness(t, pl)
+	recordSelections(t, 0)
+
+	sel := media.SearchResult{ID: "tv/42", Title: "Show 2nd Season", Type: media.TV}
+	primary := &stubProvider{
+		seasons:     []media.Season{{ID: "s1", Number: 1}},
+		episodesErr: errProviderCannotList,
+	}
+	withFallbackChain(t, newNyaaSequelChainProvider(stubStreamServer(t)))
+
+	if err := resolveAndPlay(primary, sel, 1, 22); err != nil {
+		t.Fatalf("resolveAndPlay = %v", err)
+	}
+
+	entries, err := history.Load()
+	if err != nil {
+		t.Fatalf("history.Load: %v", err)
+	}
+	if len(entries) != 1 || entries[0].ID != sel.ID || entries[0].Season != 1 || entries[0].Episode != 22 {
+		t.Fatalf("history = %+v, want one tv/42 row at S1E22", entries)
+	}
+}
+
+func TestBatchDownloadKeepsTheSelectedSeasonWhenANyaaSequelEntryListsTheEpisodes(t *testing.T) {
+	hostileEnv(t)
+	ffmpeg := filepath.Join(os.Getenv("PATH"), "ffmpeg")
+	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatalf("writing ffmpeg shim: %v", err)
+	}
+	prevCfg := cfg
+	cfg = &config.Config{Quality: "1080"}
+	t.Cleanup(func() { cfg = prevCfg })
+	baseDir := t.TempDir()
+	prevJSON, prevDL := flagJSON, flagDownload
+	flagJSON, flagDownload = false, baseDir
+	t.Cleanup(func() { flagJSON, flagDownload = prevJSON, prevDL })
+	recordSelections(t, 0)
+
+	sel := media.SearchResult{ID: "tv/42", Title: "Show 2nd Season", Type: media.TV}
+	primary := &stubProvider{
+		seasons:     []media.Season{{ID: "s1", Number: 1}},
+		episodesErr: errProviderCannotList,
+	}
+	withFallbackChain(t, newNyaaSequelChainProvider(stubStreamServer(t)))
+
+	_ = resolveAndPlay(primary, sel, 1, 0)
+
+	show := filepath.Join(baseDir, "Show 2nd Season")
+	if _, err := os.Stat(filepath.Join(show, "S01")); err != nil {
+		t.Errorf("no S01 download folder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(show, "S02")); err == nil {
+		t.Errorf("episodes of the selected season 1 were filed under S02")
 	}
 }

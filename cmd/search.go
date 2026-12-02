@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"lobster/internal/catalog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -274,6 +275,17 @@ func seasonIndex(seasons []media.Season, n int) int {
 		}
 	}
 	return -1
+}
+
+func relabelSeason(seasons []media.Season, picked media.Season, number int) ([]media.Season, media.Season) {
+	relabelled := slices.Clone(seasons)
+	for i := range relabelled {
+		if relabelled[i] == picked {
+			relabelled[i].Number = number
+		}
+	}
+	picked.Number = number
+	return relabelled, picked
 }
 
 // selectItem is ui.Select as a package var, seamed like agentProvider and
@@ -595,14 +607,13 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				debugf("episode list recovered from %T (%d episodes)", answer.hit.provider, len(answer.episodes))
 				p = answer.hit.provider
 				providerID = answer.hit.id
-				seasons = answer.hit.seasons
+				seasons, selectedSeason = relabelSeason(answer.hit.seasons, answer.season, selectedSeason.Number)
 				seasonsPartial = answer.hit.partial
 				// The season came out of this very list, so the lookup
 				// cannot miss; clamp anyway rather than index with -1.
-				if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
+				if seasonIdx = seasonIndex(seasons, selectedSeason.Number); seasonIdx < 0 {
 					seasonIdx = 0
 				}
-				selectedSeason = answer.season
 				episodes = answer.episodes
 				if partialList = answer.shortfall.code != ""; partialList {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)
