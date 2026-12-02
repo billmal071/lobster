@@ -863,7 +863,7 @@ func episodeListsFor(hits []*seasonHit, wantSeason int, pref listPreference) ([]
 		wg.Add(1)
 		go func(r *candidateReserve) {
 			defer wg.Done()
-			found, failed := r.episodeLists(reserveCtx, wantSeason)
+			found, failed := r.episodeLists(reserveCtx, wantSeason, pref)
 			extrasMu.Lock()
 			extras[r] = found
 			reserveFailed = reserveFailed || failed
@@ -886,8 +886,9 @@ func episodeListsFor(hits []*seasonHit, wantSeason int, pref listPreference) ([]
 
 // episodeLists asks the reserve's candidates in turn for wantSeason's
 // episodes, fetching a candidate's seasons the first time it is asked, and
-// stops at the first list that is not flagged as possibly truncated.
-func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int) ([]*episodeAnswer, bool) {
+// stops at the first list that is not flagged as possibly truncated, or at the
+// first list of any kind for a first-listed caller.
+func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int, pref listPreference) ([]*episodeAnswer, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var found []*episodeAnswer
@@ -933,7 +934,7 @@ func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int) ([]
 		}
 		hit := &seasonHit{seasonLookup: c.look, title: c.title, reserve: r}
 		found = append(found, &episodeAnswer{hit: hit, season: sel, episodes: eps, shortfall: shortfall})
-		if !shortfall.mayBeTruncated() {
+		if pref == firstListed || !shortfall.mayBeTruncated() {
 			break
 		}
 	}

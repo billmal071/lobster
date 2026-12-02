@@ -92,6 +92,25 @@ func TestAReserveBeforeEveryAnswerIsStillAskedForAFirstListedCaller(t *testing.T
 	}
 }
 
+func TestAFirstListedCallerStopsAReserveAtItsFirstListEvenAFlaggedPrefix(t *testing.T) {
+	reserved := &byIDLookup{
+		stubProvider: &stubProvider{},
+		seasons:      map[string][]media.Season{"r1": seasonsOf(1), "r2": seasonsOf(1)},
+		episodes:     map[string][]media.Episode{"r1": oneEpisode("r1-s1e1"), "r2": oneEpisode("r2-s1e1")},
+		errs:         map[string]error{"episodes:r1": fmt.Errorf("%w: page 2 failed", provider.ErrIncompleteEpisodeList)},
+	}
+	res := &candidateReserve{provider: reserved, candidates: []reserveCandidate{{id: "r1", title: "Show"}, {id: "r2", title: "Show"}}}
+	lacking := &byIDLookup{stubProvider: &stubProvider{}}
+	hit := &seasonHit{seasonLookup: seasonLookup{provider: lacking, id: "l", kind: lookupListed, seasons: seasonsOf(1)}, reserve: res}
+	lists, _ := episodeListsFor([]*seasonHit{hit}, 1, firstListed)
+	if askedCall(reserved, "episodes:r2") {
+		t.Fatalf("calls = %v, want r2 unasked once r1 listed a prefix", reserved.asked)
+	}
+	if len(lists) != 1 || lists[0].hit.id != "r1" || !lists[0].shortfall.mayBeTruncated() {
+		t.Fatalf("lists = %d, want only r1's flagged prefix", len(lists))
+	}
+}
+
 // The scan deadline passes while candidate b is being asked: candidate c must
 // not be started, a is still kept, and the scan is reported as unfinished.
 func TestProbeSeasonsStartsNoCandidateAfterTheDeadline(t *testing.T) {

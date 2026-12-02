@@ -183,7 +183,7 @@ func TestAReserveStopsAskingOnceItsDeadlineHasPassed(t *testing.T) {
 		after:        func(string) { cancel() },
 	}
 	res := &candidateReserve{provider: p, candidates: []reserveCandidate{{id: "a", title: "Show"}, {id: "b", title: "Show"}}}
-	found, failed := res.episodeLists(ctx, 1)
+	found, failed := res.episodeLists(ctx, 1, confirmedElseFirst)
 	if len(found) != 0 || !failed {
 		t.Fatalf("found = %d, failed = %v; want nothing found and the unfinished work flagged", len(found), failed)
 	}
