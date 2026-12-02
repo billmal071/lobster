@@ -384,7 +384,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				if hits := fallbackSeasonHits(chainPrimary, contentRequest(selected)); len(hits) > 0 {
 					enumerated, anyPartial := false, false
 					for _, h := range hits {
-						if _, ok := pickSeason(h.seasons, season); ok {
+						if _, ok := h.pick(season); ok {
 							enumerated = true
 							break
 						}

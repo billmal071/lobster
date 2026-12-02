@@ -86,7 +86,7 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	if wantSeason <= 0 {
 		wantSeason = seasonUnspecified
 	}
-	sel, ok := pickSeason(seasons, wantSeason)
+	sel, ok := pickSeasonOf(r.Title, src.id, seasons, wantSeason)
 	if !ok {
 		// One season list is not the show. VidNest's GetSeasons probes each
 		// season for streams and stops at the first one it cannot reach, so
@@ -533,7 +533,7 @@ func seasonAcrossHits(primary provider.Provider, req resolver.Request, src seaso
 		alts = fallbackSeasonHits(primary, req)
 	}
 	for i, h := range alts {
-		sel, ok := pickSeason(h.seasons, wantSeason)
+		sel, ok := h.pick(wantSeason)
 		if !ok {
 			continue
 		}
@@ -718,7 +718,7 @@ func firstEpisodeList(hits []*seasonHit, wantSeason int) *episodeAnswer {
 	answers := make([]*episodeAnswer, len(hits))
 	var wg sync.WaitGroup
 	for i, h := range hits {
-		sel, ok := pickSeason(h.seasons, wantSeason)
+		sel, ok := h.pick(wantSeason)
 		if !ok {
 			continue
 		}
@@ -778,7 +778,16 @@ type seasonHit struct {
 	title    string
 	seasons  []media.Season
 	// partial reports that seasons came with provider.ErrIncompleteEpisodeList.
-	partial bool
+	partial      bool
+	requestTitle string
+}
+
+func (h *seasonHit) pick(want int) (media.Season, bool) {
+	return pickSeasonOf(h.requestTitle, h.id, h.seasons, want)
+}
+
+func pickSeasonOf(requestTitle, id string, seasons []media.Season, want int) (media.Season, bool) {
+	return pickSeason(seasons, resolver.SequelSeason(requestTitle, id, want))
 }
 
 // probeSeasons asks one fallback provider whether it has req's work and can
@@ -804,7 +813,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		if (err != nil && !partial) || len(seasons) == 0 {
 			continue
 		}
-		return &seasonHit{provider: p, id: c.ID, title: c.Title, seasons: seasons, partial: partial}
+		return &seasonHit{provider: p, id: c.ID, title: c.Title, seasons: seasons, partial: partial, requestTitle: req.Title}
 	}
 	return nil
 }

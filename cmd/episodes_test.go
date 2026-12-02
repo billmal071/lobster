@@ -1279,3 +1279,58 @@ func TestProbeSeasonsFindsTheWorkBehindFiveSameTitledRowsFromAnotherYear(t *test
 		t.Fatalf("probeSeasons answered with %q, want tv/foo", hit.id)
 	}
 }
+
+func TestEpisodesSeasonOneOfASequelEntryListsTheNyaaSeasonPlaybackStreams(t *testing.T) {
+	hostileEnv(t)
+	buf := captureAgentOut(t)
+	withStubProvider(t, &stubProvider{})
+
+	fb := &stubProvider{
+		results:          []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons:          []media.Season{{ID: "n2", Number: 2}},
+		episodesBySeason: map[string][]media.Episode{"n2": {{ID: "1", Number: 1, Title: "Back"}}},
+	}
+	prevFB := agentFallbackProviders
+	agentFallbackProviders = func(provider.Provider) []provider.Provider { return []provider.Provider{fb} }
+	t.Cleanup(func() { agentFallbackProviders = prevFB })
+
+	ref, err := encodeRef(playRef{ID: "tv/42", Title: "Show 2nd Season", Type: "tv"})
+	if err != nil {
+		t.Fatalf("encodeRef: %v", err)
+	}
+	withEpisodesFlags(t, ref, 1)
+
+	if err := episodesRun(episodesCmd, nil); err != nil {
+		t.Fatalf("episodesRun: %v (%s)", err, buf.String())
+	}
+	var got struct {
+		Episodes []struct {
+			Title string `json:"title"`
+		} `json:"episodes"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("bad JSON: %v (%q)", err, buf.String())
+	}
+	if len(got.Episodes) != 1 || got.Episodes[0].Title != "Back" {
+		t.Fatalf("episodes = %+v, want Nyaa's season 2 listing", got.Episodes)
+	}
+}
+
+func TestSeasonAcrossHitsFindsSeasonOneOfASequelEntryInANyaaHit(t *testing.T) {
+	req := resolver.Request{ID: "tv/42", Title: "Show 2nd Season", MediaType: media.TV}
+	hit := &stubProvider{
+		results: []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons: []media.Season{{ID: "n2", Number: 2}},
+	}
+	h := probeSeasons(context.Background(), hit, req)
+	if h == nil {
+		t.Fatal("probeSeasons refused the Nyaa sequel entry")
+	}
+	src := seasonAnswer{provider: &stubProvider{}, id: "tv/42", seasons: []media.Season{{ID: "p1", Number: 3}}, alts: []*seasonHit{h}}
+
+	_, _, sel, ok := seasonAcrossHits(&stubProvider{}, req, src, 1)
+
+	if !ok || sel.ID != "n2" {
+		t.Fatalf("seasonAcrossHits = %+v, %v; want Nyaa's season 2 for season 1 of the sequel entry", sel, ok)
+	}
+}
