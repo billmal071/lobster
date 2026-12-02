@@ -193,10 +193,24 @@ func finishSelection(r *media.SearchResult, p provider.Provider) (*media.SearchR
 // catalogue row, or the TMDB details of a row the provider listed itself.
 func (m AppModel) layout(headerH, tabBarH int) layoutMetrics {
 	height := m.height
-	if a := m.attributionLines(); a != "" {
+	a := m.attributionLines()
+	if a != "" {
 		height -= lipgloss.Height(a) - 1
 	}
+	if n := m.noticeLines(); n != "" {
+		height -= lipgloss.Height(n)
+		if a == "" && m.toast == "" && m.err == nil {
+			height++
+		}
+	}
 	return computeLayout(m.width, height, headerH, tabBarH, m.isSearching, m.posterImgW, m.posterImgH)
+}
+
+func (m AppModel) noticeLines() string {
+	if m.activeTab == tabDownloads || m.notice == "" {
+		return ""
+	}
+	return lipgloss.NewStyle().Width(m.width).Foreground(lipgloss.Color("#F1FA8C")).Render(m.notice)
 }
 
 func (m AppModel) attributionLines() string {
@@ -683,9 +697,9 @@ func (m AppModel) View() string {
 		attribution += "\n"
 	}
 	// A fallback notice likewise stays up beside a toast or error.
-	var notice string
-	if m.activeTab != tabDownloads && m.notice != "" {
-		notice = lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C")).Render(m.notice) + "\n"
+	notice := m.noticeLines()
+	if notice != "" {
+		notice += "\n"
 	}
 
 	var footer string

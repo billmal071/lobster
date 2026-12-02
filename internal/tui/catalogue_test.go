@@ -335,3 +335,32 @@ func TestWrappedAttributionTakesItsRowsFromTheBrowseArea(t *testing.T) {
 		t.Fatalf("view is %d rows with the attribution and %d without", len(attributed), len(plain))
 	}
 }
+
+func noticeView(notice string, set func(*AppModel)) []string {
+	m := AppModel{list: list.New(nil, list.NewDefaultDelegate(), 10, 10), activeTab: tabMovies, width: 76, height: 30, notice: notice}
+	set(&m)
+	return strings.Split(ansi.Strip(m.View()), "\n")
+}
+
+func TestNoticeFitsTheTerminalAndKeepsTheViewHeight(t *testing.T) {
+	cases := map[string]func(*AppModel){
+		"plain": func(*AppModel) {},
+		"error": func(m *AppModel) { m.err = errors.New("boom") },
+		"toast": func(m *AppModel) { m.toast = "Queued: The Matrix" },
+		"attribution": func(m *AppModel) {
+			m.results = []media.SearchResult{{ID: "movie/603", Title: "The Matrix", FromCatalogue: true}}
+		},
+	}
+	for name, set := range cases {
+		plain := noticeView("", set)
+		noticed := noticeView(catalog.Hint, set)
+		for _, l := range noticed {
+			if w := ansi.StringWidth(l); w > 76+2*docMarginH {
+				t.Errorf("%s: line is %d columns in an 80-column terminal: %q", name, w, l)
+			}
+		}
+		if len(noticed) != len(plain) {
+			t.Errorf("%s: view is %d rows with the notice and %d without", name, len(noticed), len(plain))
+		}
+	}
+}
