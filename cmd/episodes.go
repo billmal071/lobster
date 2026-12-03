@@ -995,8 +995,8 @@ type reserveCandidate struct {
 // it; otherwise the first that lists any, followed by each later one that lists
 // a season in wants the ones kept so far lack or whose list was cut short. Once
 // one is kept, a later candidate is considered only when resolver.ConfidentMatch
-// takes it for the same work as both the ref and the first kept candidate (a kept
-// candidate's year never widens the ref's, and its title is the one later
+// takes it for the same work as the ref and every kept candidate (a kept
+// candidate's year never widens the ref's, and its title is one later
 // candidates must fit even when it has no year). A candidate not yet asked when
 // ctx expires is left unasked and failed is set. The
 // same-work candidates it does not keep, probed or not, go to the kept hits'
@@ -1012,7 +1012,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		debugf("episodes: fallback %T search failed: %v", p, err)
 		return nil, true
 	}
-	sameWork := req
+	var kept []resolver.Request
 	reserve := &candidateReserve{provider: p}
 	// failedCands are candidates whose season lookup errored. Once a work is
 	// kept they are reserved unprobed when they are that work, so a transient
@@ -1025,7 +1025,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 	defer func() {
 		if len(hits) > 0 {
 			for _, f := range failedCands {
-				if sameWorkAsKept(f.c, req, sameWork) {
+				if sameWorkAsKept(f.c, req, kept) {
 					reserve.candidates = append(reserve.candidates, reserveCandidate{id: f.c.ID, title: f.c.Title, rank: f.rank})
 				}
 			}
@@ -1044,7 +1044,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			debugf("episodes: fallback %T candidate %q (ID: %s) is not the requested work, skipping", p, c.Title, c.ID)
 			continue
 		}
-		if len(hits) > 0 && !sameWorkAsKept(c, req, sameWork) {
+		if len(hits) > 0 && !sameWorkAsKept(c, req, kept) {
 			debugf("episodes: fallback %T candidate %q (%s, ID: %s) is not the work already kept, skipping", p, c.Title, c.Year, c.ID)
 			continue
 		}
@@ -1057,7 +1057,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			failed = true
 			if len(hits) > 0 {
 				for j, later := range candidates[i:] {
-					if resolver.Matches(later, req) && sameWorkAsKept(later, req, sameWork) {
+					if resolver.Matches(later, req) && sameWorkAsKept(later, req, kept) {
 						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, rank: i + j})
 					}
 				}
@@ -1073,20 +1073,20 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		case lookupListed:
 			look.provider, look.id = p, c.ID
 			listed := &seasonHit{seasonLookup: look, title: c.Title}
-			// The first kept candidate is the work later ones are judged
-			// against, whether or not it carries a year. Its title is what
-			// keeps sibling editions ("The Office (US)" and "(UK)") apart when
-			// the ref's own title fits both; its year narrows the window only
-			// when it has one.
-			if len(hits) == 0 {
-				sameWork.Title = c.Title
-				if c.Year != "" {
-					sameWork.Year = c.Year
-				}
+			// Each kept candidate is a work later ones are judged against,
+			// whether or not it carries a year. Their titles are what keep
+			// sibling editions ("The Office (US)" and "(UK)") apart when the
+			// ref's own title fits both; a year narrows the window only when
+			// the candidate has one.
+			keptAs := req
+			keptAs.Title = c.Title
+			if c.Year != "" {
+				keptAs.Year = c.Year
 			}
 			if listsEverySeason(seasons, wants) {
+				kept = append(kept, keptAs)
 				for j, later := range candidates[i+1:] {
-					if resolver.Matches(later, req) && sameWorkAsKept(later, req, sameWork) {
+					if resolver.Matches(later, req) && sameWorkAsKept(later, req, kept) {
 						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, rank: i + 1 + j})
 					}
 				}
@@ -1098,6 +1098,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			}
 			if len(hits) == 0 || look.gap == gapShort || addsWantedSeason(hits, seasons, wants) {
 				hits = append(hits, listed)
+				kept = append(kept, keptAs)
 			} else {
 				reserve.candidates = append(reserve.candidates, reserveCandidate{id: c.ID, title: c.Title, rank: i, probed: true, look: look})
 			}
@@ -1106,11 +1107,13 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 	return hits, failed
 }
 
-// sameWorkAsKept judges c against the ref as well as the first kept candidate,
+// sameWorkAsKept judges c against the ref as well as every kept candidate,
 // so a kept entry's year cannot widen the window the ref allows. A one-year
-// discrepancy with either is tolerated; an exact ID match is always the work.
-func sameWorkAsKept(c media.SearchResult, req, kept resolver.Request) bool {
-	return resolver.ConfidentMatch(c, req) && resolver.ConfidentMatch(c, kept)
+// discrepancy with any of them is tolerated; an exact ID match is always the work.
+func sameWorkAsKept(c media.SearchResult, req resolver.Request, kept []resolver.Request) bool {
+	return resolver.ConfidentMatch(c, req) && !slices.ContainsFunc(kept, func(k resolver.Request) bool {
+		return !resolver.ConfidentMatch(c, k)
+	})
 }
 
 func addsWantedSeason(kept []*seasonHit, seasons []media.Season, wants []int) bool {

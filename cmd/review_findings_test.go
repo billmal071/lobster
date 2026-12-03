@@ -261,6 +261,52 @@ func TestProbeSeasonsKeepsToTheFirstKeptTitleWhenItHasNoYear(t *testing.T) {
 	}
 }
 
+func TestProbeSeasonsKeepsSiblingEditionsApartBehindAnUnqualifiedTitle(t *testing.T) {
+	edition := func(id, title string) media.SearchResult {
+		return media.SearchResult{ID: id, Title: title, Type: media.TV}
+	}
+	req := resolver.Request{ID: "x/1", Title: "The Office", MediaType: media.TV}
+	results := []media.SearchResult{edition("plain", "The Office"), edition("us", "The Office (US)"), edition("uk", "The Office (UK)")}
+	cases := []struct {
+		name    string
+		seasons map[string][]media.Season
+		wants   []int
+		wantIDs []string
+	}{
+		{
+			"a season only the other edition lists is not kept",
+			map[string][]media.Season{"plain": seasonsOf(1), "us": seasonsOf(1, 2), "uk": seasonsOf(3)},
+			[]int{1, 2, 3},
+			[]string{"plain", "us"},
+		},
+		{
+			"the other edition is not held in reserve",
+			map[string][]media.Season{"plain": seasonsOf(1), "us": seasonsOf(1, 2), "uk": seasonsOf(1, 2)},
+			[]int{2},
+			[]string{"us", "plain"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &byIDLookup{stubProvider: &stubProvider{}, results: results, seasons: c.seasons}
+			hits, _ := probeSeasons(context.Background(), p, req, c.wants)
+			if got := hitIDs(hits); !reflect.DeepEqual(got, c.wantIDs) {
+				t.Fatalf("candidates kept = %v, want %v", got, c.wantIDs)
+			}
+			for _, h := range hits {
+				if h.reserve == nil {
+					continue
+				}
+				for _, rc := range h.reserve.candidates {
+					if rc.id == "uk" {
+						t.Fatalf("reserve holds %q, want the other edition excluded", rc.id)
+					}
+				}
+			}
+		})
+	}
+}
+
 func catalogueGappedFallback(t *testing.T, seasons ...int) {
 	t.Helper()
 	fb := &byIDLookup{
