@@ -382,9 +382,13 @@ func (p *Provider) GetDetails(id string) (*media.ContentDetail, error) {
 	if err != nil {
 		pid, perr := p.providerID(id)
 		if perr != nil {
-			return nil, perr
+			return nil, fmt.Errorf("%w; the provider's details failed too: %w", err, perr)
 		}
-		return p.Provider.GetDetails(pid)
+		pd, perr := p.Provider.GetDetails(pid)
+		if perr != nil {
+			return nil, fmt.Errorf("%w; the provider's details failed too: %w", err, perr)
+		}
+		return pd, nil
 	}
 	out := d.ContentDetail
 	if d.IMDbID != "" {

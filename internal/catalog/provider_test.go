@@ -1153,3 +1153,34 @@ func TestResolveRowPicksTheRealMatchBesideAnIDlessTwin(t *testing.T) {
 		t.Fatalf("ResolveRow = %+v, want tv/utopia-2013", got)
 	}
 }
+
+type failingDetailProvider struct {
+	fakeInner
+	err error
+}
+
+func (f *failingDetailProvider) GetDetails(string) (*media.ContentDetail, error) {
+	return nil, f.err
+}
+
+func TestDetailsKeepTheRejectedKeyWhenTheProviderFailsToo(t *testing.T) {
+	boom := errors.New("provider 404")
+	p := Wrap(&failingDetailProvider{err: boom}, failingClient(t, 401), General)
+	_, err := p.GetDetails("movie/603")
+	if !errors.Is(err, ErrKeyRejected) || !errors.Is(err, boom) {
+		t.Fatalf("err = %v; want both ErrKeyRejected and the provider's error", err)
+	}
+}
+
+func TestDetailsKeepTheRejectedKeyWhenTheProviderLacksTheShow(t *testing.T) {
+	inner := &detailProvider{}
+	p := Wrap(inner, failingClient(t, 401), General)
+	p.remember([]media.SearchResult{{ID: "tv/37854", Title: "One Piece", Type: media.TV}})
+	_, err := p.GetDetails("tv/37854")
+	if err == nil || !errors.Is(err, ErrKeyRejected) {
+		t.Fatalf("err = %v; want ErrKeyRejected", err)
+	}
+	if !strings.Contains(err.Error(), `"One Piece"`) {
+		t.Fatalf("err = %v; want the reason the provider has no match kept too", err)
+	}
+}
