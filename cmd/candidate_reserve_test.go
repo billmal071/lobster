@@ -127,6 +127,9 @@ func TestTheReserveKeepsToTheWorkAlreadyKept(t *testing.T) {
 	hostileEnv(t)
 	chainOf(t, p)
 	hits, failed := fallbackSeasonScan(&stubProvider{}, resolver.Request{ID: "x/1", Title: "Show", Year: "2015", MediaType: media.TV}, []int{1, 2})
+	if failed || len(hits) == 0 || hits[0].id != "a" {
+		t.Fatalf("hits = %+v, failed = %v; want the 2015 candidate a kept by the scan", hits, failed)
+	}
 	if a, _ := confirmedEpisodeList(hits, failed, 1, "Show"); a != nil {
 		t.Fatalf("answer from %q, want none: the 2024 title is another work", a.hit.id)
 	}
