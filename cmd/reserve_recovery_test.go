@@ -93,9 +93,6 @@ func TestAFailedCandidateStaysInTheReserveBesideAKeptOne(t *testing.T) {
 // Reserve lookups get their own deadline: retained lookups that used the whole
 // budget must not cancel them.
 func TestReserveRecoveryIsNotCancelledByRetainedLookupsThatUsedTheDeadline(t *testing.T) {
-	old := episodesFallbackTimeout
-	episodesFallbackTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { episodesFallbackTimeout = old })
 	p := &byIDLookup{
 		stubProvider: &stubProvider{},
 		results:      showResults("a", "b"),
@@ -104,6 +101,9 @@ func TestReserveRecoveryIsNotCancelledByRetainedLookupsThatUsedTheDeadline(t *te
 		slow:         map[string]time.Duration{"episodes:a": 400 * time.Millisecond},
 	}
 	hits, failed := scanFor(t, p, []int{1, 2})
+	old := episodesFallbackTimeout
+	episodesFallbackTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { episodesFallbackTimeout = old })
 	a, err := confirmedEpisodeList(hits, failed, 1, "Show")
 	if err != nil || a == nil || a.hit.id != "b" {
 		t.Fatalf("answer = %+v, err = %v; want b's list from the reserve", a, err)
