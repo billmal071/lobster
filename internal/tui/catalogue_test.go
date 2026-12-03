@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"lobster/internal/catalog"
@@ -362,5 +363,43 @@ func TestNoticeFitsTheTerminalAndKeepsTheViewHeight(t *testing.T) {
 		if len(noticed) != len(plain) {
 			t.Errorf("%s: view is %d rows with the notice and %d without", name, len(noticed), len(plain))
 		}
+	}
+}
+
+func TestPosterKeyChangesWhenANoticeOrToastShrinksTheClampedPoster(t *testing.T) {
+	item := &media.SearchResult{ID: "movie/603", Poster: "https://img/a.jpg"}
+	rows := []media.SearchResult{{ID: "movie/603", Title: "The Matrix", FromCatalogue: true}}
+	variants := map[string]func(*AppModel){
+		"notice":             func(m *AppModel) { m.notice = catalog.Hint },
+		"notice and toast":   func(m *AppModel) { m.notice = catalog.Hint; m.toast = "Queued: The Matrix" },
+		"attribution":        func(m *AppModel) { m.results = rows },
+		"attribution+notice": func(m *AppModel) { m.results = rows; m.notice = catalog.Hint },
+	}
+	geometry := func(m AppModel) layoutMetrics {
+		hs, ts := m.buildHeaderTab()
+		return m.layout(lipgloss.Height(hs), lipgloss.Height(ts))
+	}
+	shrunk := 0
+	for h := 26; h <= 34; h++ {
+		base := AppModel{
+			activeTab: tabMovies, posterReady: true, currentItem: item, posterB64: "abc",
+			posterImgW: 2, posterImgH: 3, width: 80, height: h,
+		}
+		for name, set := range variants {
+			m := base
+			set(&m)
+			b, v := geometry(base), geometry(m)
+			if b.posterRows == v.posterRows && b.posterCols == v.posterCols {
+				continue
+			}
+			shrunk++
+			if m.posterKey() == base.posterKey() {
+				t.Errorf("height %d, %s: poster box %dx%d -> %dx%d but posterKey unchanged",
+					h, name, b.posterCols, b.posterRows, v.posterCols, v.posterRows)
+			}
+		}
+	}
+	if shrunk == 0 {
+		t.Fatal("no variant changed the poster box; the test no longer exercises a clamped poster")
 	}
 }
