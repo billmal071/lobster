@@ -886,7 +886,8 @@ func episodeListsFor(hits []*seasonHit, wantSeason int, pref listPreference) ([]
 }
 
 // episodeLists asks the reserve's candidates in turn for wantSeason's
-// episodes, fetching a candidate's seasons the first time it is asked, and
+// episodes, fetching a candidate's seasons the first time it is asked and
+// skipping any that is not the edition of the first one to answer a season. It
 // stops at the first list that is not flagged as possibly truncated, or at the
 // first list of any kind for a first-listed caller.
 func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int, pref listPreference) ([]*episodeAnswer, bool) {
@@ -901,6 +902,9 @@ func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int, pre
 			return found, true
 		}
 		c := &r.candidates[i]
+		if r.chosen != nil && !resolver.ConfidentMatch(c.result(), r.chosen.request()) {
+			continue
+		}
 		if !c.probed {
 			seasons, err := seasonsWithContext(ctx, r.provider, c.id)
 			look := classifySeasonLookup(seasons, err)
@@ -933,6 +937,7 @@ func (r *candidateReserve) episodeLists(ctx context.Context, wantSeason int, pre
 			}
 			continue
 		}
+		r.chosen = c
 		hit := &seasonHit{seasonLookup: c.look, title: c.title, reserve: r}
 		found = append(found, &episodeAnswer{hit: hit, season: sel, episodes: eps, shortfall: shortfall})
 		if pref == firstListed || !shortfall.mayBeTruncated() {
@@ -978,15 +983,24 @@ type candidateReserve struct {
 	mu         sync.Mutex
 	provider   provider.Provider
 	candidates []reserveCandidate
+	chosen     *reserveCandidate
 }
 
 type reserveCandidate struct {
-	id, title string
+	id, title, year string
 	// rank is the candidate's place in the ranked search results, which is the
 	// order the reserve asks in.
 	rank   int
 	probed bool
 	look   seasonLookup
+}
+
+func (c *reserveCandidate) result() media.SearchResult {
+	return media.SearchResult{ID: c.id, Title: c.title, Year: c.year}
+}
+
+func (c *reserveCandidate) request() resolver.Request {
+	return resolver.Request{ID: c.id, Title: c.title, Year: c.year}
 }
 
 // probeSeasons asks one fallback provider whether it has req's work and can
@@ -1059,7 +1073,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 			if len(hits) > 0 {
 				for j, later := range candidates[i:] {
 					if resolver.Matches(later, req) && sameWorkAsKept(later, req, kept) {
-						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, rank: i + j})
+						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, year: later.Year, rank: i + j})
 					}
 				}
 			}
@@ -1070,7 +1084,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		switch look.kind {
 		case lookupFailed:
 			failed = true
-			held = append(held, heldCand{c: c, rc: reserveCandidate{id: c.ID, title: c.Title, rank: i}})
+			held = append(held, heldCand{c: c, rc: reserveCandidate{id: c.ID, title: c.Title, year: c.Year, rank: i}})
 		case lookupListed:
 			look.provider, look.id = p, c.ID
 			listed := &seasonHit{seasonLookup: look, title: c.Title}
@@ -1088,7 +1102,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 				kept = append(kept, keptAs)
 				for j, later := range candidates[i+1:] {
 					if resolver.Matches(later, req) && sameWorkAsKept(later, req, kept) {
-						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, rank: i + 1 + j})
+						reserve.candidates = append(reserve.candidates, reserveCandidate{id: later.ID, title: later.Title, year: later.Year, rank: i + 1 + j})
 					}
 				}
 				hits = append([]*seasonHit{listed}, hits...)
@@ -1101,7 +1115,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 				hits = append(hits, listed)
 				kept = append(kept, keptAs)
 			} else {
-				held = append(held, heldCand{c: c, rc: reserveCandidate{id: c.ID, title: c.Title, rank: i, probed: true, look: look}})
+				held = append(held, heldCand{c: c, rc: reserveCandidate{id: c.ID, title: c.Title, year: c.Year, rank: i, probed: true, look: look}})
 			}
 		}
 	}

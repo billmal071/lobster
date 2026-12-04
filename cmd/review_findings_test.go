@@ -373,6 +373,68 @@ func TestEpisodeListDoesNotServeAnEditionConflictingWithOneKeptLater(t *testing.
 	}
 }
 
+func TestSeasonListerTakesEveryReservedSeasonFromOneEdition(t *testing.T) {
+	cases := []struct {
+		name    string
+		results []media.SearchResult
+		seasons map[string][]media.Season
+		want    map[int]string
+	}{
+		{
+			"us answers first",
+			officeEditions(),
+			map[string][]media.Season{"plain": seasonsOf(1, 2), "us": seasonsOf(1), "uk": seasonsOf(2)},
+			map[int]string{1: "us-e1"},
+		},
+		{
+			"uk answers first",
+			officeEditions(),
+			map[string][]media.Season{"plain": seasonsOf(1, 2), "us": seasonsOf(2), "uk": seasonsOf(1)},
+			map[int]string{1: "uk-e1"},
+		},
+		{
+			"one edition lists both seasons",
+			officeEditions(),
+			map[string][]media.Season{"plain": seasonsOf(1, 2), "us": seasonsOf(1, 2), "uk": seasonsOf(2)},
+			map[int]string{1: "us-e1", 2: "us-e1"},
+		},
+		{
+			"editions told apart by year",
+			[]media.SearchResult{
+				{ID: "plain", Title: "The Office", Type: media.TV},
+				{ID: "us", Title: "The Office", Year: "2005", Type: media.TV},
+				{ID: "uk", Title: "The Office", Year: "2001", Type: media.TV},
+			},
+			map[string][]media.Season{"plain": seasonsOf(1, 2), "us": seasonsOf(1), "uk": seasonsOf(2)},
+			map[int]string{1: "us-e1"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &byIDLookup{
+				stubProvider: &stubProvider{},
+				results:      c.results,
+				seasons:      c.seasons,
+				episodes:     map[string][]media.Episode{"us": oneEpisode("us-e1"), "uk": oneEpisode("uk-e1")},
+				errs:         map[string]error{"episodes:plain": errBoom},
+			}
+			hostileEnv(t)
+			chainOf(t, p)
+			batch := seasonsOf(1, 2)
+			l := newSeasonLister(&stubProvider{episodesErr: errBoom}, media.SearchResult{ID: "x/1", Title: "The Office", Type: media.TV}, batch...)
+			got := map[int]string{}
+			for _, s := range batch {
+				if eps, err := l.episodes(s); err == nil && len(eps) > 0 {
+					got[s.Number] = eps[0].ID
+				}
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("episodes by season = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func catalogueGappedFallback(t *testing.T, seasons ...int) {
 	t.Helper()
 	fb := &byIDLookup{
