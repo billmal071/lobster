@@ -105,11 +105,13 @@ func TestBatchListerFallsBackToAnEarlierCandidateWhenTheCompleteOneCannotListEpi
 	}
 }
 
-func splitShowBatch(t *testing.T) (*scriptedLookup, *seasonLister) {
+func splitShowBatch(t *testing.T) (*episodesByID, *seasonLister) {
 	t.Helper()
 	hostileEnv(t)
-	fb := scripted(showResults("a", "b"), seasonOutcome{seasons: seasonsOf(1)}, seasonOutcome{seasons: seasonsOf(2)})
-	fb.stubProvider.episodes = []media.Episode{{ID: "e1", Number: 1}}
+	fb := &episodesByID{
+		scriptedLookup: scripted(showResults("a", "b"), seasonOutcome{seasons: seasonsOf(1)}, seasonOutcome{seasons: seasonsOf(2)}),
+		lists:          map[string][]media.Episode{"a": oneEpisode("a-e1"), "b": oneEpisode("b-e1")},
+	}
 	chainOf(t, fb)
 	return fb, newSeasonLister(&stubProvider{episodesErr: errBoom}, media.SearchResult{ID: "x/1", Title: "Show", Type: media.TV}, seasonsOf(1, 2)...)
 }
@@ -117,8 +119,9 @@ func splitShowBatch(t *testing.T) (*scriptedLookup, *seasonLister) {
 func TestBatchListerReachesASeasonOnlyALaterCandidateLists(t *testing.T) {
 	fb, l := splitShowBatch(t)
 	for _, s := range seasonsOf(1, 2) {
-		if eps, err := l.episodes(s); err != nil || len(eps) != 1 {
-			t.Fatalf("season %d: episodes = %d, err = %v; want the list of the candidate that has this season", s.Number, len(eps), err)
+		want := map[int]string{1: "a-e1", 2: "b-e1"}[s.Number]
+		if eps, err := l.episodes(s); err != nil || len(eps) != 1 || eps[0].ID != want {
+			t.Fatalf("season %d: episodes = %v, err = %v; want %s from the candidate that has this season", s.Number, eps, err, want)
 		}
 	}
 	if fb.calls != 2 {
@@ -133,8 +136,8 @@ func TestBatchListerRescansASplitShowAfterARetryForgetsTheScan(t *testing.T) {
 	}
 	l.forgetScan(seasonsOf(2))
 	fb.calls = 0
-	if eps, err := l.episodes(media.Season{ID: "2", Number: 2}); err != nil || len(eps) != 1 {
-		t.Fatalf("after a retry: episodes = %d, err = %v; want season 2 from the later candidate again", len(eps), err)
+	if eps, err := l.episodes(media.Season{ID: "2", Number: 2}); err != nil || len(eps) != 1 || eps[0].ID != "b-e1" {
+		t.Fatalf("after a retry: episodes = %v, err = %v; want season 2 from the later candidate again", eps, err)
 	}
 	if fb.calls != 2 {
 		t.Fatalf("GetSeasons calls after a retry = %d, want 2: one rescan of both candidates", fb.calls)
