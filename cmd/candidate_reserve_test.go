@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -210,8 +211,8 @@ func TestBatchListerPassesOverATruncatedReservePrefixForALaterCompleteList(t *te
 
 func TestDownloadDialogFallbackRejectsATruncatedPrefixFromTheReserve(t *testing.T) {
 	truncatedReserveChain(t, false)
-	if eps, _, err := tuiEpisodeListFallback(&stubProvider{}, media.SearchResult{ID: "x", Title: "Show", Type: media.TV}, 1); err == nil {
-		t.Fatalf("episodes = %d, err = nil; want the reserve's truncated prefix refused", len(eps))
+	if eps, _, err := tuiEpisodeListFallback(&stubProvider{}, media.SearchResult{ID: "x", Title: "Show", Type: media.TV}, 1); err == nil || !strings.Contains(err.Error(), "could confirm") {
+		t.Fatalf("episodes = %d, err = %v; want the reserve's truncated prefix refused", len(eps), err)
 	}
 }
 
