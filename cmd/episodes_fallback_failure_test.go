@@ -64,8 +64,12 @@ func TestBatchCountsAnEmptySeasonAsUnlistedWhenAFallbackLookupFailed(t *testing.
 
 func TestDialogFallbackDoesNotCallANoIndexSourceAFailedLookup(t *testing.T) {
 	hostileEnv(t)
-	chainOf(t, chainListing(nil, noEpisodeIndex()))
+	fb := chainListing(nil, noEpisodeIndex())
+	chainOf(t, fb)
 	_, _, err := tuiEpisodeListFallback(&stubProvider{}, media.SearchResult{ID: "x/1", Title: "Some Show", Type: media.TV}, 2)
+	if fb.stubProvider.lastSeasonID != "2" {
+		t.Fatalf("GetEpisodes was asked for season %q, want 2", fb.stubProvider.lastSeasonID)
+	}
 	if err == nil || strings.Contains(err.Error(), "lookup failed") {
 		t.Fatalf("err = %v, want a refusal that names no failed lookup", err)
 	}
