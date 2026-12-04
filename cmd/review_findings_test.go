@@ -365,6 +365,15 @@ func TestEpisodeListDoesNotServeAnEditionConflictingWithOneKeptLater(t *testing.
 	hostileEnv(t)
 	chainOf(t, p)
 	hits, failed := fallbackSeasonScan(&stubProvider{}, resolver.Request{ID: "x/1", Title: "The Office", MediaType: media.TV}, []int{1, 2})
+	if got := hitIDs(hits); !reflect.DeepEqual(got, []string{"plain", "uk"}) {
+		t.Fatalf("candidates kept = %v, want [plain uk]", got)
+	}
+	if a, _ := confirmedEpisodeList(hits, failed, 2, "The Office"); a == nil || a.hit.id != "uk" || a.episodes[0].ID != "uk-s2e1" {
+		t.Fatalf("confirmed season 2 = %+v, want the uk list", a)
+	}
+	if a := firstEpisodeList(hits, 2); a == nil || a.hit.id != "uk" || a.episodes[0].ID != "uk-s2e1" {
+		t.Fatalf("first season 2 list = %+v, want the uk list", a)
+	}
 	if a, _ := confirmedEpisodeList(hits, failed, 1, "The Office"); a != nil && a.hit.id == "us" {
 		t.Fatalf("confirmed season 1 from %q beside kept uk", a.hit.id)
 	}
