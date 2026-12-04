@@ -243,20 +243,46 @@ func TestEZTVProbeTimesOutAndFailsOpen(t *testing.T) {
 	eztvProbeTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { eztvProbeTimeout = old })
 	var inflight, peak int32
-	p, perID := eztvFiveShowServer(t, 0, true, &inflight, &peak)
+	p, _ := eztvFiveShowServer(t, 0, true, &inflight, &peak)
+	probes := &eztvProbeCounter{rt: p.client.Transport}
+	p.client.Transport = probes
 	start := time.Now()
 	ids := eztvResultIDs(t, p)
 	if len(ids) != 5 {
 		t.Fatalf("ids = %v, want all 5 kept when every probe times out", ids)
 	}
 	for _, id := range ids {
-		if got := eztvHitsFor(perID, strings.TrimPrefix(id, "eztv/")); got != 1 {
+		if got := probes.attemptsFor(strings.TrimPrefix(id, "eztv/")); got != 1 {
 			t.Fatalf("probes for %s = %d, want 1: each candidate must be probed before it is kept", id, got)
 		}
 	}
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("search took %s, want it bounded by the probe timeout", took)
 	}
+}
+
+type eztvProbeCounter struct {
+	rt      http.RoundTripper
+	mu      sync.Mutex
+	perIMDB map[string]int
+}
+
+func (c *eztvProbeCounter) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/api/get-torrents" {
+		c.mu.Lock()
+		if c.perIMDB == nil {
+			c.perIMDB = map[string]int{}
+		}
+		c.perIMDB[r.URL.Query().Get("imdb_id")]++
+		c.mu.Unlock()
+	}
+	return c.rt.RoundTrip(r)
+}
+
+func (c *eztvProbeCounter) attemptsFor(imdb string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.perIMDB[imdb]
 }
 
 func TestEZTVCarriesEpisodeConfirmsWhatAFailedWalkAlreadySaw(t *testing.T) {
