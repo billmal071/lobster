@@ -420,12 +420,13 @@ func shortfallFor(err error) episodeShortfall {
 // exactly once, and no fan-out is waiting on it.
 //
 // What the command as a whole promises is a bound per chain phase, not one
-// across them. It can serialise three — resolveSeason's scan, this call, and
-// firstEpisodeList's every-hit scan — each at episodesFallbackTimeout, so the
-// worst case is around three times that, plus the primary's own unbounded
-// GetSeasons and GetEpisodes.
+// across them. It can serialise four — resolveSeason's scan, this call,
+// firstEpisodeList's every-hit scan, and the reserve lookups that follow it
+// under their own deadline — each at episodesFallbackTimeout, so the worst case
+// is around four times that, plus the primary's own unbounded GetSeasons and
+// GetEpisodes.
 //
-// One shared deadline across the three would be a tighter promise and was
+// One shared deadline across the four would be a tighter promise and was
 // tried; it is the wrong one. A single wedged provider first in chain order
 // spends the entire budget inside the scan — fallbackSeasonHits must wait for
 // it, because provider order decides the winner — and the healthy provider's
