@@ -46,10 +46,14 @@ func TestClassifyListReadsNoEpisodeIndexAsAnAnswer(t *testing.T) {
 
 func TestBatchSkipsAnEmptySeasonWhenTheOnlyFallbackHasNoEpisodeIndex(t *testing.T) {
 	hostileEnv(t)
-	chainOf(t, chainListing(nil, noEpisodeIndex()))
+	fb := chainListing(nil, noEpisodeIndex())
+	chainOf(t, fb)
 	l := newSeasonLister(emptySeasonTwoPrimary(), media.SearchResult{ID: "x/1", Title: "Some Show", Type: media.TV}, seasonsOf(1, 2)...)
 	if eps, err := l.episodes(media.Season{ID: "2", Number: 2}); err != nil || len(eps) != 0 {
 		t.Fatalf("episodes = %d, err = %v; want an empty season with no error, since no lookup failed", len(eps), err)
+	}
+	if fb.stubProvider.lastSeasonID != "2" {
+		t.Fatalf("GetEpisodes was asked for season %q, want 2", fb.stubProvider.lastSeasonID)
 	}
 }
 
