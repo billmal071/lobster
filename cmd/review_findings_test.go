@@ -307,6 +307,72 @@ func TestProbeSeasonsKeepsSiblingEditionsApartBehindAnUnqualifiedTitle(t *testin
 	}
 }
 
+func officeEditions() []media.SearchResult {
+	return []media.SearchResult{
+		{ID: "plain", Title: "The Office", Type: media.TV},
+		{ID: "us", Title: "The Office (US)", Type: media.TV},
+		{ID: "uk", Title: "The Office (UK)", Type: media.TV},
+	}
+}
+
+func TestProbeSeasonsDropsAReservedEditionThatConflictsWithOneKeptLater(t *testing.T) {
+	req := resolver.Request{ID: "x/1", Title: "The Office", MediaType: media.TV}
+	cases := []struct {
+		name    string
+		seasons map[string][]media.Season
+		wantIDs []string
+	}{
+		{
+			"a later edition adds a wanted season",
+			map[string][]media.Season{"plain": seasonsOf(1), "us": seasonsOf(1), "uk": seasonsOf(2)},
+			[]string{"plain", "uk"},
+		},
+		{
+			"a later edition lists every wanted season",
+			map[string][]media.Season{"plain": seasonsOf(1), "us": seasonsOf(1), "uk": seasonsOf(1, 2)},
+			[]string{"uk", "plain"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &byIDLookup{stubProvider: &stubProvider{}, results: officeEditions(), seasons: c.seasons}
+			hits, _ := probeSeasons(context.Background(), p, req, []int{1, 2})
+			if got := hitIDs(hits); !reflect.DeepEqual(got, c.wantIDs) {
+				t.Fatalf("candidates kept = %v, want %v", got, c.wantIDs)
+			}
+			for _, h := range hits {
+				if h.reserve == nil {
+					continue
+				}
+				for _, rc := range h.reserve.candidates {
+					if rc.id == "us" {
+						t.Fatalf("reserve holds %q beside kept uk, want the other edition excluded", rc.id)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestEpisodeListDoesNotServeAnEditionConflictingWithOneKeptLater(t *testing.T) {
+	p := &byIDLookup{
+		stubProvider: &stubProvider{},
+		results:      officeEditions(),
+		seasons:      map[string][]media.Season{"plain": seasonsOf(1), "us": seasonsOf(1), "uk": seasonsOf(2)},
+		episodes:     map[string][]media.Episode{"us": oneEpisode("us-s1e1"), "uk": oneEpisode("uk-s2e1")},
+		errs:         map[string]error{"episodes:plain": errBoom},
+	}
+	hostileEnv(t)
+	chainOf(t, p)
+	hits, failed := fallbackSeasonScan(&stubProvider{}, resolver.Request{ID: "x/1", Title: "The Office", MediaType: media.TV}, []int{1, 2})
+	if a, _ := confirmedEpisodeList(hits, failed, 1, "The Office"); a != nil && a.hit.id == "us" {
+		t.Fatalf("confirmed season 1 from %q beside kept uk", a.hit.id)
+	}
+	if a := firstEpisodeList(hits, 1); a != nil && a.hit.id == "us" {
+		t.Fatalf("first season 1 list from %q beside kept uk", a.hit.id)
+	}
+}
+
 func catalogueGappedFallback(t *testing.T, seasons ...int) {
 	t.Helper()
 	fb := &byIDLookup{

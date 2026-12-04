@@ -1014,19 +1014,19 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 	}
 	var kept []resolver.Request
 	reserve := &candidateReserve{provider: p}
-	// failedCands are candidates whose season lookup errored. Once a work is
-	// kept they are reserved unprobed when they are that work, so a transient
-	// failure is retried if the kept hits cannot list the episodes.
-	type failedCand struct {
-		c    media.SearchResult
-		rank int
+	// held are candidates whose season lookup errored, and listed candidates not
+	// kept. They are reserved only if they are the work of every hit kept by the
+	// end of the scan, so an edition kept later cannot sit beside a sibling one.
+	type heldCand struct {
+		c  media.SearchResult
+		rc reserveCandidate
 	}
-	var failedCands []failedCand
+	var held []heldCand
 	defer func() {
 		if len(hits) > 0 {
-			for _, f := range failedCands {
-				if sameWorkAsKept(f.c, req, kept) {
-					reserve.candidates = append(reserve.candidates, reserveCandidate{id: f.c.ID, title: f.c.Title, rank: f.rank})
+			for _, h := range held {
+				if sameWorkAsKept(h.c, req, kept) {
+					reserve.candidates = append(reserve.candidates, h.rc)
 				}
 			}
 			slices.SortStableFunc(reserve.candidates, func(a, b reserveCandidate) int { return a.rank - b.rank })
@@ -1069,7 +1069,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 		switch look.kind {
 		case lookupFailed:
 			failed = true
-			failedCands = append(failedCands, failedCand{c: c, rank: i})
+			held = append(held, heldCand{c: c, rc: reserveCandidate{id: c.ID, title: c.Title, rank: i}})
 		case lookupListed:
 			look.provider, look.id = p, c.ID
 			listed := &seasonHit{seasonLookup: look, title: c.Title}
@@ -1100,7 +1100,7 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 				hits = append(hits, listed)
 				kept = append(kept, keptAs)
 			} else {
-				reserve.candidates = append(reserve.candidates, reserveCandidate{id: c.ID, title: c.Title, rank: i, probed: true, look: look})
+				held = append(held, heldCand{c: c, rc: reserveCandidate{id: c.ID, title: c.Title, rank: i, probed: true, look: look}})
 			}
 		}
 	}
