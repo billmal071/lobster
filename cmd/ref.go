@@ -25,7 +25,7 @@ import (
 // it (cmd/providerbase.go), or is empty when no base value selects that
 // provider at all. It is carried because the primary provider is
 // flag/config-selected and IDs are not portable between providers — an ID
-// found on YTS is meaningless to MovieBox — so replaying the source that
+// found on YTS is meaningless to FlixHQ — so replaying the source that
 // produced the ID is a far better starting point than whatever happens to be
 // configured later.
 //
@@ -60,7 +60,7 @@ import (
 // play asks that provider for the episode by ID (tryOwnerThenFallbackStream,
 // cmd/fallback.go). Otherwise play re-searches by title through the
 // whole chain (resolveAndPlay, cmd/search.go) and episodes does the same via
-// seasonSource (cmd/episodes.go) when the base's provider cannot enumerate the
+// resolveSeason (cmd/episodes.go) when the base's provider cannot enumerate the
 // ID. Refs minted by older versions carry the configured base instead, and are
 // decoded and applied exactly as before, apart from the TMDB-shaped case
 // legacyIssuer accepts.
