@@ -394,8 +394,11 @@ ref's seasons it re-searches the chain by title, but a fallback's result is
 only accepted if its title matches the ref's after normalisation and its
 release year, when both are known, is within one year of the ref's. A show the
 two spell differently — `Marvel's Agents of S.H.I.E.L.D.` in the ref against
-`Agents of S.H.I.E.L.D.` on the fallback — is rejected, and `episodes` exits 2
-with `no seasons found`. A same-titled remake from another year is rejected the
+`Agents of S.H.I.E.L.D.` on the fallback — is rejected. With no fallback
+admitted, `episodes` exits 3 with `providers_failed` when the primary returned
+an error, and the message names that error (`unknown id`, say). It exits 2
+with `no_results` and `no seasons found` only when the primary returned no
+error and an empty season list. A same-titled remake from another year is rejected the
 same way. Playback's fallback applies the same title and year check, so it does
 not play such a result either. Both accept a Nyaa season entry whatever its
 year when the ref's title names that season: `One Punch Man 2nd Season` accepts

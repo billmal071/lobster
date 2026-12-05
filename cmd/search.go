@@ -437,8 +437,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					seasonAnswer{provider: p, id: providerID, seasons: seasons, fromPrimary: true, partial: seasonsPartial},
 					season,
 				)
-				if !ok && alt.partial {
-					debugf("season %d is absent from a partial season list; trying the fallback chain by number", season)
+				underSequelNumber := ok && altSel.Number != season
+				if (!ok && alt.partial) || underSequelNumber {
+					debugf("season %d is absent from a partial season list or listed only as a sequel entry's season %d; trying the fallback chain by number", season, altSel.Number)
 					var askErr error
 					if season, episode, askErr = askSeasonEpisode(chainPrimary, selected, season, episode); askErr != nil {
 						return askErr
@@ -568,7 +569,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 			// the nearest entry instead is the silent-substitution bug this
 			// whole path exists to prevent. When the number is absent the
 			// resolver below still gets its turn, and it needs no list.
-			if answer != nil && (episode == 0 || episodeIndex(answer.episodes, episode) >= 0) {
+			if answer != nil && answer.season.Number == selectedSeason.Number && (episode == 0 || episodeIndex(answer.episodes, episode) >= 0) {
 				debugf("episode list recovered from %T (%d episodes)", answer.hit.provider, len(answer.episodes))
 				p = answer.hit.provider
 				providerID = answer.hit.id
