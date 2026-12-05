@@ -131,7 +131,7 @@ func resolveWithProvider(p provider.Provider, req Request, log func(string, ...a
 	var lastErr, refusal error
 	for i := range candidates {
 		match := &candidates[i]
-		if refusal != nil && !confidentMatch(*match, req) {
+		if refusal != nil && !SameWork(*match, req) {
 			log("fallback candidate %s skipped: not a confident match after a refused stream", match.Title)
 			continue
 		}
@@ -139,7 +139,7 @@ func resolveWithProvider(p provider.Provider, req Request, log func(string, ...a
 
 		var stream *media.Stream
 		if sp, ok := p.(provider.StreamProvider); ok {
-			stream, err = tryStreamProviderFallback(sp, match, req.MediaType, sequelSeason(req.Title, match.ID, req.Season), req.Episode, quality, req.Accept, log)
+			stream, err = tryStreamProviderFallback(sp, match, req.MediaType, SequelSeason(req.Title, match.ID, req.Season), req.Episode, quality, req.Accept, log)
 		} else {
 			stream, err = tryEmbedProviderFallback(p, match, req.MediaType, req.Season, req.Episode, quality, req.Accept, log)
 		}
@@ -185,7 +185,7 @@ func admittedCandidates(candidates []media.SearchResult, req Request, log func(s
 	for _, c := range candidates {
 		sameWork := req
 		sameWork.MediaType = c.Type
-		if Matches(c, sameWork) || sequelSeason(req.Title, c.ID, 1) != 1 || isNyaaSequelOf(c, req) {
+		if Admits(c, sameWork) {
 			out = append(out, c)
 			continue
 		}
@@ -194,9 +194,14 @@ func admittedCandidates(candidates []media.SearchResult, req Request, log func(s
 	return out
 }
 
-// confidentMatch reports whether c is the work req identifies: the same ID, or
+// Admits reports whether c may stand for the work req identifies.
+func Admits(c media.SearchResult, req Request) bool {
+	return Matches(c, req) || SequelSeason(req.Title, c.ID, 1) != 1 || isNyaaSequelOf(c, req)
+}
+
+// SameWork reports whether c is the work req identifies: the same ID, or
 // a title Matches accepts with release years that are unknown or within one.
-func confidentMatch(c media.SearchResult, req Request) bool {
+func SameWork(c media.SearchResult, req Request) bool {
 	if req.ID != "" && c.ID == req.ID {
 		return true
 	}
@@ -525,12 +530,12 @@ var (
 
 var seasonWords = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 
-// sequelSeason maps season 1 to N when a request titled "<Show> Season N",
+// SequelSeason maps season 1 to N when a request titled "<Show> Season N",
 // "(Season N)", "<Show> 3rd Season" or "<Show> Season Three" (words one to ten)
 // matched a Nyaa series of the same show marked "?s=N": the primary lists that
 // sequel as a season-1 entry of its own, but Nyaa numbers it N. "Season 2 Part
 // 2" is not recognised and stays season 1.
-func sequelSeason(title, candidateID string, season int) int {
+func SequelSeason(title, candidateID string, season int) int {
 	if season != 1 {
 		return season
 	}
