@@ -42,6 +42,20 @@ type SearchResult struct {
 	// It travels with the ID through deduplication, because it is the ID it
 	// attributes — IDs are provider-specific and not portable.
 	Provider string
+
+	// ProviderID is the playback provider's own ID for a catalogue row; ID
+	// stays the catalogue identity that history and resume key on.
+	ProviderID    string
+	Unresolved    bool
+	FromCatalogue bool
+}
+
+// CallID is the ID to hand the playback provider.
+func (r SearchResult) CallID() string {
+	if r.ProviderID != "" {
+		return r.ProviderID
+	}
+	return r.ID
 }
 
 // ContentDetail contains detailed metadata fetched from a content's detail page.
