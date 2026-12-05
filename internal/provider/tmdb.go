@@ -19,6 +19,33 @@ import (
 
 const tmdbSearchBase = "https://www.themoviedb.org"
 
+// tmdbUserAgent is sent on requests to themoviedb.org. Its edge answers any
+// browser-looking User-Agent (the Firefox string every other fetcher sends)
+// with a 403 and serves a plain client name, so TMDB requests identify as
+// lobster. Every other host keeps the browser string it was given.
+const tmdbUserAgent = "lobster"
+
+// setUserAgent sets req's User-Agent to tmdbUserAgent when req targets
+// themoviedb.org or the overridable tmdbBaseURL, and to browserUA otherwise.
+func setUserAgent(req *http.Request, browserUA string) {
+	if isTMDBHost(req.URL.Hostname()) {
+		req.Header.Set("User-Agent", tmdbUserAgent)
+		return
+	}
+	req.Header.Set("User-Agent", browserUA)
+}
+
+func isTMDBHost(host string) bool {
+	host = strings.ToLower(host)
+	if host == "themoviedb.org" || strings.HasSuffix(host, ".themoviedb.org") {
+		return true
+	}
+	if u, err := url.Parse(tmdbBaseURL); err == nil && u.Hostname() != "" {
+		return host == strings.ToLower(u.Hostname())
+	}
+	return false
+}
+
 type tmdbSearchResponse struct {
 	Results []json.RawMessage `json:"results"`
 }
@@ -218,7 +245,7 @@ func scrapeTMDBPosterSearch(rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
+	setUserAgent(req, "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
 	req.Header.Set("Accept", "application/json, text/html, */*")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.5")
 	req.Header.Set("Referer", strings.TrimRight(tmdbBaseURL, "/")+"/")
