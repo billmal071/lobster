@@ -31,6 +31,8 @@ type Soap2Day struct {
 	client *http.Client
 }
 
+func (*Soap2Day) MintsTMDBShapedIDs() bool { return true }
+
 // NewSoap2Day creates a new Soap2Day provider.
 func NewSoap2Day() *Soap2Day {
 	return &Soap2Day{
