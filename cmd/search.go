@@ -236,12 +236,12 @@ func init() {
 
 // tuiEpisodeListFallback is tui.EpisodeListFallback: the chain's answer for a
 // season the TUI's own provider could not list.
-func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, error) {
+func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, bool, error) {
 	a := fallbackEpisodeList(prov, item, seasonNumber)
 	if a == nil {
-		return nil, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
+		return nil, false, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
 	}
-	return a.episodes, nil
+	return a.episodes, a.shortfall.gap, nil
 }
 
 // episodeIndex is the position of the episode numbered n, or -1. It is the
