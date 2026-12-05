@@ -397,9 +397,11 @@ two spell differently — `Marvel's Agents of S.H.I.E.L.D.` in the ref against
 `Agents of S.H.I.E.L.D.` on the fallback — is rejected, and `episodes` exits 2
 with `no seasons found`. A same-titled remake from another year is rejected the
 same way. Playback's fallback applies the same title and year check, so it does
-not play such a result either. Both make one exception: a Nyaa season entry
-whose show title and season number match the request is accepted whatever its
-year. If `episodes` says a ref has no seasons, run
+not play such a result either. Both accept a Nyaa season entry whatever its
+year when the ref's title names that season: `One Punch Man 2nd Season` accepts
+Nyaa's `One Punch Man` season 2. Playback also accepts it for a plain
+`One Punch Man` ref played with `--season 2`; `episodes` does not, because its
+re-search carries no season. If `episodes` says a ref has no seasons, run
 `lobster find --base tbcpl` for the title and pass the new TBCPL ref to
 `episodes`; the old ref's ID belongs to the source that found it, and TBCPL
 cannot use it.
