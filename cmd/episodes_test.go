@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 
 	"lobster/internal/config"
 	"lobster/internal/media"
+	"lobster/internal/player"
 	"lobster/internal/provider"
+	"lobster/internal/resolver"
 )
 
 // An agent cannot guess episode numbers, so it needs a listing — and that
@@ -1239,5 +1242,131 @@ func TestEpisodesDoesNotCarryAWarningFromAProviderThatListedNothing(t *testing.T
 	}
 	if w := decodeEpisodesWarnings(t, buf.Bytes()); len(w) != 0 {
 		t.Fatalf("warnings = %+v; the complete list came from the chain, and the provider that flagged a shortfall returned no episodes at all", w)
+	}
+}
+
+func TestProbeSeasonsAdmitsTheNyaaSequelEntryPlaybackAdmits(t *testing.T) {
+	cases := []struct {
+		name string
+		row  media.SearchResult
+		want bool
+	}{
+		{"nyaa season entry dated later", media.SearchResult{ID: "nyaa/One%20Punch%20Man?s=2", Title: "One Punch Man 2nd Season", Year: "2019", Type: media.TV}, true},
+		{"same-titled remake", media.SearchResult{ID: "tv/remake", Title: "One Punch Man 2nd Season", Year: "2019", Type: media.TV}, false},
+	}
+	for _, c := range cases {
+		p := &stubProvider{results: []media.SearchResult{c.row}, seasons: []media.Season{{ID: "s1", Number: 1}}}
+		hit := probeSeasons(context.Background(), p, resolver.Request{Title: "One Punch Man 2nd Season", Year: "2015", MediaType: media.TV})
+		if (hit != nil) != c.want {
+			t.Errorf("%s: hit = %+v, want admitted %v", c.name, hit, c.want)
+		}
+	}
+}
+
+func TestProbeSeasonsFindsTheWorkBehindFiveSameTitledRowsFromAnotherYear(t *testing.T) {
+	results := make([]media.SearchResult, 0, 7)
+	for i := 0; i < 6; i++ {
+		results = append(results, media.SearchResult{ID: fmt.Sprintf("tv/remake-%d", i), Title: "Foo", Year: "2020", Type: media.TV})
+	}
+	results = append(results, media.SearchResult{ID: "tv/foo", Title: "Foo", Type: media.TV})
+	p := &stubProvider{results: results, seasons: []media.Season{{ID: "s1", Number: 1}}}
+
+	hit := probeSeasons(context.Background(), p, resolver.Request{Title: "Foo", Year: "2013", MediaType: media.TV})
+
+	if hit == nil {
+		t.Fatal("probeSeasons found nothing; the yearless Foo row was capped out behind the 2020 rows")
+	}
+	if hit.id != "tv/foo" {
+		t.Fatalf("probeSeasons answered with %q, want tv/foo", hit.id)
+	}
+}
+
+func TestEpisodesSeasonOneOfASequelEntryListsTheNyaaSeasonPlaybackStreams(t *testing.T) {
+	hostileEnv(t)
+	buf := captureAgentOut(t)
+	withStubProvider(t, &stubProvider{})
+
+	fb := &stubProvider{
+		results:          []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons:          []media.Season{{ID: "n2", Number: 2}},
+		episodesBySeason: map[string][]media.Episode{"n2": {{ID: "1", Number: 1, Title: "Back"}}},
+	}
+	prevFB := agentFallbackProviders
+	agentFallbackProviders = func(provider.Provider) []provider.Provider { return []provider.Provider{fb} }
+	t.Cleanup(func() { agentFallbackProviders = prevFB })
+
+	ref, err := encodeRef(playRef{ID: "tv/42", Title: "Show 2nd Season", Type: "tv"})
+	if err != nil {
+		t.Fatalf("encodeRef: %v", err)
+	}
+	withEpisodesFlags(t, ref, 1)
+
+	if err := episodesRun(episodesCmd, nil); err != nil {
+		t.Fatalf("episodesRun: %v (%s)", err, buf.String())
+	}
+	var got struct {
+		Episodes []struct {
+			Title string `json:"title"`
+		} `json:"episodes"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("bad JSON: %v (%q)", err, buf.String())
+	}
+	if len(got.Episodes) != 1 || got.Episodes[0].Title != "Back" {
+		t.Fatalf("episodes = %+v, want Nyaa's season 2 listing", got.Episodes)
+	}
+}
+
+func TestSeasonAcrossHitsFindsSeasonOneOfASequelEntryInANyaaHit(t *testing.T) {
+	req := resolver.Request{ID: "tv/42", Title: "Show 2nd Season", MediaType: media.TV}
+	hit := &stubProvider{
+		results: []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons: []media.Season{{ID: "n2", Number: 2}},
+	}
+	h := probeSeasons(context.Background(), hit, req)
+	if h == nil {
+		t.Fatal("probeSeasons refused the Nyaa sequel entry")
+	}
+	src := seasonAnswer{provider: &stubProvider{}, id: "tv/42", seasons: []media.Season{{ID: "p1", Number: 3}}, alts: []*seasonHit{h}}
+
+	_, _, sel, ok := seasonAcrossHits(&stubProvider{}, req, src, 1)
+
+	if !ok || sel.ID != "n2" {
+		t.Fatalf("seasonAcrossHits = %+v, %v; want Nyaa's season 2 for season 1 of the sequel entry", sel, ok)
+	}
+}
+
+func TestPlaySeasonOneOfASequelEntryIsNotRefusedWhenOnlyTheNyaaSeasonIsListed(t *testing.T) {
+	hostileEnv(t)
+	pl := &countingPlayer{stubPlayerImpl: stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 100}}}
+	playStreamHarness(t, pl)
+	buf := captureAgentOut(t)
+
+	fb := &fiveSeasonLister{url: stubStreamServer(t), stubProvider: &stubProvider{
+		results:          []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons:          []media.Season{{ID: "n2", Number: 2}},
+		episodesBySeason: map[string][]media.Episode{"n2": {{ID: "n2e1", Number: 1, Title: "Back"}}},
+	}}
+	withFallbackChain(t, fb)
+	withStubProvider(t, &stubProvider{seasonsErr: errProviderCannotList})
+
+	prevCheck := agentPlayerCheck
+	agentPlayerCheck = func() (bool, string) { return true, "" }
+	t.Cleanup(func() { agentPlayerCheck = prevCheck })
+
+	ref, err := encodeRef(playRef{ID: "tv/42", Title: "Show 2nd Season", Type: "tv"})
+	if err != nil {
+		t.Fatalf("encodeRef: %v", err)
+	}
+	withEpisodesFlags(t, ref, 1)
+	prevEpisode := flagEpisode
+	flagEpisode = 1
+	t.Cleanup(func() { flagEpisode = prevEpisode })
+
+	if err := playRun(playCmd, nil); err != nil {
+		t.Fatalf("play refused season 1 of the sequel entry whose Nyaa row lists it as season 2: %v (%s)", err, buf.String())
+	}
+	if got := fb.mediaWatched(); len(got) == 0 || got[0] != "nyaa/Show?s=2" {
+		t.Fatalf("streamed media %v, want the Nyaa sequel row", got)
 	}
 }
