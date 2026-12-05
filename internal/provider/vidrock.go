@@ -73,6 +73,8 @@ type Vidrock struct {
 	logf      func(string, ...any)
 }
 
+func (*Vidrock) MintsTMDBShapedIDs() bool { return true }
+
 func NewVidrock() *Vidrock {
 	return &Vidrock{
 		base:      vidrockBase,
