@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lobster/internal/catalog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -237,6 +239,13 @@ func init() {
 // tuiEpisodeListFallback is tui.EpisodeListFallback: the chain's answer for a
 // season the TUI's own provider could not list.
 func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, error) {
+	item, err := identifyCatalogueRow(prov, item)
+	if err != nil {
+		return nil, err
+	}
+	if w, ok := prov.(*catalog.Provider); ok {
+		prov = w.Unwrap()
+	}
 	a := fallbackEpisodeList(prov, item, seasonNumber)
 	if a == nil {
 		return nil, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
@@ -268,6 +277,17 @@ func seasonIndex(seasons []media.Season, n int) int {
 	return -1
 }
 
+func relabelSeason(seasons []media.Season, picked media.Season, number int) ([]media.Season, media.Season) {
+	relabelled := slices.Clone(seasons)
+	for i := range relabelled {
+		if relabelled[i] == picked {
+			relabelled[i].Number = number
+		}
+	}
+	picked.Number = number
+	return relabelled, picked
+}
+
 // selectItem is ui.Select as a package var, seamed like agentProvider and
 // newPlayer so a test can drive the season and episode menus without a
 // terminal. The menus are not decoration: a provider that cannot enumerate
@@ -296,7 +316,18 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 	// Only the movie route moves the ID. The series branch hands `sel` back
 	// untouched on both of its paths, which is why the TV code below can go on
 	// using selected.ID for the provider calls.
+	selected, err := identifyCatalogueRow(p, selected)
+	if err != nil {
+		return err
+	}
 	p, routed := routeByType(p, selected)
+
+	routedAway := routed.ID != selected.ID
+	callID := selected.CallID()
+	if routed.ID == selected.ID {
+		routed.ID = callID
+	}
+	errUnresolved := fmt.Errorf("%q is not on this provider", selected.Title)
 
 	episodeID := ""
 	title := selected.Title
@@ -318,7 +349,11 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 	if selected.Type == media.TV {
 		// Get seasons
 		stopSeasons := ui.StartSpinner("Fetching seasons...")
-		seasons, err := p.GetSeasons(selected.ID)
+		var seasons []media.Season
+		err := errUnresolved
+		if !selected.Unresolved {
+			seasons, err = p.GetSeasons(callID)
+		}
 		stopSeasons()
 		seasonsPartial := false
 		if err != nil && len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList) {
@@ -361,7 +396,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				if hits := fallbackSeasonHits(chainPrimary, contentRequest(selected)); len(hits) > 0 {
 					enumerated, anyPartial := false, false
 					for _, h := range hits {
-						if _, ok := pickSeason(h.seasons, season); ok {
+						if _, ok := h.pick(season); ok {
 							enumerated = true
 							break
 						}
@@ -406,7 +441,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 		// provider. selected.ID stays put: it is the identity history is
 		// keyed on (cmd/session.go), so it has to mean the same work whichever
 		// provider ended up answering this run.
-		providerID := selected.ID
+		providerID := callID
 
 		// Select season (or use provided)
 		seasonIdx := 0
@@ -572,14 +607,13 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				debugf("episode list recovered from %T (%d episodes)", answer.hit.provider, len(answer.episodes))
 				p = answer.hit.provider
 				providerID = answer.hit.id
-				seasons = answer.hit.seasons
+				seasons, selectedSeason = relabelSeason(answer.hit.seasons, answer.season, selectedSeason.Number)
 				seasonsPartial = answer.hit.partial
 				// The season came out of this very list, so the lookup
 				// cannot miss; clamp anyway rather than index with -1.
-				if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
+				if seasonIdx = seasonIndex(seasons, selectedSeason.Number); seasonIdx < 0 {
 					seasonIdx = 0
 				}
-				selectedSeason = answer.season
 				episodes = answer.episodes
 				if partialList = answer.shortfall.code != ""; partialList {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)
@@ -729,7 +763,11 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 	if sp, ok := p.(provider.StreamProvider); ok {
 		debugf("primary provider: %T (StreamProvider)", p)
 		stopStream := ui.StartSpinner("Negotiating stream servers...")
-		servers, err := p.GetServers(routed.ID, episodeID)
+		var servers []media.Server
+		err := errUnresolved
+		if !selected.Unresolved || routedAway {
+			servers, err = p.GetServers(routed.ID, episodeID)
+		}
 		stopStream()
 		if err != nil || len(servers) == 0 {
 			if err != nil {
