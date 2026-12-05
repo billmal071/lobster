@@ -122,7 +122,7 @@ func TestNyaaSequelCandidateGetsItsSeasonWhenTheTitleNamesIt(t *testing.T) {
 	}
 }
 
-// TestSequelSeasonTitleForms checks the title forms sequelSeason recognises (Season N, zero-padded, parenthesised, ordinal, number word) and that a different show, a mismatched number or a Season N Part M title stays season 1.
+// TestSequelSeasonTitleForms checks the title forms SequelSeason recognises (Season N, zero-padded, parenthesised, ordinal, number word) and that a different show, a mismatched number or a Season N Part M title stays season 1.
 func TestSequelSeasonTitleForms(t *testing.T) {
 	for _, tc := range []struct {
 		name, title, id string
