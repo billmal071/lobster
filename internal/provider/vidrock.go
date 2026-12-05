@@ -654,7 +654,7 @@ func (v *Vidrock) get(ctx context.Context, rawURL, referer, accept string, max i
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
-	req.Header.Set("User-Agent", vidrockUA)
+	setUserAgent(req, vidrockUA)
 	req.Header.Set("Accept", accept)
 	req.Header.Set("Referer", referer)
 	resp, err := v.httpClient().Do(req)

@@ -74,7 +74,7 @@ func (vp *VaPlayer) fetchTMDBSearch(rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
+	setUserAgent(req, "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
 	req.Header.Set("Accept", "application/json, text/html, */*")
 	req.Header.Set("Referer", tmdbBaseURL+"/")
 
@@ -294,7 +294,7 @@ func (vp *VaPlayer) Trending(mediaType media.MediaType) ([]media.SearchResult, e
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
+	setUserAgent(req, "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
 	req.Header.Set("Accept", "application/json, text/html, */*")
 	req.Header.Set("Referer", tmdbSearchBase+"/")
 
