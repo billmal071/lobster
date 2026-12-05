@@ -12,6 +12,7 @@ import (
 
 	"lobster/internal/config"
 	"lobster/internal/media"
+	"lobster/internal/player"
 	"lobster/internal/provider"
 	"lobster/internal/resolver"
 )
@@ -1332,5 +1333,40 @@ func TestSeasonAcrossHitsFindsSeasonOneOfASequelEntryInANyaaHit(t *testing.T) {
 
 	if !ok || sel.ID != "n2" {
 		t.Fatalf("seasonAcrossHits = %+v, %v; want Nyaa's season 2 for season 1 of the sequel entry", sel, ok)
+	}
+}
+
+func TestPlaySeasonOneOfASequelEntryIsNotRefusedWhenOnlyTheNyaaSeasonIsListed(t *testing.T) {
+	hostileEnv(t)
+	pl := &countingPlayer{stubPlayerImpl: stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 100}}}
+	playStreamHarness(t, pl)
+	buf := captureAgentOut(t)
+
+	fb := &fiveSeasonLister{url: stubStreamServer(t), stubProvider: &stubProvider{
+		results:          []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons:          []media.Season{{ID: "n2", Number: 2}},
+		episodesBySeason: map[string][]media.Episode{"n2": {{ID: "n2e1", Number: 1, Title: "Back"}}},
+	}}
+	withFallbackChain(t, fb)
+	withStubProvider(t, &stubProvider{seasonsErr: errProviderCannotList})
+
+	prevCheck := agentPlayerCheck
+	agentPlayerCheck = func() (bool, string) { return true, "" }
+	t.Cleanup(func() { agentPlayerCheck = prevCheck })
+
+	ref, err := encodeRef(playRef{ID: "tv/42", Title: "Show 2nd Season", Type: "tv"})
+	if err != nil {
+		t.Fatalf("encodeRef: %v", err)
+	}
+	withEpisodesFlags(t, ref, 1)
+	prevEpisode := flagEpisode
+	flagEpisode = 1
+	t.Cleanup(func() { flagEpisode = prevEpisode })
+
+	if err := playRun(playCmd, nil); err != nil {
+		t.Fatalf("play refused season 1 of the sequel entry whose Nyaa row lists it as season 2: %v (%s)", err, buf.String())
+	}
+	if got := fb.mediaWatched(); len(got) == 0 || got[0] != "nyaa/Show?s=2" {
+		t.Fatalf("streamed media %v, want the Nyaa sequel row", got)
 	}
 }
