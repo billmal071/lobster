@@ -502,11 +502,11 @@ func TestRedirectLoopStopsAtTenHops(t *testing.T) {
 		hits.Add(1)
 		http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
 	})
-	if _, err := c.Trending(media.Movie); err == nil {
-		t.Fatal("redirect loop returned no error")
+	if _, err := c.Trending(media.Movie); !errors.Is(err, errTooManyRedirects) {
+		t.Fatalf("err = %v, want errTooManyRedirects", err)
 	}
-	if n := hits.Load(); n > 10 {
-		t.Fatalf("server saw %d requests, want at most 10", n)
+	if n := hits.Load(); n != 10 {
+		t.Fatalf("server saw %d requests, want 10", n)
 	}
 }
 
