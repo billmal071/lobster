@@ -331,8 +331,13 @@ listing is the whole season:
   separate codes because a single code fired on most correct runs and so said
   nothing.
 - `{"code": "season_list_incomplete", "provider": "eztv"}` — the source could
-  not fetch its whole release list, so `seasons` may be missing some. A season
-  absent from it is not proof the season does not exist.
+  not fetch its whole release list, or (for EZTV) its fully fetched list skips
+  seasons between 1 and the highest one it holds, so `seasons` may be missing
+  some. A season absent from it is not proof the season does not exist. EZTV's
+  `episode_list_incomplete` message names the missing episode numbers only when
+  its fully fetched release list has a numbering gap; when a page failed or a
+  limit cut the fetch short it says only that the list could not be fully
+  fetched.
 - `{"code": "episode_list_from_fallback", "base": "flixhq.ws",
   "provider": "tbcpl", "episodes_listed": 10}` — the source named by `--base`
   (or by the ref) could not list this season, so the listing came from a
