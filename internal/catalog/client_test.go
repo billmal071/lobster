@@ -309,7 +309,7 @@ func TestDetailsRejectBadIDs(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("no request expected for a malformed id")
 	})
-	for _, id := range []string{"", "movie/", "movie/abc", "person/1", "movie/1/../2", "tv/-4", "flixhq-slug-123", "movie/free-the-exorcist-hd-75043"} {
+	for _, id := range []string{"", "movie/", "movie/abc", "person/1", "movie/1/../2", "tv/-4", "flixhq-slug-123", "movie/free-the-exorcist-hd-75043", "movie/999999999999999999999999"} {
 		if _, err := c.Details(id); err == nil {
 			t.Errorf("Details(%q) = nil error", id)
 		}
@@ -358,7 +358,14 @@ func TestImageBaseFromConfiguration(t *testing.T) {
 }
 
 func TestImageBaseFallsBackWhenConfigurationFails(t *testing.T) {
-	for _, cfgBody := range []string{`{"images":{"secure_base_url":"http://insecure/"}}`, `junk`, `{}`} {
+	for _, cfgBody := range []string{
+		`{"images":{"secure_base_url":"http://insecure/"}}`, `junk`, `{}`,
+		`{"images":{"secure_base_url":"https://image.tmdb.org/t/p/#x"}}`,
+		`{"images":{"secure_base_url":"https://img.example/t/p/?a=b"}}`,
+		`{"images":{"secure_base_url":"https:///t/p/"}}`,
+		`{"images":{"secure_base_url":"https://img.example/t/p/#"}}`,
+		`{"images":{"secure_base_url":"https://img.example/t/p/?"}}`,
+	} {
 		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/configuration" {
 				io.WriteString(w, cfgBody)
@@ -753,6 +760,34 @@ func TestKeyRejectedNamesBothKeySources(t *testing.T) {
 	for _, want := range []string{"tmdb_api_key", config.TMDBKeyEnv} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("ErrKeyRejected = %q, want it to name %s", msg, want)
+		}
+	}
+}
+
+func TestNewWithBaseSetsTheRequestTimeout(t *testing.T) {
+	c := NewWithBase(testKey, "http://unused", &http.Client{})
+	if c.http.Timeout != requestTimeout {
+		t.Errorf("Timeout = %v, want %v", c.http.Timeout, requestTimeout)
+	}
+}
+
+func TestSingleTypeListsGiveUntypedRowsTheirType(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"results":[{"id":1,"name":"T","title":"T"}]}`)
+	})
+	for name, tc := range map[string]struct {
+		do     func() ([]media.SearchResult, error)
+		wantID string
+		want   media.MediaType
+	}{
+		"popular tv":    {func() ([]media.SearchResult, error) { return c.Popular(media.TV) }, "tv/1", media.TV},
+		"recent tv":     {func() ([]media.SearchResult, error) { return c.Recent(media.TV) }, "tv/1", media.TV},
+		"anime":         {c.Anime, "tv/1", media.TV},
+		"popular movie": {func() ([]media.SearchResult, error) { return c.Popular(media.Movie) }, "movie/1", media.Movie},
+	} {
+		got, err := tc.do()
+		if err != nil || len(got) != 1 || got[0].ID != tc.wantID || got[0].Type != tc.want {
+			t.Errorf("%s = %+v, %v; want one row %s of type %v", name, got, err, tc.wantID, tc.want)
 		}
 	}
 }

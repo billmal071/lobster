@@ -220,12 +220,15 @@ func (c *Client) images() string {
 		if json.Unmarshal(body, &cfg) != nil {
 			return
 		}
-		if b := cfg.Images.SecureBaseURL; strings.HasPrefix(b, "https://") {
-			if !strings.HasSuffix(b, "/") {
-				b += "/"
-			}
-			c.imgBase = b
+		b := cfg.Images.SecureBaseURL
+		u, err := url.Parse(b)
+		if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(b, "?#") {
+			return
 		}
+		if !strings.HasSuffix(b, "/") {
+			b += "/"
+		}
+		c.imgBase = b
 	})
 	return c.imgBase
 }
