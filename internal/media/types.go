@@ -50,10 +50,14 @@ type SearchResult struct {
 	FromCatalogue bool
 }
 
-// CallID is the ID to hand the playback provider.
+// CallID is the ID to hand the playback provider, or "" for a catalogue row
+// with no ProviderID, whose catalogue ID that provider cannot resolve.
 func (r SearchResult) CallID() string {
 	if r.ProviderID != "" {
 		return r.ProviderID
+	}
+	if r.FromCatalogue {
+		return ""
 	}
 	return r.ID
 }

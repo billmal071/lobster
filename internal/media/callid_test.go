@@ -2,7 +2,7 @@ package media
 
 import "testing"
 
-func TestCallIDPrefersTheProviderID(t *testing.T) {
+func TestCallIDNeverYieldsACatalogueID(t *testing.T) {
 	cases := []struct {
 		name string
 		r    SearchResult
@@ -10,7 +10,8 @@ func TestCallIDPrefersTheProviderID(t *testing.T) {
 	}{
 		{"own row", SearchResult{ID: "tv/one-piece-100"}, "tv/one-piece-100"},
 		{"resolved catalogue row", SearchResult{ID: "tv/37854", ProviderID: "tv/one-piece-100", FromCatalogue: true}, "tv/one-piece-100"},
-		{"unresolved catalogue row", SearchResult{ID: "tv/37854", FromCatalogue: true, Unresolved: true}, "tv/37854"},
+		{"unresolved catalogue row", SearchResult{ID: "tv/37854", FromCatalogue: true, Unresolved: true}, ""},
+		{"catalogue row not yet resolved", SearchResult{ID: "tv/37854", FromCatalogue: true}, ""},
 	}
 	for _, c := range cases {
 		if got := c.r.CallID(); got != c.want {
