@@ -249,7 +249,7 @@ func TestDetailsWithoutKeyGoToProvider(t *testing.T) {
 }
 
 func TestDetailsFailureFallsBackToProvider(t *testing.T) {
-	inner := &fakeInner{}
+	inner := &tmdbIDProvider{fakeInner: &fakeInner{}}
 	p := Wrap(inner, failingClient(t, 401), General)
 	d, err := p.GetDetails("movie/603")
 	if err != nil || d.Description != "from provider" {
@@ -487,7 +487,7 @@ func TestDetailsFallbackNeverSendsAnUnresolvedCatalogueID(t *testing.T) {
 }
 
 func TestDetailsFailureDoesNotQueueAListNotice(t *testing.T) {
-	inner := &detailProvider{}
+	inner := &tmdbIDProvider{fakeInner: &fakeInner{}}
 	p := Wrap(inner, failingClient(t, 401), General)
 	if _, err := p.GetDetails("movie/603"); err != nil {
 		t.Fatal(err)
@@ -1171,6 +1171,8 @@ func (f *failingDetailProvider) GetDetails(string) (*media.ContentDetail, error)
 	return nil, f.err
 }
 
+func (*failingDetailProvider) MintsTMDBShapedIDs() bool { return true }
+
 func TestDetailsKeepTheRejectedKeyWhenTheProviderFailsToo(t *testing.T) {
 	boom := errors.New("provider 404")
 	p := Wrap(&failingDetailProvider{err: boom}, failingClient(t, 401), General)
@@ -1190,5 +1192,72 @@ func TestDetailsKeepTheRejectedKeyWhenTheProviderLacksTheShow(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `"One Piece"`) {
 		t.Fatalf("err = %v; want the reason the provider has no match kept too", err)
+	}
+}
+
+func TestAnUnlistedCatalogueIDNeverReachesAProviderWithItsOwnIDs(t *testing.T) {
+	inner := &detailProvider{showProvider: showProvider{results: []media.SearchResult{
+		{ID: "tv/one-piece-100", Title: "One Piece", Type: media.TV, Year: "1999"},
+	}}}
+	p := Wrap(inner, failingClient(t, 500), General)
+
+	if _, err := p.GetSeasons("tv/37854"); !errors.Is(err, ErrUnlistedID) {
+		t.Errorf("GetSeasons err = %v; want ErrUnlistedID", err)
+	}
+	if _, err := p.GetEpisodes("tv/37854", "s1"); !errors.Is(err, ErrUnlistedID) {
+		t.Errorf("GetEpisodes err = %v; want ErrUnlistedID", err)
+	}
+	if _, err := p.GetDetails("tv/37854"); !errors.Is(err, ErrUnlistedID) {
+		t.Errorf("GetDetails err = %v; want ErrUnlistedID", err)
+	}
+	if len(inner.seasonIDs)+len(inner.episodeIDs)+len(inner.detailIDs) != 0 {
+		t.Fatalf("provider was asked for seasons %v, episodes %v, details %v", inner.seasonIDs, inner.episodeIDs, inner.detailIDs)
+	}
+}
+
+func TestAnUnlistedCatalogueIDStillReachesAProviderWithTMDBShapedIDs(t *testing.T) {
+	inner := &mintingShowProvider{}
+	p := Wrap(inner, nil, General)
+	if _, err := p.GetSeasons("tv/37854"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetEpisodes("tv/37854", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/37854" || len(inner.episodeIDs) != 1 || inner.episodeIDs[0] != "tv/37854" {
+		t.Fatalf("provider asked for seasons %v, episodes %v; want the catalogue ID", inner.seasonIDs, inner.episodeIDs)
+	}
+}
+
+func TestSeasonsOfAResolvedRowUseItsProviderIDWithoutAListing(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/one-piece-100", Title: "One Piece", Type: media.TV, Year: "1999"},
+	}}
+	p := Wrap(inner, okServer(t), General)
+	got := p.ResolveRow(media.SearchResult{ID: "tv/37854", Title: "One Piece", Type: media.TV, Year: "1999", FromCatalogue: true})
+	if got.ProviderID != "tv/one-piece-100" {
+		t.Fatalf("ResolveRow = %+v", got)
+	}
+	if _, err := p.GetSeasons("tv/37854"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/one-piece-100" {
+		t.Fatalf("seasons asked for %v; want tv/one-piece-100", inner.seasonIDs)
+	}
+	if len(inner.searches) != 1 {
+		t.Fatalf("searches = %v; want the resolution reused", inner.searches)
+	}
+}
+
+func TestResolveRowDoesNotReplaceTheListingKnownForItsID(t *testing.T) {
+	inner := twoUtopias()
+	p := Wrap(inner, okServer(t), General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true}})
+	p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2020", FromCatalogue: true})
+	if _, err := p.GetSeasons("tv/1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/utopia-2013" {
+		t.Fatalf("seasons asked for %v; want tv/utopia-2013 from the listing", inner.seasonIDs)
 	}
 }

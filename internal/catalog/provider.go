@@ -17,6 +17,10 @@ const Hint = "tip: set tmdb_api_key (or " + config.TMDBKeyEnv + ") for richer tr
 // Attribution is the notice TMDB's terms require wherever its data is shown.
 const Attribution = "This product uses the TMDB API but is not endorsed or certified by TMDB."
 
+// ErrUnlistedID is returned for a catalogue ID this wrapper has neither listed
+// nor resolved, when the provider's own IDs are not TMDB-shaped.
+var ErrUnlistedID = errors.New("catalogue ID not listed or resolved by this wrapper")
+
 // Kind selects which catalogue lists a Provider serves.
 type Kind int
 
@@ -114,7 +118,10 @@ func (p *Provider) providerID(id string) (string, error) {
 	row, known := p.rows[id]
 	p.mu.Unlock()
 	if !known {
-		return id, nil
+		if provider.MintsTMDBShapedIDs(p.Provider) {
+			return id, nil
+		}
+		return "", fmt.Errorf("%w: %s", ErrUnlistedID, id)
 	}
 	_, pid, err := p.resolve(row, row)
 	return pid, err
@@ -140,7 +147,8 @@ func (p *Provider) hydrate(before, row media.SearchResult) media.SearchResult {
 }
 
 // ResolveRow sets ProviderID on a catalogue row, or marks it Unresolved when
-// the provider has no single match. Other rows are returned unchanged.
+// the provider has no single match. Other rows are returned unchanged. A
+// resolved row not yet listed is remembered, so later calls by its ID resolve.
 func (p *Provider) ResolveRow(r media.SearchResult) media.SearchResult {
 	if !r.FromCatalogue || !IsID(r.ID) || r.ProviderID != "" {
 		return r
@@ -153,6 +161,14 @@ func (p *Provider) ResolveRow(r media.SearchResult) media.SearchResult {
 		r.Unresolved = true
 		return r
 	}
+	p.mu.Lock()
+	if _, listed := p.rows[r.ID]; !listed {
+		if p.rows == nil {
+			p.rows = map[string]media.SearchResult{}
+		}
+		p.rows[r.ID] = dated
+	}
+	p.mu.Unlock()
 	r = dated
 	r.ProviderID = id
 	r.Unresolved = false
