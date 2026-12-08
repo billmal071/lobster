@@ -569,18 +569,24 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 			// the nearest entry instead is the silent-substitution bug this
 			// whole path exists to prevent. When the number is absent the
 			// resolver below still gets its turn, and it needs no list.
-			if answer != nil && answer.season.Number == selectedSeason.Number && (episode == 0 || episodeIndex(answer.episodes, episode) >= 0) {
+			if answer != nil && (episode == 0 || episodeIndex(answer.episodes, episode) >= 0) {
 				debugf("episode list recovered from %T (%d episodes)", answer.hit.provider, len(answer.episodes))
 				p = answer.hit.provider
 				providerID = answer.hit.id
-				seasons = answer.hit.seasons
 				seasonsPartial = answer.hit.partial
-				// The season came out of this very list, so the lookup
-				// cannot miss; clamp anyway rather than index with -1.
-				if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
-					seasonIdx = 0
+				if answer.season.Number == selectedSeason.Number {
+					seasons = answer.hit.seasons
+					// The season came out of this very list, so the lookup
+					// cannot miss; clamp anyway rather than index with -1.
+					if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
+						seasonIdx = 0
+					}
+					selectedSeason = answer.season
+				} else {
+					// A sequel entry's list: history, resume and subtitles keep the requested season.
+					selectedSeason = media.Season{ID: answer.season.ID, Number: selectedSeason.Number}
+					seasons, seasonIdx = []media.Season{selectedSeason}, 0
 				}
-				selectedSeason = answer.season
 				episodes = answer.episodes
 				if partialList = answer.shortfall.code != ""; partialList {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)

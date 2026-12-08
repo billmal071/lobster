@@ -515,7 +515,8 @@ func seasonSource(primary provider.Provider, r playRef) seasonAnswer {
 }
 
 // seasonAcrossHits looks for wantSeason in the chain hits src did not pick,
-// returning the hit that has it as the new answer. It reports ok false when
+// returning the hit that has it as the new answer, preferring one that lists
+// it under its own number over a sequel entry. It reports ok false when
 // none does, leaving the caller's own answer untouched.
 //
 // The scan only has to run when the season list came from the primary; a
@@ -532,21 +533,23 @@ func seasonAcrossHits(primary provider.Provider, req resolver.Request, src seaso
 	if src.fromPrimary {
 		alts = fallbackSeasonHits(primary, req)
 	}
-	for i, h := range alts {
-		sel, ok := h.pick(wantSeason)
-		if !ok {
-			continue
+	for _, ownNumber := range []bool{true, false} {
+		for i, h := range alts {
+			sel, ok := h.pick(wantSeason)
+			if !ok || (sel.Number == wantSeason) != ownNumber {
+				continue
+			}
+			debugf("episodes: %T has season %d, which %T does not", h.provider, sel.Number, src.provider)
+			// The other hits stay available, so a provider that has the season
+			// but cannot list its episodes still falls through to the next.
+			return seasonAnswer{
+				provider: h.provider,
+				id:       h.id,
+				seasons:  h.seasons,
+				partial:  h.partial,
+				alts:     withoutHit(alts, i),
+			}, h.seasons, sel, true
 		}
-		debugf("episodes: %T has season %d, which %T does not", h.provider, sel.Number, src.provider)
-		// The hits after this one stay available, so a provider that has the
-		// season but cannot list its episodes still falls through to the next.
-		return seasonAnswer{
-			provider: h.provider,
-			id:       h.id,
-			seasons:  h.seasons,
-			partial:  h.partial,
-			alts:     alts[i+1:],
-		}, h.seasons, sel, true
 	}
 	for _, h := range alts {
 		src.partial = src.partial || h.partial
@@ -698,7 +701,9 @@ type episodeAnswer struct {
 }
 
 // firstEpisodeList asks every hit for the requested season's episodes and
-// returns the first one in chain order that answers, or nil.
+// returns the first one in chain order that answers under the requested
+// number, else the first that answers under a sequel entry's own number, or
+// nil.
 //
 // It fans out under the same deadline the season scan uses, for the same
 // reason: asking up to eleven providers in turn, each against a 30s HTTP
@@ -741,11 +746,22 @@ func firstEpisodeList(hits []*seasonHit, wantSeason int) *episodeAnswer {
 	wg.Wait()
 
 	for _, a := range answers {
+		if a != nil && a.season.Number == wantSeason {
+			return a
+		}
+	}
+	for _, a := range answers {
 		if a != nil {
 			return a
 		}
 	}
 	return nil
+}
+
+func withoutHit(hits []*seasonHit, i int) []*seasonHit {
+	rest := make([]*seasonHit, 0, len(hits)-1)
+	rest = append(rest, hits[:i]...)
+	return append(rest, hits[i+1:]...)
 }
 
 // episodesWithContext is seasonsWithContext for GetEpisodes, with the same
