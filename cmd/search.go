@@ -361,7 +361,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				if hits := fallbackSeasonHits(chainPrimary, contentRequest(selected)); len(hits) > 0 {
 					enumerated, anyPartial := false, false
 					for _, h := range hits {
-						if _, ok := pickSeason(h.seasons, season); ok {
+						if _, ok := h.pick(season); ok {
 							enumerated = true
 							break
 						}
@@ -437,8 +437,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					seasonAnswer{provider: p, id: providerID, seasons: seasons, fromPrimary: true, partial: seasonsPartial},
 					season,
 				)
-				if !ok && alt.partial {
-					debugf("season %d is absent from a partial season list; trying the fallback chain by number", season)
+				underSequelNumber := ok && altSel.Number != season
+				if (!ok && alt.partial) || underSequelNumber {
+					debugf("season %d is absent from a partial season list or listed only as a sequel entry's season %d; trying the fallback chain by number", season, altSel.Number)
 					var askErr error
 					if season, episode, askErr = askSeasonEpisode(chainPrimary, selected, season, episode); askErr != nil {
 						return askErr
@@ -572,14 +573,20 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				debugf("episode list recovered from %T (%d episodes)", answer.hit.provider, len(answer.episodes))
 				p = answer.hit.provider
 				providerID = answer.hit.id
-				seasons = answer.hit.seasons
 				seasonsPartial = answer.hit.partial
-				// The season came out of this very list, so the lookup
-				// cannot miss; clamp anyway rather than index with -1.
-				if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
-					seasonIdx = 0
+				if answer.season.Number == selectedSeason.Number {
+					seasons = answer.hit.seasons
+					// The season came out of this very list, so the lookup
+					// cannot miss; clamp anyway rather than index with -1.
+					if seasonIdx = seasonIndex(seasons, answer.season.Number); seasonIdx < 0 {
+						seasonIdx = 0
+					}
+					selectedSeason = answer.season
+				} else {
+					// A sequel entry's list: history, resume and subtitles keep the requested season.
+					selectedSeason = media.Season{ID: answer.season.ID, Number: selectedSeason.Number}
+					seasons, seasonIdx = []media.Season{selectedSeason}, 0
 				}
-				selectedSeason = answer.season
 				episodes = answer.episodes
 				if partialList = answer.shortfall.code != ""; partialList {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)
