@@ -193,13 +193,13 @@ func openBatchStream(chainPrimary provider.Provider, selected media.SearchResult
 // season and episode number: ep may come from another provider's list, whose
 // episode IDs are not this source's.
 func resolveBatchStream(chainPrimary provider.Provider, selected media.SearchResult, ep media.Episode, seasonNum int) (*media.Stream, error) {
-	if sp, ok := chainPrimary.(provider.StreamProvider); ok && cfg != nil && cfg.APIURL == "" && config.IsTorrentBase(cfg.Base) {
-		episodeID := resolver.NumberedEpisodeID(selected.ID, seasonNum, ep.Number)
-		stream, err := sp.Watch(selected.ID, episodeID, "", cfgQuality())
+	if sp, ok := chainPrimary.(provider.StreamProvider); ok && cfg != nil && cfg.APIURL == "" && config.IsTorrentBase(cfg.Base) && !selected.Unresolved {
+		episodeID := resolver.NumberedEpisodeID(selected.CallID(), seasonNum, ep.Number)
+		stream, err := sp.Watch(selected.CallID(), episodeID, "", cfgQuality())
 		if err == nil && stream != nil && stream.URL != "" {
 			return stream, nil
 		}
-		debugf("selected torrent source failed for %s episode %s: %v", selected.ID, episodeID, err)
+		debugf("selected torrent source failed for %s episode %s: %v", selected.CallID(), episodeID, err)
 	}
 	debugf("resolving stream via fallback providers for %s S%dE%d", selected.Title, seasonNum, ep.Number)
 	stream, err := tryFallbackStream(chainPrimary, selected, seasonNum, ep.Number)
@@ -431,7 +431,11 @@ func newSeasonLister(p provider.Provider, selected media.SearchResult) *seasonLi
 }
 
 func (l *seasonLister) episodes(season media.Season) ([]media.Episode, error) {
-	episodes, err := l.primary.GetEpisodes(l.selected.ID, season.ID)
+	var episodes []media.Episode
+	err := fmt.Errorf("%q is not on this provider", l.selected.Title)
+	if !l.selected.Unresolved {
+		episodes, err = l.primary.GetEpisodes(l.selected.CallID(), season.ID)
+	}
 	if err == nil && len(episodes) > 0 {
 		return episodes, nil
 	}
