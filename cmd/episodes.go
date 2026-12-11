@@ -341,6 +341,7 @@ func episodeSourceWarnings(asked, answered provider.Provider, shortfall episodeS
 type episodeShortfall struct {
 	code   string
 	reason string
+	gap    bool
 }
 
 // shortfallFor reads a GetEpisodes error and says which warning code it is, or
@@ -369,7 +370,7 @@ func shortfallFor(err error) episodeShortfall {
 	if errors.Is(err, provider.ErrUnconfirmedEpisodeList) {
 		return episodeShortfall{code: "episode_list_unconfirmed", reason: err.Error()}
 	}
-	return episodeShortfall{code: "episode_list_incomplete", reason: err.Error()}
+	return episodeShortfall{code: "episode_list_incomplete", reason: err.Error(), gap: provider.IsCatalogueGap(err)}
 }
 
 // listSeasonEpisodes makes the first episode-listing call, under a deadline

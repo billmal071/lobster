@@ -236,12 +236,12 @@ func init() {
 
 // tuiEpisodeListFallback is tui.EpisodeListFallback: the chain's answer for a
 // season the TUI's own provider could not list.
-func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, error) {
+func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, bool, error) {
 	a := fallbackEpisodeList(prov, item, seasonNumber)
 	if a == nil {
-		return nil, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
+		return nil, false, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
 	}
-	return a.episodes, nil
+	return a.episodes, a.shortfall.gap, nil
 }
 
 // episodeIndex is the position of the episode numbered n, or -1. It is the
@@ -536,7 +536,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 		if provider.PartialEpisodeList(episodes, err) &&
 			(episode == 0 || episodeIndex(episodes, episode) >= 0) {
 			warnPartialSeason(p, selectedSeason, title, shortfallFor(err).reason)
-			partialList = true
+			partialList = !provider.IsCatalogueGap(err)
 			err = nil
 		}
 
@@ -581,8 +581,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				}
 				selectedSeason = answer.season
 				episodes = answer.episodes
-				if partialList = answer.shortfall.code != ""; partialList {
+				if answer.shortfall.code != "" {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)
+					partialList = !answer.shortfall.gap
 				}
 				err = nil
 			} else if episode > 0 {
