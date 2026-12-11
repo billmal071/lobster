@@ -307,6 +307,13 @@ subs_language = "english"
 # subdl_api_key = "..."
 # opensubtitles_api_key = "..."
 
+# Your own themoviedb.org API key (v3 key or v4 token). With it
+# `lobster trending` and `lobster recent` list titles from the TMDB API and
+# print TMDB's attribution line; without it, or when TMDB refuses the key, rate
+# limits or fails, they list the content source's titles and say so in one
+# line. The LOBSTER_TMDB_KEY environment variable overrides this.
+# tmdb_api_key = "..."
+
 # Optional opensubtitles.com account, which only affects how many subtitle
 # files you may download per day: the API key alone allows 5, the key plus
 # these allows 20. Twelve episodes is more than 5, and running out looks like
@@ -566,7 +573,7 @@ tbcpl_include_untrusted = false
 
 ### TMDB key for title search
 
-`tbcpl`, `vidrock`, `eztv` and the TBCPL embed fallback look titles up on TMDB. Without a key they use the keyless `www.themoviedb.org` search, which TMDB now answers with HTTP 403, so their search fails. Set your own key (a v3 API key or a v4 read access token, free from a themoviedb.org account) in the `LOBSTER_TMDB_KEY` environment variable; there is no config-file setting for it.
+`tbcpl`, `vidrock`, `eztv` and the TBCPL embed fallback look titles up on TMDB. Without a key they use the keyless `www.themoviedb.org` search, which TMDB now answers with HTTP 403, so their search fails. Set your own key (a v3 API key or a v4 read access token, free from a themoviedb.org account) in the `LOBSTER_TMDB_KEY` environment variable. Title search does not read `tmdb_api_key` from `config.toml`; that setting feeds only the `trending` and `recent` lists.
 
 - With the key set, search uses `api.themoviedb.org/3/search/multi`, and `eztv` reads IMDb ids from `/tv/{id}/external_ids` instead of the TMDB show page. A v4 token (it starts with `eyJ`) is sent as a `Bearer` header, a v3 key as the `api_key` parameter.
 - A refused key (HTTP 401 or 403) fails the search with `TMDB API rejected the key in LOBSTER_TMDB_KEY`, and HTTP 429 with a rate-limit error. Lobster does not fall back to the keyless search when a key is set, so a bad key shows up instead of being masked. `eztv` also reports either error from its IMDb id lookups when no show resolved; shows that did resolve are returned and the failed lookups dropped.
