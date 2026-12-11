@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"net/http"
 	"testing"
 
 	"lobster/internal/catalog"
@@ -88,5 +89,55 @@ func TestRefForACatalogueRowNeverCreditsTheBaseWithTheCatalogueID(t *testing.T) 
 	}
 	if ref.ID != "tv/37854" {
 		t.Fatalf("ref ID = %q, want the catalogue ID", ref.ID)
+	}
+}
+
+func TestCatalogueRowAsksThePrimaryForEpisodesByItsOwnID(t *testing.T) {
+	url := catalogueHarness(t)
+	withFallbackChain(t, newListingChainProvider(url))
+	prov := someShowOnPrimary()
+	sel := media.SearchResult{ID: "tv/37854", ProviderID: "tv/some-show-2013", FromCatalogue: true, Title: "Some Show", Year: "2013", Type: media.TV}
+
+	if err := resolveAndPlay(prov, sel, 1, 22); err != nil {
+		t.Fatalf("resolveAndPlay = %v", err)
+	}
+	if prov.lastEpisodesID != "tv/some-show-2013" {
+		t.Fatalf("GetEpisodes was asked for %q, want tv/some-show-2013", prov.lastEpisodesID)
+	}
+}
+
+func TestEpisodeListFallbackRefusesACatalogueRowTheCatalogueCannotDate(t *testing.T) {
+	url := catalogueHarness(t)
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	fb := newListingChainProvider(url)
+	withFallbackChain(t, fb)
+	item := media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Type: media.TV}
+
+	if eps, err := tuiEpisodeListFallback(&stubProvider{}, item, 1); err == nil {
+		t.Fatalf("tuiEpisodeListFallback = %d episodes for a row with no year to match on", len(eps))
+	}
+}
+
+func TestYearlessCatalogueRowIsMatchedAgainOnceTheCatalogueNamesItsYear(t *testing.T) {
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+	prov := &stubProvider{results: []media.SearchResult{
+		{ID: "tv/some-show-2013", Title: "Some Show", Year: "2013", Type: media.TV},
+		{ID: "tv/some-show-2020", Title: "Some Show", Year: "2020", Type: media.TV},
+	}}
+	row := media.SearchResult{ID: "tv/37854", ProviderID: "tv/some-show-2020", FromCatalogue: true, Title: "Some Show", Type: media.TV}
+
+	got, err := identifyCatalogueRow(prov, row)
+	if err != nil || got.ProviderID != "tv/some-show-2013" {
+		t.Fatalf("identifyCatalogueRow = %+v, %v; want the 2013 series", got, err)
+	}
+}
+
+func TestWrappedPrimaryThatMintsTMDBIDsKeepsTheDirectIDWhenDetailsFail(t *testing.T) {
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	row := media.SearchResult{ID: "tv/37854", Title: "Some Show", Type: media.TV, FromCatalogue: true}
+
+	got, err := identifyCatalogueRow(catalog.Wrap(mintingProvider{&stubProvider{}}, nil, catalog.General), row)
+	if err != nil || got.ProviderID != "tv/37854" {
+		t.Fatalf("identifyCatalogueRow = %+v, %v; want the direct ID", got, err)
 	}
 }

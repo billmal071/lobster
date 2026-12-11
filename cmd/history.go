@@ -125,7 +125,7 @@ func resumeViaPicker(p provider.Provider, e media.HistoryEntry, results []media.
 			items = append(items, provider.FormatDisplayTitle(r))
 		}
 	}
-	row := media.SearchResult{ID: e.ID, Title: e.Title, Type: e.Type, FromCatalogue: true, Unresolved: len(rows) == 0}
+	row := media.SearchResult{ID: e.ID, Title: e.Title, Type: e.Type, FromCatalogue: true}
 	if len(rows) > 0 {
 		idx, err := selectItem("Select", items)
 		if err != nil {
