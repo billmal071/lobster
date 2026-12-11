@@ -337,7 +337,9 @@ listing is the whole season:
   `episode_list_incomplete` message names the missing episode numbers only when
   its fully fetched release list has a numbering gap; when a page failed or a
   limit cut the fetch short it says only that the list could not be fully
-  fetched.
+  fetched. The gap check counts from 1, so it is skipped when the highest
+  listed number, or the season's own number, is above 1000 (a year, as
+  date-numbered shows use).
 - `{"code": "episode_list_from_fallback", "base": "flixhq.ws",
   "provider": "tbcpl", "episodes_listed": 10}` — the source named by `--base`
   (or by the ref) could not list this season, so the listing came from a
