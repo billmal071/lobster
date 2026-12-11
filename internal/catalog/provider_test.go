@@ -241,7 +241,7 @@ func TestDetailsRouteByIDShape(t *testing.T) {
 }
 
 func TestDetailsWithoutKeyGoToProvider(t *testing.T) {
-	inner := &fakeInner{}
+	inner := &tmdbIDProvider{fakeInner: &fakeInner{}}
 	p := Wrap(inner, nil, General)
 	if _, err := p.GetDetails("movie/603"); err != nil || inner.detailCalls != 1 {
 		t.Errorf("err = %v, calls = %d", err, inner.detailCalls)
@@ -1296,6 +1296,36 @@ func TestHydrationKeepsTheSuppliedTitleWhenOnlyTheYearArrivesMeanwhile(t *testin
 	got := p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Dystopia", Type: media.TV, FromCatalogue: true})
 	if got.ProviderID != "tv/dystopia-2020" || got.Title != "Dystopia" || got.Year != "2020" {
 		t.Fatalf("ResolveRow = %+v, want the supplied Dystopia matched on the year remembered meanwhile", got)
+	}
+}
+
+func TestKeylessDetailsAndSeasonsAskTheProviderForTheSameID(t *testing.T) {
+	inner := &detailProvider{showProvider: showProvider{results: []media.SearchResult{
+		{ID: "tv/one-piece-100", Title: "One Piece", Type: media.TV, Year: "1999"},
+	}}}
+	p := Wrap(inner, nil, General)
+	if got := p.ResolveRow(media.SearchResult{ID: "tv/37854", Title: "One Piece", Type: media.TV, Year: "1999", FromCatalogue: true}); got.ProviderID != "tv/one-piece-100" {
+		t.Fatalf("ResolveRow = %+v, want tv/one-piece-100", got)
+	}
+	if _, err := p.GetDetails("tv/37854"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetSeasons("tv/37854"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.detailIDs) != 1 || inner.detailIDs[0] != "tv/one-piece-100" || len(inner.seasonIDs) != 1 || inner.seasonIDs[0] != "tv/one-piece-100" {
+		t.Fatalf("details asked for %v, seasons for %v; want tv/one-piece-100 for both", inner.detailIDs, inner.seasonIDs)
+	}
+}
+
+func TestKeylessDetailsOfAnUnlistedCatalogueIDNeverReachAProviderWithItsOwnIDs(t *testing.T) {
+	inner := &detailProvider{}
+	p := Wrap(inner, nil, General)
+	if _, err := p.GetDetails("tv/37854"); !errors.Is(err, ErrUnlistedID) {
+		t.Fatalf("GetDetails err = %v; want ErrUnlistedID", err)
+	}
+	if len(inner.detailIDs) != 0 {
+		t.Fatalf("provider was asked for details %v", inner.detailIDs)
 	}
 }
 

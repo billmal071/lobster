@@ -360,11 +360,15 @@ func (p *Provider) Recent(mt media.MediaType) ([]media.SearchResult, error) {
 	return res, nil
 }
 
-// GetDetails answers movie/<n> and tv/<n> ids from the catalogue and every
-// other id from the provider.
+// GetDetails answers movie/<n> and tv/<n> ids from the catalogue when it has a
+// key, and every other id from the provider under the provider's own ID.
 func (p *Provider) GetDetails(id string) (*media.ContentDetail, error) {
 	if p.client == nil || !IsID(id) {
-		return p.Provider.GetDetails(id)
+		pid, err := p.providerID(id)
+		if err != nil {
+			return nil, err
+		}
+		return p.Provider.GetDetails(pid)
 	}
 	d, err := p.client.Details(id)
 	if err != nil {
