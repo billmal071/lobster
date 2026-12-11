@@ -437,7 +437,7 @@ func (x *X1337) Search(query string) ([]media.SearchResult, error) {
 		seeds[y] += r.Seeds
 	}
 	if len(years) < 2 {
-		return []media.SearchResult{{ID: id, Title: q, Type: media.Movie}}, nil
+		return []media.SearchResult{{ID: id, Title: q, Type: media.Movie, Year: strings.Join(years, "")}}, nil
 	}
 	sort.SliceStable(years, func(i, j int) bool { return seeds[years[i]] > seeds[years[j]] })
 	results := make([]media.SearchResult, 0, len(years))
