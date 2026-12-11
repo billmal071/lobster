@@ -128,14 +128,14 @@ func (p *Provider) providerID(id string) (string, error) {
 }
 
 // hydrate dates row, taking the stored listing's year once it has one; a dated
-// listing that replaced before meanwhile wins whole.
+// listing whose title or type replaced before's meanwhile wins whole.
 func (p *Provider) hydrate(before, row media.SearchResult) media.SearchResult {
 	row = p.Dated(row)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cur, ok := p.rows[row.ID]
 	if ok && cur.Year != "" {
-		if cur == before {
+		if cur.Title == before.Title && cur.Type == before.Type {
 			row.Year = cur.Year
 			return row
 		}

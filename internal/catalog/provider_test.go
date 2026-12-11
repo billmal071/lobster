@@ -1280,3 +1280,39 @@ func TestHydrationOfAnUnchangedListingReturnsTheListingsYear(t *testing.T) {
 		t.Fatalf("hydrate = %+v, want Utopia dated 2013 from the listing that ended up unchanged", got)
 	}
 }
+
+func TestHydrationKeepsTheSuppliedTitleWhenOnlyTheYearArrivesMeanwhile(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "tv/dystopia-2020", Title: "Dystopia", Type: media.TV, Year: "2020"},
+	}}
+	var p *Provider
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2020", FromCatalogue: true}})
+		io.WriteString(w, `{"id":1,"first_air_date":"2013-01-15"}`)
+	})
+	p = Wrap(inner, c, General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}})
+	got := p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Dystopia", Type: media.TV, FromCatalogue: true})
+	if got.ProviderID != "tv/dystopia-2020" || got.Title != "Dystopia" || got.Year != "2020" {
+		t.Fatalf("ResolveRow = %+v, want the supplied Dystopia matched on the year remembered meanwhile", got)
+	}
+}
+
+func TestHydrationTakesANewerListingsTypeWithItsYear(t *testing.T) {
+	inner := &showProvider{results: []media.SearchResult{
+		{ID: "tv/utopia-2020", Title: "Utopia", Type: media.TV, Year: "2020"},
+		{ID: "movie/utopia-2020", Title: "Utopia", Type: media.Movie, Year: "2020"},
+	}}
+	var p *Provider
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.Movie, Year: "2020", FromCatalogue: true}})
+		io.WriteString(w, `{"id":1,"first_air_date":"2013-01-15"}`)
+	})
+	p = Wrap(inner, c, General)
+	p.remember([]media.SearchResult{{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true}})
+	got := p.ResolveRow(media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, FromCatalogue: true})
+	if got.ProviderID != "movie/utopia-2020" {
+		t.Fatalf("ResolveRow = %+v, want movie/utopia-2020, the newer listing's type and year together", got)
+	}
+}
