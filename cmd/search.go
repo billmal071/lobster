@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"lobster/internal/catalog"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"lobster/internal/catalog"
 	"lobster/internal/config"
 	"lobster/internal/dlmanager"
 	"lobster/internal/dlmanager/engine"

@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"errors"
-	"lobster/internal/catalog"
 	"net/http"
 	"testing"
 
+	"lobster/internal/catalog"
 	"lobster/internal/history"
 	"lobster/internal/media"
 	"lobster/internal/player"
