@@ -1261,3 +1261,22 @@ func TestResolveRowDoesNotReplaceTheListingKnownForItsID(t *testing.T) {
 		t.Fatalf("seasons asked for %v; want tv/utopia-2013 from the listing", inner.seasonIDs)
 	}
 }
+
+func TestHydrationOfAnUnchangedListingReturnsTheListingsYear(t *testing.T) {
+	var p *Provider
+	listing := media.SearchResult{ID: "tv/1", Title: "Utopia", Type: media.TV, Year: "2013", FromCatalogue: true}
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.rows["tv/1"] = listing
+		p.mu.Unlock()
+		io.WriteString(w, `{"id":1,"first_air_date":"2020-01-15"}`)
+	})
+	p = Wrap(&showProvider{}, c, General)
+	yearless := listing
+	yearless.Year = ""
+	p.rows = map[string]media.SearchResult{"tv/1": yearless}
+	got := p.hydrate(listing, yearless)
+	if got.Year != "2013" || got.Title != "Utopia" {
+		t.Fatalf("hydrate = %+v, want Utopia dated 2013 from the listing that ended up unchanged", got)
+	}
+}
