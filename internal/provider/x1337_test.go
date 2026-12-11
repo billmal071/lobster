@@ -921,3 +921,77 @@ func TestX1337TotalTimeIsBoundedAcrossMirrors(t *testing.T) {
 		t.Fatalf("Search took %v across hung mirrors, want it bounded by the %v budget", d, x1337Budget)
 	}
 }
+
+func x1337MovieRowsStub(t *testing.T, names ...string) *X1337 {
+	t.Helper()
+	var rows strings.Builder
+	for i, n := range names {
+		rows.WriteString(x1337HTMLRow(7000+i, n, 10))
+	}
+	empty := x1337Fixture(t, "x1337_search_empty.html")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/Movies/") {
+			_, _ = fmt.Fprintf(w, `<table class="table-list"><tbody>%s</tbody></table>`, rows.String())
+			return
+		}
+		_, _ = w.Write([]byte(empty))
+	}))
+	t.Cleanup(srv.Close)
+	setX1337Bases(t, srv.URL)
+	return NewX1337()
+}
+
+func TestX1337SearchMovieOfASingleYearCarriesThatYear(t *testing.T) {
+	x := x1337MovieRowsStub(t, "The Matrix 2000 1080p BluRay", "The Matrix 2000 720p WEB")
+	res, err := x.Search("The Matrix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Year != "2000" || res[0].ID != "1337x/The+Matrix" || res[0].Type != media.Movie {
+		t.Fatalf("results = %+v, want one 2000 movie under the plain query ID", res)
+	}
+}
+
+func TestX1337SearchMovieWithDatedAndUndatedReleasesCarriesTheOneYear(t *testing.T) {
+	x := x1337MovieRowsStub(t, "The Matrix 2000 1080p BluRay", "The Matrix 720p WEB")
+	res, err := x.Search("The Matrix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Year != "2000" {
+		t.Fatalf("results = %+v, want one result dated 2000", res)
+	}
+}
+
+func TestX1337SearchMovieWithNoYearStaysUndated(t *testing.T) {
+	x := x1337MovieRowsStub(t, "The Matrix 1080p BluRay", "The Matrix 720p WEB")
+	res, err := x.Search("The Matrix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Year != "" || res[0].ID != "1337x/The+Matrix" {
+		t.Fatalf("results = %+v, want one undated result", res)
+	}
+}
+
+func TestX1337SearchMovieIgnoresFourDigitNumbersThatAreNotAReleaseYear(t *testing.T) {
+	x := x1337MovieRowsStub(t, "The Matrix 2099 1080p", "The Matrix 1080p x264 1234", "The Matrix 2000 720p 1999 cut")
+	res, err := x.Search("The Matrix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Year != "2000" || res[0].ID != "1337x/The+Matrix" {
+		t.Fatalf("results = %+v, want one result dated 2000 only", res)
+	}
+}
+
+func TestX1337SearchMovieOfTwoYearsKeepsOneDatedResultEach(t *testing.T) {
+	x := x1337MovieRowsStub(t, "The Matrix 1999 1080p", "The Matrix 2000 720p")
+	res, err := x.Search("The Matrix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 2 || res[0].ID == res[1].ID || !strings.Contains(res[0].ID, "?y=") || !strings.Contains(res[1].ID, "?y=") {
+		t.Fatalf("results = %+v, want two results with year IDs", res)
+	}
+}
