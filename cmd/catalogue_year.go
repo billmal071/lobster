@@ -9,7 +9,7 @@ import (
 )
 
 func identifyCatalogueRow(p provider.Provider, r media.SearchResult) (media.SearchResult, error) {
-	if !r.FromCatalogue || r.Year != "" {
+	if !r.FromCatalogue || (r.Year != "" && r.CallID() != "") {
 		return r, nil
 	}
 	w, r, err := datedCatalogueRow(p, r)

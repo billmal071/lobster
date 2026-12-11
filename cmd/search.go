@@ -308,6 +308,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 	if err != nil {
 		return err
 	}
+	if w, ok := p.(*catalog.Provider); ok {
+		p = w.Unwrap()
+	}
 	p, routed := routeByType(p, selected)
 
 	routedAway := routed.ID != selected.ID

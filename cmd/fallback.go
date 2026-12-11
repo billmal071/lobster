@@ -259,6 +259,9 @@ func idOwner(primary provider.Provider, content media.SearchResult) provider.Pro
 	if _, ok := primary.(provider.StreamProvider); !ok {
 		return nil
 	}
+	if content.FromCatalogue && !provider.MintsTMDBShapedIDs(primary) {
+		return nil
+	}
 	token := searchProviderBase(primary)
 	if token == "" || content.Provider == "" || !baseSpellsToken(content.Provider, token) {
 		return nil

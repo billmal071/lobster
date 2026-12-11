@@ -74,7 +74,10 @@ func refFor(p provider.Provider, sel media.SearchResult) string {
 	if cfg != nil {
 		configured = config.NormalizeBase(cfg.Base)
 	}
-	base := refBaseFor(sel, searchProviderBase(p), configured)
+	base := ""
+	if !sel.FromCatalogue || provider.MintsTMDBShapedIDs(p) {
+		base = refBaseFor(sel, searchProviderBase(p), configured)
+	}
 	ref, err := encodeRef(playRef{
 		ID:         sel.ID,
 		Title:      sel.Title,
