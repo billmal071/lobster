@@ -27,3 +27,15 @@ func TestPosterURLForItem(t *testing.T) {
 		t.Fatalf("empty+miss should be empty, got %q", got)
 	}
 }
+
+func TestDedupeKeepsCatalogueRowsOfOneTitleAndDifferentYears(t *testing.T) {
+	primary := []media.SearchResult{
+		{ID: "tv/1", Title: "Foo", Year: "2013", FromCatalogue: true},
+		{ID: "tv/2", Title: "Foo", Year: "2020", FromCatalogue: true},
+	}
+	fallback := [][]media.SearchResult{{{ID: "tv/foo-x", Title: "Foo"}}}
+	got := tuiDeduplicateResults(primary, fallback)
+	if len(got) != 2 || got[0].ID != "tv/1" || got[1].ID != "tv/2" {
+		t.Fatalf("merged = %+v, want both catalogue rows and no yearless duplicate", got)
+	}
+}
