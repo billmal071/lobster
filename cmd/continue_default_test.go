@@ -169,7 +169,7 @@ func TestDetachedChildResumesWithoutExplicitContinue(t *testing.T) {
 	withInheritedFlags(t, playCmd, "continue")
 	playCmd.Flags().Lookup("continue").Changed = false // the caller passed nothing
 
-	argv := detachChildArgv(playCmd, "/usr/bin/lobster")
+	argv := detachChildArgv(playCmd, "/usr/bin/lobster", "REF")
 	for _, a := range argv {
 		if strings.HasPrefix(a, "--continue") {
 			t.Fatalf("detachChildArgv(...) = %v, forwarded %q though --continue was not passed", argv, a)
@@ -190,7 +190,7 @@ func TestDetachedChildHonoursExplicitContinueFalse(t *testing.T) {
 		t.Fatalf("Set --continue=false: %v", err)
 	}
 
-	argv := detachChildArgv(playCmd, "/usr/bin/lobster")
+	argv := detachChildArgv(playCmd, "/usr/bin/lobster", "REF")
 	if !containsArg(argv, "--continue=false") {
 		t.Fatalf("detachChildArgv(...) = %v, missing --continue=false", argv)
 	}

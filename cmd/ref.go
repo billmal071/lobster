@@ -90,6 +90,7 @@ type playRef struct {
 	Type          string `json:"type"`
 	Base          string `json:"base,omitempty"`
 	IDFromBase    bool   `json:"id_from_base,omitempty"`
+	Origin        string `json:"origin,omitempty"`
 	TVGID         string `json:"tvg_id,omitempty"`         // live only: stable upstream id, "" when the playlist omits it
 	Source        string `json:"source,omitempty"`         // live only: the playlist the channel was loaded from, sanitized for display
 	SrcKey        string `json:"src_key,omitempty"`        // live only: collision-safe digest of the raw playlist source; the value matching compares
@@ -99,6 +100,23 @@ type playRef struct {
 // liveRefType is the playRef.Type of a live channel. Lowercase and exact:
 // a ref is machine-produced and opaque, so any other spelling is corruption.
 const liveRefType = "live"
+
+const refOriginCatalogue = "catalogue"
+
+func rowRef(r media.SearchResult, base string) playRef {
+	ref := playRef{
+		ID:         r.ID,
+		Title:      r.Title,
+		Year:       r.Year,
+		Type:       r.Type.String(),
+		Base:       base,
+		IDFromBase: base != "",
+	}
+	if r.FromCatalogue {
+		ref.Origin = refOriginCatalogue
+	}
+	return ref
+}
 
 // encodeRef renders a ref as a base64url token. Opaque by contract, but plain
 // base64 so it can be decoded by hand during support.
@@ -158,7 +176,7 @@ func (r playRef) searchResult() (media.SearchResult, error) {
 	if r.Type == media.TV.String() {
 		t = media.TV
 	}
-	sr := media.SearchResult{ID: r.ID, Title: r.Title, Year: r.Year, Type: t}
+	sr := media.SearchResult{ID: r.ID, Title: r.Title, Year: r.Year, Type: t, FromCatalogue: r.Origin == refOriginCatalogue}
 	if r.IDFromBase {
 		sr.Provider = config.NormalizeBase(r.Base)
 	}
