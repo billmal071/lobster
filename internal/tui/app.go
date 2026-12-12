@@ -58,13 +58,14 @@ type AppModel struct {
 	width  int
 	height int
 
-	currentItem   *media.SearchResult
-	currentDetail *media.ContentDetail
-	currentPoster string
-	posterReady   bool // an inline poster image is loaded and ready to overlay
-	posterB64     string
-	posterImgW    int
-	posterImgH    int
+	currentItem    *media.SearchResult
+	currentDetail  *media.ContentDetail
+	currentPoster  string
+	posterReady    bool // an inline poster image is loaded and ready to overlay
+	posterB64      string
+	posterImgW     int
+	posterImgH     int
+	posterFromTMDB bool
 
 	err              error
 	isSearching      bool
@@ -222,7 +223,7 @@ func (m AppModel) attributionLines() string {
 }
 
 func (m AppModel) showsCatalogueData() bool {
-	if slices.ContainsFunc(m.results, func(r media.SearchResult) bool { return r.FromCatalogue }) {
+	if m.posterFromTMDB || slices.ContainsFunc(m.results, func(r media.SearchResult) bool { return r.FromCatalogue }) {
 		return true
 	}
 	if m.tmdb == nil || m.currentDetail == nil || m.currentItem == nil || !catalog.IsID(m.currentItem.ID) {
@@ -467,6 +468,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.posterB64 = ""
 		m.posterImgW = 0
 		m.posterImgH = 0
+		m.posterFromTMDB = false
 		m.drawnPosterKey = ""
 		items := make([]list.Item, len(msg.results))
 		for i, v := range msg.results {
@@ -518,9 +520,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.posterImgH = msg.imgH
 				m.posterReady = msg.b64 != ""
 				m.currentPoster = "" // inline path never renders art in View()
+				m.posterFromTMDB = msg.fromTMDB && m.posterReady
 			} else {
 				m.currentPoster = msg.poster
 				m.posterReady = false
+				m.posterFromTMDB = msg.fromTMDB && msg.poster != ""
 			}
 		}
 
@@ -562,6 +566,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.currentPoster = ""
 			m.posterReady = false
 			m.posterB64 = ""
+			m.posterFromTMDB = false
 			m.err = nil
 			cmds = append(cmds, m.detailCmd(m.currentItem.ID))
 			pw, ph := poster.BoxDims(m.width, 0, 0)
@@ -606,6 +611,7 @@ func (m *AppModel) setLiveRows(rows []liveRow) {
 	m.currentDetail = nil
 	m.currentPoster = ""
 	m.posterReady = false
+	m.posterFromTMDB = false
 	m.drawnPosterKey = ""
 	if len(m.results) > 0 {
 		m.currentItem = &m.results[0]
@@ -852,6 +858,7 @@ func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.searchInput.Blur()
 	m.currentItem = nil
 	m.currentDetail = nil
+	m.posterFromTMDB = false
 	m.err = nil
 	m.notice = ""
 	m.tabReqGen++

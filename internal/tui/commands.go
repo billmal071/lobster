@@ -197,12 +197,16 @@ func tuiResultScore(r media.SearchResult) int {
 // already has (e.g. FlixHQ's own thumbnail). lookup is injected for testing.
 func posterURLForItem(item media.SearchResult, lookup func(title, year string, isTV bool) string) string {
 	u := item.Poster
-	if u == "" || !strings.Contains(u, "image.tmdb.org") {
+	if !isTMDBImage(u) {
 		if tu := lookup(item.Title, item.Year, item.Type == media.TV); tu != "" {
 			u = tu
 		}
 	}
 	return u
+}
+
+func isTMDBImage(url string) bool {
+	return strings.Contains(url, "image.tmdb.org")
 }
 
 // fetchDetailCmd fetches detailed metadata for a specific item.
@@ -250,19 +254,24 @@ func queueSeasonCmd(mgr *dlmanager.Manager, downloads []*store.Download) tea.Cmd
 func fetchPosterForItemCmd(item media.SearchResult, width, height int, lookup func(title, year string, isTV bool) string) tea.Cmd {
 	return func() tea.Msg {
 		url := posterURLForItem(item, lookup)
-		if url == "" {
-			return posterFetchedMsg{id: item.ID, inline: poster.IsInlineImage()}
-		}
-		if poster.IsInlineImage() {
-			b64, w, h, err := poster.FetchInlineImage(url)
-			if err != nil {
-				return posterFetchedMsg{id: item.ID, inline: true} // empty -> placeholder box
-			}
-			return posterFetchedMsg{id: item.ID, inline: true, b64: b64, imgW: w, imgH: h}
-		}
-		rendered := poster.RenderTUI(url, width, height)
-		return posterFetchedMsg{id: item.ID, poster: rendered}
+		msg := renderPoster(item.ID, url, width, height)
+		msg.fromTMDB = isTMDBImage(url)
+		return msg
 	}
+}
+
+func renderPoster(id, url string, width, height int) posterFetchedMsg {
+	if url == "" {
+		return posterFetchedMsg{id: id, inline: poster.IsInlineImage()}
+	}
+	if poster.IsInlineImage() {
+		b64, w, h, err := poster.FetchInlineImage(url)
+		if err != nil {
+			return posterFetchedMsg{id: id, inline: true} // empty -> placeholder box
+		}
+		return posterFetchedMsg{id: id, inline: true, b64: b64, imgW: w, imgH: h}
+	}
+	return posterFetchedMsg{id: id, poster: poster.RenderTUI(url, width, height)}
 }
 
 // liveRow is one displayable Live TV item plus its description override.
