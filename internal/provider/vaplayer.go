@@ -24,6 +24,8 @@ type VaPlayer struct {
 	client *http.Client
 }
 
+func (*VaPlayer) MintsTMDBShapedIDs() bool { return true }
+
 // NewVaPlayer creates a new VaPlayer provider.
 func NewVaPlayer() *VaPlayer {
 	return &VaPlayer{

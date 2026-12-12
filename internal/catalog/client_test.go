@@ -402,6 +402,20 @@ func TestTruncatedResponseIsNotCachedAndTheNextCallRecovers(t *testing.T) {
 	}
 }
 
+func TestDecodeListMarksRowsAsFromTheCatalogue(t *testing.T) {
+	got, err := decodeList([]byte(`{"results":[{"id":5,"title":"A"}]}`), media.Movie, nil)
+	if err != nil || len(got) != 1 || !got[0].FromCatalogue {
+		t.Fatalf("decodeList = %+v, %v; want one row with FromCatalogue", got, err)
+	}
+}
+
+func TestMultiSearchRowsAreMarkedAsFromTheCatalogue(t *testing.T) {
+	got, err := decodeRows([]byte(`{"results":[{"id":7,"media_type":"tv","name":"B"}]}`), media.Movie, true, nil)
+	if err != nil || len(got) != 1 || !got[0].FromCatalogue {
+		t.Fatalf("decodeRows = %+v, %v; want one row with FromCatalogue", got, err)
+	}
+}
+
 func TestCacheDropsExpiredEntriesOnWrite(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"results":[]}`)

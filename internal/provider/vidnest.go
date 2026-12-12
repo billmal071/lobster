@@ -44,6 +44,8 @@ type VidNest struct {
 	client *http.Client
 }
 
+func (*VidNest) MintsTMDBShapedIDs() bool { return true }
+
 // NewVidNest creates a new VidNest provider.
 func NewVidNest() *VidNest {
 	return &VidNest{
