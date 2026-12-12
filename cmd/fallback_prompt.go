@@ -78,14 +78,7 @@ func refFor(p provider.Provider, sel media.SearchResult) string {
 	if !sel.FromCatalogue || provider.MintsTMDBShapedIDs(p) {
 		base = refBaseFor(sel, searchProviderBase(p), configured)
 	}
-	ref, err := encodeRef(playRef{
-		ID:         sel.ID,
-		Title:      sel.Title,
-		Year:       sel.Year,
-		Type:       sel.Type.String(),
-		Base:       base,
-		IDFromBase: base != "",
-	})
+	ref, err := encodeRef(rowRef(sel, base))
 	if err != nil {
 		return "<ref from lobster find>"
 	}

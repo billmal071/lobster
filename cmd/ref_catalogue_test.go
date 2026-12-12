@@ -1,0 +1,183 @@
+package cmd
+
+import (
+	"encoding/base64"
+	"slices"
+	"strings"
+	"testing"
+
+	"lobster/internal/config"
+	"lobster/internal/media"
+	"lobster/internal/provider"
+)
+
+func catalogueShowRow() media.SearchResult {
+	return media.SearchResult{ID: "tv/37854", Provider: "flixhq.ws", FromCatalogue: true, Title: "Some Show", Year: "2013", Type: media.TV}
+}
+
+func TestRefForACatalogueRowStaysACatalogueRowOnAPrimaryThatDoesNotMintTMDBIDs(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{Base: "flixhq.ws"}
+	t.Cleanup(func() { cfg = prev })
+
+	ref, err := decodeRef(refFor(provider.NewFlixHQWS("flixhq.ws"), catalogueShowRow()))
+	if err != nil {
+		t.Fatalf("decodeRef: %v", err)
+	}
+	sel, err := ref.searchResult()
+	if err != nil {
+		t.Fatalf("searchResult: %v", err)
+	}
+	if !sel.FromCatalogue || sel.ID != "tv/37854" || sel.Title != "Some Show" || sel.Year != "2013" || sel.Type != media.TV {
+		t.Fatalf("round trip = %+v, want the catalogue row tv/37854", sel)
+	}
+	if sel.Provider != "" || ref.legacyIssuer(provider.NewFlixHQWS("flixhq.ws")) != "" {
+		t.Fatalf("round trip credits %q with the catalogue ID", sel.Provider)
+	}
+}
+
+func TestRefForACatalogueRowOnAMintingPrimaryKeepsItsIssuer(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{Base: "tbcpl"}
+	t.Cleanup(func() { cfg = prev })
+	row := catalogueShowRow()
+	row.Provider = "tbcpl"
+
+	ref, err := decodeRef(refFor(provider.NewTBCPL("tbcpl"), row))
+	if err != nil {
+		t.Fatalf("decodeRef: %v", err)
+	}
+	sel, err := ref.searchResult()
+	if err != nil {
+		t.Fatalf("searchResult: %v", err)
+	}
+	if !sel.FromCatalogue || sel.Provider != "tbcpl" {
+		t.Fatalf("round trip = %+v, want a catalogue row credited to tbcpl", sel)
+	}
+}
+
+func catalogueShowPrimary() *idRecordingProvider {
+	p := someShowOnPrimary()
+	p.results = append(p.results, media.SearchResult{ID: "tv/some-show-2020", Title: "Some Show", Year: "2020", Type: media.TV})
+	return p
+}
+
+func playCatalogueRef(t *testing.T, p provider.Provider, ref string) (media.SearchResult, error) {
+	t.Helper()
+	hostileEnv(t)
+	captureAgentOut(t)
+	withFallbackChain(t)
+
+	prevCheck := agentPlayerCheck
+	agentPlayerCheck = func() (bool, string) { return true, "" }
+	t.Cleanup(func() { agentPlayerCheck = prevCheck })
+	prevProv := agentProvider
+	agentProvider = func() provider.Provider { return p }
+	t.Cleanup(func() { agentProvider = prevProv })
+	var got media.SearchResult
+	prevPlay := agentResolveAndPlay
+	agentResolveAndPlay = func(_ provider.Provider, sel media.SearchResult, _, _ int) error {
+		got = sel
+		return nil
+	}
+	t.Cleanup(func() { agentResolveAndPlay = prevPlay })
+	prevRef, prevS, prevE := flagRef, flagSeason, flagEpisode
+	flagRef, flagSeason, flagEpisode = ref, 1, 22
+	t.Cleanup(func() { flagRef, flagSeason, flagEpisode = prevRef, prevS, prevE })
+
+	err := playRun(playCmd, nil)
+	return got, err
+}
+
+func TestPlayRefOfACatalogueRowAsksThePrimaryByItsOwnIDNeverTheCatalogueID(t *testing.T) {
+	prov := catalogueShowPrimary()
+	ref := refFor(prov, catalogueShowRow())
+
+	sel, err := playCatalogueRef(t, prov, ref)
+	if err != nil {
+		t.Fatalf("playRun: %v", err)
+	}
+	if slices.Contains(prov.seasonIDs, "tv/37854") {
+		t.Fatalf("primary was asked for the catalogue ID: GetSeasons(%q)", prov.seasonIDs)
+	}
+	if len(prov.seasonIDs) != 1 || prov.seasonIDs[0] != "tv/some-show-2013" {
+		t.Fatalf("primary was asked for %q, want its own ID tv/some-show-2013", prov.seasonIDs)
+	}
+	if !sel.FromCatalogue || sel.ID != "tv/37854" || sel.CallID() != "tv/some-show-2013" {
+		t.Fatalf("resolver got %+v, want catalogue row tv/37854 resolved to tv/some-show-2013", sel)
+	}
+}
+
+func TestPlayRefOfACatalogueRowThePrimaryCannotMatchSkipsTheSeasonCheck(t *testing.T) {
+	prov := &idRecordingProvider{stubProvider: &stubProvider{seasons: []media.Season{{ID: "s1", Number: 1}}}}
+	ref := refFor(prov, catalogueShowRow())
+
+	sel, err := playCatalogueRef(t, prov, ref)
+	if err != nil {
+		t.Fatalf("playRun: %v", err)
+	}
+	if len(prov.seasonIDs) != 0 {
+		t.Fatalf("primary was asked GetSeasons(%q) for a row it does not list", prov.seasonIDs)
+	}
+	if !sel.FromCatalogue || sel.ID != "tv/37854" {
+		t.Fatalf("resolver got %+v, want the catalogue row", sel)
+	}
+}
+
+func rawRef(json string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(json))
+}
+
+func TestPlayRefPrintedBeforeRefsRecordedCatalogueOriginResolvesAsBefore(t *testing.T) {
+	prov := catalogueShowPrimary()
+	ref := rawRef(`{"id":"tv/37854","title":"Some Show","year":"2013","type":"tv"}`)
+
+	sel, err := playCatalogueRef(t, prov, ref)
+	if err != nil {
+		t.Fatalf("playRun: %v", err)
+	}
+	if len(prov.seasonIDs) != 1 || prov.seasonIDs[0] != "tv/37854" {
+		t.Fatalf("primary was asked for %q, want the ref's ID tv/37854 as before", prov.seasonIDs)
+	}
+	if sel.FromCatalogue || sel.ID != "tv/37854" || sel.Provider != "" {
+		t.Fatalf("resolver got %+v, want the plain row an old ref always gave", sel)
+	}
+}
+
+func TestRefOriginOnlyNamesACatalogueRowWhenItIsExactlyCatalogue(t *testing.T) {
+	cases := []struct {
+		name, origin string
+		want         bool
+	}{
+		{"exact", `"origin":"catalogue"`, true},
+		{"empty", `"origin":""`, false},
+		{"null", `"origin":null`, false},
+		{"other case", `"origin":"Catalogue"`, false},
+		{"padded", `"origin":" catalogue"`, false},
+		{"unknown", `"origin":"provider"`, false},
+		{"oversized", `"origin":"` + strings.Repeat("catalogue", 10000) + `"`, false},
+		{"duplicated, last wins", `"origin":"provider","origin":"catalogue"`, true},
+		{"duplicated, last unknown", `"origin":"catalogue","origin":"provider"`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := decodeRef(rawRef(`{"id":"tv/37854","title":"Some Show","type":"tv",` + tc.origin + `}`))
+			if err != nil {
+				t.Fatalf("decodeRef: %v", err)
+			}
+			sel, err := r.searchResult()
+			if err != nil {
+				t.Fatalf("searchResult: %v", err)
+			}
+			if sel.FromCatalogue != tc.want {
+				t.Fatalf("FromCatalogue = %v, want %v", sel.FromCatalogue, tc.want)
+			}
+		})
+	}
+}
+
+func TestRefWithAMalformedOriginIsABadRef(t *testing.T) {
+	if _, err := decodeRef(rawRef(`{"id":"tv/37854","title":"Some Show","type":"tv","origin":1}`)); err == nil {
+		t.Fatal("decodeRef accepted a numeric origin")
+	}
+}
