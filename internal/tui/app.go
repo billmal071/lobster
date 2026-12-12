@@ -307,6 +307,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.results = nil // Clear current results to show loader
 				m.list.SetItems(nil)
 				m.currentItem = nil
+				m.posterFromTMDB = false
 				m.notice = ""
 				m.tabReqGen++
 				cmds = append(cmds, m.list.StartSpinner())

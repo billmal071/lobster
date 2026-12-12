@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -82,6 +83,14 @@ func TestTMDBPosterAttributionLeavesWithIt(t *testing.T) {
 		"live rows": func(t *testing.T, m AppModel) AppModel {
 			m.setLiveRows([]liveRow{{result: nativeB}})
 			return m
+		},
+		"search submit": func(t *testing.T, m AppModel) AppModel {
+			m, _ = submitSearch(t, m, "heat")
+			return m
+		},
+		"failed search": func(t *testing.T, m AppModel) AppModel {
+			m, _ = submitSearch(t, m, "heat")
+			return apply(t, m, errMsg{err: errors.New("search failed")})
 		},
 	}
 	for name, move := range moves {
