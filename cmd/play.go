@@ -282,13 +282,15 @@ func playRun(cmd *cobra.Command, args []string) error {
 	var p provider.Provider
 	if sel.Type == media.TV {
 		p = agentProvider()
+		matched := r
 		if sel.FromCatalogue {
 			if identified, err := identifyCatalogueRow(p, sel); err == nil {
 				sel = identified
+				matched.Year = sel.Year
 			}
 		}
 		if callID := sel.CallID(); callID != "" {
-			if err := validateSeasonEpisode(p, r, callID, flagSeason, flagEpisode); err != nil {
+			if err := validateSeasonEpisode(p, matched, callID, flagSeason, flagEpisode); err != nil {
 				return err
 			}
 		}

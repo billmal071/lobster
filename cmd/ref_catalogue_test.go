@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/base64"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -62,11 +63,11 @@ func catalogueShowPrimary() *idRecordingProvider {
 	return p
 }
 
-func playCatalogueRef(t *testing.T, p provider.Provider, ref string) (media.SearchResult, error) {
+func playCatalogueRef(t *testing.T, p provider.Provider, ref string, chain ...provider.Provider) (media.SearchResult, error) {
 	t.Helper()
 	hostileEnv(t)
 	captureAgentOut(t)
-	withFallbackChain(t)
+	withFallbackChain(t, chain...)
 
 	prevCheck := agentPlayerCheck
 	agentPlayerCheck = func() (bool, string) { return true, "" }
@@ -83,6 +84,9 @@ func playCatalogueRef(t *testing.T, p provider.Provider, ref string) (media.Sear
 	t.Cleanup(func() { agentResolveAndPlay = prevPlay })
 	prevRef, prevS, prevE := flagRef, flagSeason, flagEpisode
 	flagRef, flagSeason, flagEpisode = ref, 1, 22
+	if len(chain) > 0 {
+		flagSeason, flagEpisode = 5, 1
+	}
 	t.Cleanup(func() { flagRef, flagSeason, flagEpisode = prevRef, prevS, prevE })
 
 	err := playRun(playCmd, nil)
@@ -179,5 +183,40 @@ func TestRefOriginOnlyNamesACatalogueRowWhenItIsExactlyCatalogue(t *testing.T) {
 func TestRefWithAMalformedOriginIsABadRef(t *testing.T) {
 	if _, err := decodeRef(rawRef(`{"id":"tv/37854","title":"Some Show","type":"tv","origin":1}`)); err == nil {
 		t.Fatal("decodeRef accepted a numeric origin")
+	}
+}
+
+type seasonsByIDProvider struct {
+	*stubProvider
+	byID map[string][]media.Season
+}
+
+func (p *seasonsByIDProvider) GetSeasons(id string) ([]media.Season, error) {
+	return p.byID[id], nil
+}
+
+func TestPlayRefOfAYearlessCatalogueRowChecksTheChainForTheWorkOfTheCatalogueYear(t *testing.T) {
+	prov := catalogueShowPrimary()
+	chain := &seasonsByIDProvider{
+		stubProvider: &stubProvider{results: []media.SearchResult{
+			{ID: "c-2020", Title: "Some Show", Year: "2020", Type: media.TV},
+			{ID: "c-2013", Title: "Some Show", Year: "2013", Type: media.TV},
+		}},
+		byID: map[string][]media.Season{
+			"c-2020": {{ID: "n1", Number: 1}},
+			"c-2013": {{ID: "o1", Number: 1}, {ID: "o5", Number: 5}},
+		},
+	}
+	row := catalogueShowRow()
+	row.Year = ""
+	ref := refFor(prov, row)
+
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+	dispatched, err := playCatalogueRef(t, prov, ref, chain)
+	if err != nil {
+		t.Fatalf("playRun = %v; the 2013 work on the chain has season 5", err)
+	}
+	if dispatched.Year != "2013" {
+		t.Fatalf("resolver got %+v, want the 2013 work", dispatched)
 	}
 }
