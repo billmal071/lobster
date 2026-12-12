@@ -89,7 +89,8 @@ func TestSeriesListingThatFinishesAfterTheSwitchToAnimeIsDropped(t *testing.T) {
 	late := make(chan []tea.Msg)
 	go func() { late <- run(seriesFetch) }()
 
-	m, _ = applyAll(m, run(m.switchTab(tabAnime)), isListing)
+	animeFetch := m.switchTab(tabAnime)
+	m, _ = applyAll(m, run(animeFetch), isListing)
 	close(gate)
 	m, _ = applyAll(m, <-late, isListing)
 
@@ -108,13 +109,15 @@ func TestDetailFailureThatFinishesAfterANewerRequestForTheSameTitleIsDropped(t *
 	}
 	m := raceModel(tabMovies, gatedTrending{}, anime)
 
-	m, cmds := applyAll(m, run(m.switchTab(tabAnime)), isListing)
+	firstFetch := m.switchTab(tabAnime)
+	m, cmds := applyAll(m, run(firstFetch), isListing)
 	late := make(chan []tea.Msg)
 	go func() { late <- run(tea.Batch(cmds...)) }()
 	<-asked
 
 	m.switchTab(tabMovies)
-	m, cmds = applyAll(m, run(m.switchTab(tabAnime)), isListing)
+	secondFetch := m.switchTab(tabAnime)
+	m, cmds = applyAll(m, run(secondFetch), isListing)
 	m, _ = applyAll(m, run(tea.Batch(cmds...)), isDetailReply)
 	close(gate)
 	m, _ = applyAll(m, <-late, isDetailReply)
