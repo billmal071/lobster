@@ -220,3 +220,108 @@ func TestPlayRefOfAYearlessCatalogueRowChecksTheChainForTheWorkOfTheCatalogueYea
 		t.Fatalf("resolver got %+v, want the 2013 work", dispatched)
 	}
 }
+
+func listCatalogueRef(t *testing.T, p provider.Provider, ref string, chain ...provider.Provider) error {
+	t.Helper()
+	_, err := listCatalogueRefOutput(t, p, ref, chain...)
+	return err
+}
+
+func listCatalogueRefOutput(t *testing.T, p provider.Provider, ref string, chain ...provider.Provider) (string, error) {
+	t.Helper()
+	hostileEnv(t)
+	buf := captureAgentOut(t)
+	withFallbackChain(t, chain...)
+	prevProv := agentProvider
+	agentProvider = func() provider.Provider { return p }
+	t.Cleanup(func() { agentProvider = prevProv })
+	withEpisodesFlags(t, ref, 1)
+	err := episodesRun(episodesCmd, nil)
+	return buf.String(), err
+}
+
+func TestEpisodesRefOfACatalogueRowAsksThePrimaryForTheIDPlayAsksFor(t *testing.T) {
+	playProv := catalogueShowPrimary()
+	if _, err := playCatalogueRef(t, playProv, refFor(playProv, catalogueShowRow())); err != nil {
+		t.Fatalf("playRun: %v", err)
+	}
+	listProv := catalogueShowPrimary()
+	if err := listCatalogueRef(t, listProv, refFor(listProv, catalogueShowRow())); err != nil {
+		t.Fatalf("episodesRun: %v", err)
+	}
+	if !slices.Equal(listProv.seasonIDs, playProv.seasonIDs) || !slices.Equal(listProv.seasonIDs, []string{"tv/some-show-2013"}) {
+		t.Fatalf("episodes asked the primary for %q, play asked for %q; both want tv/some-show-2013", listProv.seasonIDs, playProv.seasonIDs)
+	}
+}
+
+func TestEpisodesRefOfAYearlessCatalogueRowAsksThePrimaryForTheWorkOfTheCatalogueYear(t *testing.T) {
+	prov := catalogueShowPrimary()
+	row := catalogueShowRow()
+	row.Year = ""
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+
+	if err := listCatalogueRef(t, prov, refFor(prov, row)); err != nil {
+		t.Fatalf("episodesRun: %v", err)
+	}
+	if !slices.Equal(prov.seasonIDs, []string{"tv/some-show-2013"}) {
+		t.Fatalf("primary was asked for %q, want the 2013 work tv/some-show-2013", prov.seasonIDs)
+	}
+}
+
+func TestEpisodesRefOfACatalogueRowThePrimaryCannotMatchListsFromTheChain(t *testing.T) {
+	prov := &idRecordingProvider{stubProvider: &stubProvider{seasons: []media.Season{{ID: "s1", Number: 1}}}}
+	chain := someShowOnPrimary()
+
+	if err := listCatalogueRef(t, prov, refFor(prov, catalogueShowRow()), chain); err != nil {
+		t.Fatalf("episodesRun: %v", err)
+	}
+	if len(prov.seasonIDs) != 0 {
+		t.Fatalf("primary was asked GetSeasons(%q) for a row it does not list", prov.seasonIDs)
+	}
+	if !slices.Equal(chain.seasonIDs, []string{"tv/some-show-2013"}) {
+		t.Fatalf("chain was asked for %q, want its own ID tv/some-show-2013", chain.seasonIDs)
+	}
+}
+
+func TestEpisodesRefPrintedBeforeRefsRecordedCatalogueOriginAsksForTheRefsID(t *testing.T) {
+	prov := catalogueShowPrimary()
+	ref := rawRef(`{"id":"tv/37854","title":"Some Show","year":"2013","type":"tv"}`)
+
+	if err := listCatalogueRef(t, prov, ref); err != nil {
+		t.Fatalf("episodesRun: %v", err)
+	}
+	if !slices.Equal(prov.seasonIDs, []string{"tv/37854"}) {
+		t.Fatalf("primary was asked for %q, want the ref's ID tv/37854 as before", prov.seasonIDs)
+	}
+}
+
+func TestEpisodesRefOfAYearlessCatalogueRowThePrimaryCannotMatchListsTheChainsWorkOfTheCatalogueYear(t *testing.T) {
+	prov := &idRecordingProvider{stubProvider: &stubProvider{seasons: []media.Season{{ID: "s1", Number: 1}}}}
+	chain := &seasonsByIDProvider{
+		stubProvider: &stubProvider{
+			results: []media.SearchResult{
+				{ID: "c-2020", Title: "Some Show", Year: "2020", Type: media.TV},
+				{ID: "c-2013", Title: "Some Show", Year: "2013", Type: media.TV},
+			},
+			episodesBySeason: map[string][]media.Episode{
+				"n1": {{ID: "n1e1", Number: 1, Title: "Reboot Pilot"}},
+				"o1": {{ID: "o1e1", Number: 1, Title: "Original Pilot"}},
+			},
+		},
+		byID: map[string][]media.Season{
+			"c-2020": {{ID: "n1", Number: 1}},
+			"c-2013": {{ID: "o1", Number: 1}},
+		},
+	}
+	row := catalogueShowRow()
+	row.Year = ""
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+
+	out, err := listCatalogueRefOutput(t, prov, refFor(prov, row), chain)
+	if err != nil {
+		t.Fatalf("episodesRun: %v", err)
+	}
+	if !strings.Contains(out, "Original Pilot") || strings.Contains(out, "Reboot Pilot") {
+		t.Fatalf("episodes listed %s, want the 2013 work's episodes", out)
+	}
+}

@@ -50,8 +50,10 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 
 	applyRefBase(cmd, r)
 
+	row, _ := r.searchResult()
 	primary := agentProvider()
-	src := seasonSource(primary, r)
+	r, row = identifyRefRow(primary, r, row)
+	src := seasonSource(primary, r, row.CallID())
 	if len(src.seasons) == 0 {
 		if src.err != nil {
 			// Name both halves of what happened. seasonSource only ever puts
@@ -448,7 +450,9 @@ var episodesFallbackTimeout = multiSearchTimeout
 // seasonSource returns the provider that can actually enumerate this ref's
 // seasons, the ID to ask it about, that season list, whether the answer came
 // from the primary (so a caller knows the fallback scan has not run yet), and
-// the primary's error if it had one.
+// the primary's error if it had one. callID is the primary's own ID for the
+// ref; when it is empty (a catalogue row the primary does not list) the
+// primary is not asked and the chain is searched by title.
 //
 // The primary is asked first and almost always answers. It fails for one
 // specific, non-rare reason: a ref's ID need not belong to the primary at all.
@@ -492,15 +496,19 @@ var episodesFallbackTimeout = multiSearchTimeout
 // timeout, is minutes of silence on a degraded chain. Provider order still
 // decides the winner, so the answer does not depend on which provider was
 // quickest.
-func seasonSource(primary provider.Provider, r playRef) seasonAnswer {
-	seasons, err := primary.GetSeasons(r.ID)
-	if err == nil && len(seasons) > 0 {
-		return seasonAnswer{provider: primary, id: r.ID, seasons: seasons, fromPrimary: true}
+func seasonSource(primary provider.Provider, r playRef, callID string) seasonAnswer {
+	var seasons []media.Season
+	var err error
+	if callID != "" {
+		seasons, err = primary.GetSeasons(callID)
+		if err == nil && len(seasons) > 0 {
+			return seasonAnswer{provider: primary, id: callID, seasons: seasons, fromPrimary: true}
+		}
+		if len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList) {
+			return seasonAnswer{provider: primary, id: callID, seasons: seasons, fromPrimary: true, partial: true}
+		}
 	}
-	if len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList) {
-		return seasonAnswer{provider: primary, id: r.ID, seasons: seasons, fromPrimary: true, partial: true}
-	}
-	debugf("episodes: primary could not enumerate %q (err=%v, seasons=%d); re-searching the fallback chain by title", r.ID, err, len(seasons))
+	debugf("episodes: primary could not enumerate %q as %q (err=%v, seasons=%d); re-searching the fallback chain by title", r.ID, callID, err, len(seasons))
 
 	if hits := fallbackSeasonHits(primary, seasonRequest(r)); len(hits) > 0 {
 		return seasonAnswer{
