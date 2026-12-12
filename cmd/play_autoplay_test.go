@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -218,7 +219,7 @@ func detachArgvFor(t *testing.T, refType string, season, episode int, cliAutopla
 	prevRef, prevS, prevE := flagRef, flagSeason, flagEpisode
 	flagRef, flagSeason, flagEpisode = "REF", season, episode
 	t.Cleanup(func() { flagRef, flagSeason, flagEpisode = prevRef, prevS, prevE })
-	return detachArgv(playCmd, "/usr/bin/lobster", playRef{ID: "x", Title: "X", Type: refType})
+	return detachArgv(playCmd, "/usr/bin/lobster", "REF", playRef{ID: "x", Title: "X", Type: refType})
 }
 
 func TestDetachedSeriesPlayAutoplaysByDefault(t *testing.T) {
@@ -281,7 +282,8 @@ func TestAttachedWithoutAutoplayStillShowsMenu(t *testing.T) {
 	}
 }
 
-func TestPlayDetachedSpawnsChildWithAutoplayForSeries(t *testing.T) {
+func fakeSupervisor(t *testing.T) func() []string {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake supervisor is a POSIX shell script")
 	}
@@ -310,7 +312,18 @@ func TestPlayDetachedSpawnsChildWithAutoplayForSeries(t *testing.T) {
 	prevExe := detachExecutable
 	detachExecutable = func() (string, error) { return exe, nil }
 	t.Cleanup(func() { detachExecutable = prevExe })
+	return func() []string {
+		var data []byte
+		for i := 0; i < 50 && len(data) == 0; i++ {
+			data, _ = os.ReadFile(out)
+			time.Sleep(20 * time.Millisecond)
+		}
+		return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	}
+}
 
+func TestPlayDetachedSpawnsChildWithAutoplayForSeries(t *testing.T) {
+	childArgv := fakeSupervisor(t)
 	withInheritedFlags(t, playCmd, "autoplay")
 	f := playCmd.Flags().Lookup("autoplay")
 	f.Changed = false
@@ -322,13 +335,8 @@ func TestPlayDetachedSpawnsChildWithAutoplayForSeries(t *testing.T) {
 	if err := playDetached(playCmd, playRef{ID: "x", Title: "X", Type: "tv"}); err != nil {
 		t.Fatalf("playDetached: %v", err)
 	}
-	var data []byte
-	for i := 0; i < 50 && len(data) == 0; i++ {
-		data, _ = os.ReadFile(out)
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !strings.Contains(string(data), "--autoplay=true") {
-		t.Fatalf("child argv = %q, playDetached must spawn a series child with --autoplay=true", data)
+	if argv := childArgv(); !slices.Contains(argv, "--autoplay=true") {
+		t.Fatalf("child argv = %q, playDetached must spawn a series child with --autoplay=true", argv)
 	}
 }
 

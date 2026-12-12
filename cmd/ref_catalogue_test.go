@@ -325,3 +325,29 @@ func TestEpisodesRefOfAYearlessCatalogueRowThePrimaryCannotMatchListsTheChainsWo
 		t.Fatalf("episodes listed %s, want the 2013 work's episodes", out)
 	}
 }
+
+func TestDetachedPlayOfAYearlessCatalogueRefHandsTheChildTheYearTheParentRecovered(t *testing.T) {
+	childArgv := fakeSupervisor(t)
+	prevDetach, prevSup := flagDetach, flagSupervised
+	flagDetach, flagSupervised = true, false
+	t.Cleanup(func() { flagDetach, flagSupervised = prevDetach, prevSup })
+	prov := catalogueShowPrimary()
+	row := catalogueShowRow()
+	row.Year = ""
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+
+	_, _ = playCatalogueRef(t, prov, refFor(prov, row))
+
+	argv := childArgv()
+	i := slices.Index(argv, "--ref")
+	if i < 0 || i+1 >= len(argv) {
+		t.Fatalf("child argv = %q, want a --ref", argv)
+	}
+	child, err := decodeRef(argv[i+1])
+	if err != nil {
+		t.Fatalf("decodeRef(child --ref): %v", err)
+	}
+	if child.Year != "2013" || child.ID != "tv/37854" || child.Origin != refOriginCatalogue {
+		t.Fatalf("child ref = %+v, want catalogue ref tv/37854 of 2013", child)
+	}
+}

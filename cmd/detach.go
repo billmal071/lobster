@@ -101,19 +101,19 @@ func supervisorArgs(exe, ref string, season, episode int, extra []string) []stri
 	return args
 }
 
-// detachChildArgv computes the full argv for the supervised child from the
-// current invocation. It is the decision point: forwardedArgs decides which
+// detachChildArgv computes the full argv for the supervised child from ref
+// and the current invocation. It is the decision point: forwardedArgs decides which
 // explicit flags travel with the child, using cmd's actual Changed() state
 // rather than a value threaded in by hand, so a change that hardcodes "no
 // override" or unconditionally forwards a value cannot pass a test written
 // against this function.
-func detachChildArgv(cmd *cobra.Command, exe string) []string {
-	return supervisorArgs(exe, flagRef, flagSeason, flagEpisode, forwardedArgs(cmd))
+func detachChildArgv(cmd *cobra.Command, exe, ref string) []string {
+	return supervisorArgs(exe, ref, flagSeason, flagEpisode, forwardedArgs(cmd))
 }
 
 // detachArgv adds --autoplay=true for a detached series play unless --autoplay was passed explicitly.
-func detachArgv(cmd *cobra.Command, exe string, r playRef) []string {
-	argv := detachChildArgv(cmd, exe)
+func detachArgv(cmd *cobra.Command, exe, ref string, r playRef) []string {
+	argv := detachChildArgv(cmd, exe, ref)
 	if r.Type == media.TV.String() && !cmd.Flags().Changed("autoplay") {
 		argv = append(argv, "--autoplay=true")
 	}
@@ -278,7 +278,11 @@ func playDetached(cmd *cobra.Command, r playRef) error {
 		return emitErr("internal", 1, "locating lobster binary: %v", err)
 	}
 
-	argv := detachArgv(cmd, exe, r)
+	ref, err := encodeRef(r)
+	if err != nil {
+		return emitErr("internal", 1, "%v", err)
+	}
+	argv := detachArgv(cmd, exe, ref, r)
 
 	c := exec.Command(argv[0], argv[1:]...)
 	c.SysProcAttr = detachSpawnAttr()

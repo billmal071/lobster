@@ -140,7 +140,7 @@ func TestDetachChildArgvPropagatesExplicitBase(t *testing.T) {
 		t.Fatalf("Set --base: %v", err)
 	}
 
-	got := detachChildArgv(playCmd, "/usr/bin/lobster")
+	got := detachChildArgv(playCmd, "/usr/bin/lobster", "REF")
 	if !containsArg(got, "--base", "yts") {
 		t.Fatalf("detachChildArgv(...) = %v, want explicit --base forwarded", got)
 	}
@@ -153,7 +153,7 @@ func TestDetachChildArgvOmitsBaseWhenNotExplicit(t *testing.T) {
 	t.Cleanup(func() { flagRef, flagSeason, flagEpisode = prevRef, prevS, prevE })
 	// Deliberately do not Set("base", ...): Changed must be false here.
 
-	got := detachChildArgv(playCmd, "/usr/bin/lobster")
+	got := detachChildArgv(playCmd, "/usr/bin/lobster", "REF")
 	if containsArg(got, "--base") {
 		t.Fatalf("detachChildArgv(...) = %v, forwarded --base though it was not explicit", got)
 	}
