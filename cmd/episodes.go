@@ -52,7 +52,10 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 
 	row, _ := r.searchResult()
 	primary := agentProvider()
-	r, row = identifyRefRow(primary, r, row)
+	r, row, err = identifyRefRow(primary, r, row)
+	if err != nil {
+		return emitErr("providers_failed", exitProvidersFailed, "%v", err)
+	}
 	src := seasonSource(primary, r, row.CallID())
 	if len(src.seasons) == 0 {
 		if src.err != nil {

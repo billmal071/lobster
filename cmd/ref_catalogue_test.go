@@ -351,3 +351,28 @@ func TestDetachedPlayOfAYearlessCatalogueRefHandsTheChildTheYearTheParentRecover
 		t.Fatalf("child ref = %+v, want catalogue ref tv/37854 of 2013", child)
 	}
 }
+
+func TestEpisodesRefOfAYearlessCatalogueRowTMDBCannotDateIsRefusedLikePlayRefusesIt(t *testing.T) {
+	prov := &idRecordingProvider{stubProvider: &stubProvider{seasons: []media.Season{{ID: "s1", Number: 1}}}}
+	remake := &seasonsByIDProvider{
+		stubProvider: &stubProvider{
+			results:          []media.SearchResult{{ID: "c-2020", Title: "Some Show", Year: "2020", Type: media.TV}},
+			episodesBySeason: map[string][]media.Episode{"n1": {{ID: "n1e1", Number: 1, Title: "Reboot Pilot"}}},
+		},
+		byID: map[string][]media.Season{"c-2020": {{ID: "n1", Number: 1}}},
+	}
+	row := catalogueShowRow()
+	row.Year = ""
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	out, err := listCatalogueRefOutput(t, prov, refFor(prov, row), remake)
+	if err == nil || strings.Contains(out, "Reboot Pilot") {
+		t.Fatalf("episodesRun = %v, %s; want a refusal, not the 2020 work's episodes", err, out)
+	}
+	if !strings.Contains(out, "cannot tell which") {
+		t.Fatalf("episodes refused with %s, want the reason play gives", out)
+	}
+	if len(prov.seasonIDs) != 0 {
+		t.Fatalf("primary was asked GetSeasons(%q)", prov.seasonIDs)
+	}
+}

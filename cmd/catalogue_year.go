@@ -20,16 +20,16 @@ func identifyCatalogueRow(p provider.Provider, r media.SearchResult) (media.Sear
 	return w.ResolveRow(r), nil
 }
 
-func identifyRefRow(p provider.Provider, r playRef, sel media.SearchResult) (playRef, media.SearchResult) {
+func identifyRefRow(p provider.Provider, r playRef, sel media.SearchResult) (playRef, media.SearchResult, error) {
 	if !sel.FromCatalogue {
-		return r, sel
+		return r, sel, nil
 	}
 	identified, err := identifyCatalogueRow(p, sel)
 	if err != nil {
-		return r, sel
+		return r, sel, err
 	}
 	r.Year = identified.Year
-	return r, identified
+	return r, identified, nil
 }
 
 func datedCatalogueRow(p provider.Provider, r media.SearchResult) (*catalog.Provider, media.SearchResult, error) {
