@@ -435,6 +435,9 @@ func (l *seasonLister) episodes(season media.Season) ([]media.Episode, error) {
 	if err == nil && len(episodes) > 0 {
 		return episodes, nil
 	}
+	if provider.ListedWithCatalogueGap(len(episodes), err) {
+		return episodes, err
+	}
 	if season.Number < 0 {
 		return episodes, err
 	}
@@ -478,7 +481,9 @@ func batchDownloadMultiSeason(primary provider.Provider, selected media.SearchRe
 		stopEps := ui.StartSpinner(fmt.Sprintf("Fetching Season %d episodes...", season.Number))
 		episodes, err := lister.episodes(season)
 		stopEps()
-		if err != nil {
+		if provider.ListedWithCatalogueGap(len(episodes), err) {
+			warnPartialSeason(primary, season, selected.Title, shortfallFor(err).reason)
+		} else if err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to fetch Season %d episodes: %v\n", season.Number, err)
 			// Count each expected episode as failed. Since we can't know the
 			// exact count, record one failure entry for the season.
