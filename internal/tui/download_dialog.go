@@ -499,11 +499,20 @@ func (d *downloadDialog) View(width, height int) string {
 				modes = append(modes, normalStyle.Render("  "+label))
 			}
 		}
+		spacer := []string{""}
 		if d.partial {
-			rows := height - lipgloss.Height(frame(strings.Join(append(append(lines, ""), modes...), "\n")))
-			lines = append(lines, labelStyle.Render(partialListLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding(), rows)))
+			rows := height - lipgloss.Height(frame(strings.Join(append(append(lines, spacer...), modes...), "\n")))
+			if rows < 1 {
+				spacer = nil
+				rows++
+			}
+			if rows < 1 && d.seasonCursor < len(d.seasons) {
+				lines = append(lines[:1], lines[2:]...)
+				rows++
+			}
+			lines = append(lines, labelStyle.Render(partialListLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding(), max(rows, 1))))
 		}
-		lines = append(lines, "")
+		lines = append(lines, spacer...)
 		lines = append(lines, modes...)
 		content = strings.Join(lines, "\n")
 
