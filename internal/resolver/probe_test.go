@@ -122,7 +122,7 @@ func TestNyaaSequelCandidateGetsItsSeasonWhenTheTitleNamesIt(t *testing.T) {
 	}
 }
 
-// TestSequelSeasonTitleForms checks the title forms sequelSeason recognises (Season N, zero-padded, parenthesised, ordinal, number word) and that a different show, a mismatched number or a Season N Part M title stays season 1.
+// TestSequelSeasonTitleForms checks the title forms SequelSeason recognises (Season N, zero-padded, parenthesised, ordinal, number word) and that a different show, a mismatched number or a Season N Part M title stays season 1.
 func TestSequelSeasonTitleForms(t *testing.T) {
 	for _, tc := range []struct {
 		name, title, id string
@@ -144,12 +144,12 @@ func TestSequelSeasonTitleForms(t *testing.T) {
 		{"later season untouched", "One Punch Man Season 3", "nyaa/One-Punch+Man?s=3", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sequelSeason(tc.title, tc.id, 1); got != tc.want {
-				t.Fatalf("sequelSeason(%q, %q, 1) = %d, want %d", tc.title, tc.id, got, tc.want)
+			if got := SequelSeason(tc.title, tc.id, 1); got != tc.want {
+				t.Fatalf("SequelSeason(%q, %q, 1) = %d, want %d", tc.title, tc.id, got, tc.want)
 			}
 		})
 	}
-	if got := sequelSeason("One Punch Man Season 3", "nyaa/One-Punch+Man?s=3", 2); got != 2 {
+	if got := SequelSeason("One Punch Man Season 3", "nyaa/One-Punch+Man?s=3", 2); got != 2 {
 		t.Fatalf("season 2 request remapped to %d", got)
 	}
 }
