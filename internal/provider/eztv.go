@@ -260,6 +260,9 @@ func (e *EZTV) catalogue(id string) ([]eztvTorrent, bool, error) {
 		return nil, false, fmt.Errorf("eztv: catalogue walk for %s did not start: %w", id, ctx.Err())
 	}
 	if len(all) == 0 {
+		e.mu.Lock()
+		delete(e.partial, imdb)
+		e.mu.Unlock()
 		return nil, false, fmt.Errorf("eztv: no torrents for %s (%w)", id, ErrNotCarried)
 	}
 	truncated := !reachedEnd

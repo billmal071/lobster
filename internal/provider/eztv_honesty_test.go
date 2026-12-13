@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -351,5 +352,42 @@ func TestEZTVAnEmptyFetchedCatalogueIsStillNotCarried(t *testing.T) {
 	p := eztvServeBody(t, `{"torrents_count":0,"limit":100,"page":1}`)
 	if _, err := p.GetSeasons("eztv/1"); !errors.Is(err, ErrNotCarried) {
 		t.Fatalf("err = %v, want ErrNotCarried: a response arrived and held nothing", err)
+	}
+}
+
+func TestEZTVEmptyCatalogueDropsThePrefixAnEarlierFailedWalkFetched(t *testing.T) {
+	var emptied atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if emptied.Load() {
+			fmt.Fprint(w, `{"torrents_count":0}`)
+			return
+		}
+		if r.URL.Query().Get("page") != "1" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"torrents_count": 999, "torrents": eztvTestTorrents(eztvPageSize)})
+	}))
+	t.Cleanup(srv.Close)
+	old := eztvBase
+	eztvBase = srv.URL
+	t.Cleanup(func() { eztvBase = old })
+
+	e := NewEZTV()
+	if _, err := e.torrents("eztv/1"); err != nil {
+		t.Fatalf("first walk: %v, want the page-1 prefix", err)
+	}
+	emptied.Store(true)
+	if _, err := e.torrents("eztv/1"); !errors.Is(err, ErrNotCarried) {
+		t.Fatalf("second walk: err = %v, want ErrNotCarried from the empty catalogue", err)
+	}
+	if err := e.CarriesEpisode("eztv/1", 1, 1); !errors.Is(err, ErrNotCarried) {
+		t.Errorf("CarriesEpisode(S01E01) = %v, want ErrNotCarried: the catalogue is now empty", err)
+	}
+	e.mu.Lock()
+	held := e.heldFreshLocked("1")
+	e.mu.Unlock()
+	if held {
+		t.Error("heldFreshLocked = true, want false once the catalogue came back empty")
 	}
 }
