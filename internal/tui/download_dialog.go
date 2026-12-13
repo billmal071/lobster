@@ -498,7 +498,8 @@ func (d *downloadDialog) View(width, height int) string {
 		var lines []string
 		lines = append(lines, titleStyle.Render("Episode Range"))
 		if len(d.episodes) > 0 {
-			lines = append(lines, labelStyle.Render(fmt.Sprintf("Available: 1-%d", d.episodes[len(d.episodes)-1].Number)))
+			const prefix = "Available: "
+			lines = append(lines, labelStyle.Render(prefix+availableEpisodesLabel(d.episodes, dialogBoxWidth(width)-4-len(prefix))))
 		}
 		lines = append(lines, "")
 		lines = append(lines, d.rangeInput.View())
@@ -512,13 +513,7 @@ func (d *downloadDialog) View(width, height int) string {
 
 	footer := labelStyle.Render("[ESC] Cancel  [ENTER] Select  [j/k] Navigate")
 
-	boxWidth := width / 2
-	if boxWidth < 40 {
-		boxWidth = 40
-	}
-	if boxWidth > 60 {
-		boxWidth = 60
-	}
+	boxWidth := dialogBoxWidth(width)
 
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
@@ -529,4 +524,44 @@ func (d *downloadDialog) View(width, height int) string {
 
 	// Center the dialog
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func availableEpisodesLabel(episodes []media.Episode, maxWidth int) string {
+	seen := make(map[int]bool, len(episodes))
+	nums := make([]int, 0, len(episodes))
+	for _, ep := range episodes {
+		if !seen[ep.Number] {
+			seen[ep.Number] = true
+			nums = append(nums, ep.Number)
+		}
+	}
+	sort.Ints(nums)
+
+	var runs []string
+	for i := 0; i < len(nums); {
+		j := i
+		for j+1 < len(nums) && nums[j+1] == nums[j]+1 {
+			j++
+		}
+		if j == i {
+			runs = append(runs, strconv.Itoa(nums[i]))
+		} else {
+			runs = append(runs, fmt.Sprintf("%d-%d", nums[i], nums[j]))
+		}
+		i = j + 1
+	}
+
+	if label := strings.Join(runs, ", "); lipgloss.Width(label) <= maxWidth {
+		return label
+	}
+	for k := len(runs) - 1; k > 0; k-- {
+		if label := strings.Join(runs[:k], ", ") + ", …"; lipgloss.Width(label) <= maxWidth {
+			return label
+		}
+	}
+	return "…"
+}
+
+func dialogBoxWidth(width int) int {
+	return min(max(width/2, 40), 60)
 }
