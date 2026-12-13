@@ -179,3 +179,83 @@ func TestYearlessDirectIDCatalogueRowIsDatedWhenTheCatalogueNamesItsYear(t *test
 		t.Fatalf("identifyCatalogueRow = %+v, %v; want the direct ID dated 2013", got, err)
 	}
 }
+
+type yearlessTwinPlayProvider struct {
+	*idRecordingProvider
+}
+
+func (yearlessTwinPlayProvider) Search(string) ([]media.SearchResult, error) {
+	return []media.SearchResult{
+		{ID: "tv/some-show-a", Title: "Some Show", Type: media.TV},
+		{ID: "tv/some-show-b", Title: "Some Show", Type: media.TV},
+	}, nil
+}
+
+func TestResumeViaPickerPlaysTheYearlessRowThePickerChoseAmongSameTitledTwins(t *testing.T) {
+	url := catalogueHarness(t)
+	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
+	withFallbackChain(t, newListingChainProvider(url))
+	recordSelections(t, 1)
+	inner := &idRecordingProvider{stubProvider: &stubProvider{
+		seasons:          []media.Season{{ID: "s1", Number: 1}},
+		episodesBySeason: map[string][]media.Episode{"s1": twentyTwoEpisodes()},
+	}}
+	p := yearlessTwinPlayProvider{inner}
+
+	if err := resumeViaPicker(p, yearlessResume(), mustSearch(t, p)); err != nil {
+		t.Fatalf("resumeViaPicker = %v", err)
+	}
+	if len(inner.seasonIDs) == 0 || inner.seasonIDs[0] != "tv/some-show-b" {
+		t.Fatalf("primary was asked for %v; want the picked tv/some-show-b", inner.seasonIDs)
+	}
+}
+
+func TestResumeViaPickerRefusesAPickedYearlessRowWhenTheCatalogueCannotNameItsYear(t *testing.T) {
+	url := catalogueHarness(t)
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	fb := newListingChainProvider(url)
+	withFallbackChain(t, fb)
+	recordSelections(t, 1)
+	inner := &idRecordingProvider{stubProvider: &stubProvider{}}
+	p := yearlessTwinPlayProvider{inner}
+
+	if err := resumeViaPicker(p, yearlessResume(), mustSearch(t, p)); err == nil {
+		t.Fatal("resumeViaPicker = nil; nothing confirmed which Some Show was saved")
+	}
+	if len(inner.seasonIDs) != 0 || fb.mediaAsked() != "" {
+		t.Fatalf("asked for seasons %v / a stream from %q without knowing which Some Show", inner.seasonIDs, fb.mediaAsked())
+	}
+}
+
+type searchCountingProvider struct {
+	*idRecordingProvider
+	searches atomic.Int32
+}
+
+func (p *searchCountingProvider) Search(q string) ([]media.SearchResult, error) {
+	p.searches.Add(1)
+	return p.idRecordingProvider.Search(q)
+}
+
+func TestDatedRowPreResolutionLeftUnresolvedIsNotSearchedAgainForPlayback(t *testing.T) {
+	url := catalogueHarness(t)
+	withFallbackChain(t, newListingChainProvider(url))
+	prov := &searchCountingProvider{idRecordingProvider: &idRecordingProvider{stubProvider: &stubProvider{
+		results: []media.SearchResult{
+			{ID: "tv/some-show-a", Title: "Some Show", Year: "2013", Type: media.TV},
+			{ID: "tv/some-show-b", Title: "Some Show", Year: "2013", Type: media.TV},
+		},
+	}}}
+	sel := resolveCatalogueRow(prov, media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Year: "2013", Type: media.TV})
+	if !sel.Unresolved {
+		t.Fatalf("setup: two same-year twins should leave the row Unresolved, got %+v", sel)
+	}
+
+	_ = resolveAndPlay(prov, sel, 1, 22)
+	if n := prov.searches.Load(); n != 1 {
+		t.Fatalf("primary searched %d times; the dated row was already searched once", n)
+	}
+	if len(prov.seasonIDs) != 0 {
+		t.Fatalf("primary was asked for seasons of %v for an unresolved row", prov.seasonIDs)
+	}
+}

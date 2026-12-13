@@ -133,6 +133,11 @@ func resumeViaPicker(p provider.Provider, e media.HistoryEntry, results []media.
 		}
 		row = rows[idx]
 		row.ID, row.ProviderID, row.Title, row.FromCatalogue = e.ID, rows[idx].ID, e.Title, true
+		if row.Year == "" {
+			if _, row, err = datedCatalogueRow(p, row); err != nil {
+				return err
+			}
+		}
 	}
 	return resolveAndPlay(p, row, e.Season, e.Episode)
 }
