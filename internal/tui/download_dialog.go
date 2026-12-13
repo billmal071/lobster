@@ -442,13 +442,7 @@ func (d *downloadDialog) View(width, height int) string {
 
 	footer := labelStyle.Render("[ESC] Cancel  [ENTER] Select  [j/k] Navigate")
 
-	boxWidth := width / 2
-	if boxWidth < 40 {
-		boxWidth = 40
-	}
-	if boxWidth > 60 {
-		boxWidth = 60
-	}
+	boxWidth := dialogBoxWidth(width)
 	boxStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("#FF0055")).
@@ -561,7 +555,8 @@ func (d *downloadDialog) View(width, height int) string {
 			rows := height - lipgloss.Height(frame(title+"\n\n"+d.rangeInput.View()))
 			lines = append(lines, labelStyle.Render(partialListLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding(), rows)))
 		default:
-			lines = append(lines, labelStyle.Render(fmt.Sprintf("Available: 1-%d", d.episodes[len(d.episodes)-1].Number)))
+			const prefix = "Available: "
+			lines = append(lines, labelStyle.Render(prefix+availableEpisodesLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding()-len(prefix))))
 		}
 		lines = append(lines, "")
 		lines = append(lines, d.rangeInput.View())
@@ -586,10 +581,7 @@ func partialListLabel(episodes []media.Episode, width, rows int) string {
 	lines := func(keep int) []string {
 		words := strings.Fields(partialListPrefix)
 		for i, r := range runs[:keep] {
-			word := strconv.Itoa(r[0])
-			if r[1] > r[0] {
-				word = fmt.Sprintf("%d-%d", r[0], r[1])
-			}
+			word := formatEpisodeRun(r)
 			if i < keep-1 {
 				word += ","
 			}
@@ -628,6 +620,13 @@ func wrapWords(words []string, width int) []string {
 	return lines
 }
 
+func formatEpisodeRun(r [2]int) string {
+	if r[1] > r[0] {
+		return fmt.Sprintf("%d-%d", r[0], r[1])
+	}
+	return strconv.Itoa(r[0])
+}
+
 func episodeRuns(episodes []media.Episode) [][2]int {
 	nums := make([]int, len(episodes))
 	for i, ep := range episodes {
@@ -645,4 +644,25 @@ func episodeRuns(episodes []media.Episode) [][2]int {
 		}
 	}
 	return runs
+}
+
+func availableEpisodesLabel(episodes []media.Episode, maxWidth int) string {
+	var runs []string
+	for _, r := range episodeRuns(episodes) {
+		runs = append(runs, formatEpisodeRun(r))
+	}
+
+	if label := strings.Join(runs, ", "); lipgloss.Width(label) <= maxWidth {
+		return label
+	}
+	for k := len(runs) - 1; k > 0; k-- {
+		if label := strings.Join(runs[:k], ", ") + ", …"; lipgloss.Width(label) <= maxWidth {
+			return label
+		}
+	}
+	return "…"
+}
+
+func dialogBoxWidth(width int) int {
+	return min(max(width/2, 40), 60)
 }
