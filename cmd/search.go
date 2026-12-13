@@ -241,6 +241,10 @@ func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, sea
 	if a == nil {
 		return nil, false, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
 	}
+	if a.shortfall.code != "" && !a.shortfall.gap {
+		return nil, false, fmt.Errorf("%w: the fallback list for season %d of %q may be cut short: %s",
+			provider.ErrIncompleteEpisodeList, seasonNumber, item.Title, a.shortfall.reason)
+	}
 	return a.episodes, a.shortfall.gap, nil
 }
 
