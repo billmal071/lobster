@@ -464,7 +464,14 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					season,
 				)
 				underSequelNumber := ok && altSel.Number != season
-				if (!ok && alt.partial) || underSequelNumber {
+				var sequelList *episodeAnswer
+				if underSequelNumber {
+					sequelList = fallbackEpisodeList(chainPrimary, selected, season)
+					if sequelList != nil && episode > 0 && episodeIndex(sequelList.episodes, episode) < 0 {
+						sequelList = nil
+					}
+				}
+				if (!ok && alt.partial) || (underSequelNumber && sequelList == nil) {
 					debugf("season %d is absent from a partial season list or listed only as a sequel entry's season %d; trying the fallback chain by number", season, altSel.Number)
 					var askErr error
 					if season, episode, askErr = askSeasonEpisode(chainPrimary, selected, season, episode); askErr != nil {
@@ -479,12 +486,18 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				if !ok {
 					return errSeasonNotFound{season: season, title: title}
 				}
-				debugf("season %d recovered from %T", altSel.Number, alt.provider)
-				p, providerID, seasons, seasonsPartial = alt.provider, alt.id, altSeasons, alt.partial
-				// The season came out of this very list, so the lookup cannot
-				// miss; clamp anyway rather than index with -1.
-				if seasonIdx = seasonIndex(seasons, altSel.Number); seasonIdx < 0 {
-					seasonIdx = 0
+				if sequelList != nil {
+					debugf("season %d listed by %T as its season %d", season, sequelList.hit.provider, sequelList.season.Number)
+					p, providerID, seasonsPartial = sequelList.hit.provider, sequelList.hit.id, sequelList.hit.partial
+					seasons, seasonIdx = []media.Season{{ID: sequelList.season.ID, Number: season}}, 0
+				} else {
+					debugf("season %d recovered from %T", altSel.Number, alt.provider)
+					p, providerID, seasons, seasonsPartial = alt.provider, alt.id, altSeasons, alt.partial
+					// The season came out of this very list, so the lookup cannot
+					// miss; clamp anyway rather than index with -1.
+					if seasonIdx = seasonIndex(seasons, altSel.Number); seasonIdx < 0 {
+						seasonIdx = 0
+					}
 				}
 			}
 		} else {

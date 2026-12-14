@@ -1370,3 +1370,48 @@ func TestPlaySeasonOneOfASequelEntryIsNotRefusedWhenOnlyTheNyaaSeasonIsListed(t 
 		t.Fatalf("streamed media %v, want the Nyaa sequel row", got)
 	}
 }
+
+func runSequelEntryEpisodes(t *testing.T, season int, listed []media.Season) (int, []int) {
+	t.Helper()
+	hostileEnv(t)
+	buf := captureAgentOut(t)
+	withStubProvider(t, &stubProvider{})
+	fb := &stubProvider{
+		results:          []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
+		seasons:          listed,
+		episodesBySeason: map[string][]media.Episode{"n2": {{ID: "1", Number: 1, Title: "Back"}}},
+	}
+	prevFB := agentFallbackProviders
+	agentFallbackProviders = func(provider.Provider) []provider.Provider { return []provider.Provider{fb} }
+	t.Cleanup(func() { agentFallbackProviders = prevFB })
+	ref, err := encodeRef(playRef{ID: "tv/42", Title: "Show 2nd Season", Type: "tv"})
+	if err != nil {
+		t.Fatalf("encodeRef: %v", err)
+	}
+	withEpisodesFlags(t, ref, season)
+	if err := episodesRun(episodesCmd, nil); err != nil {
+		t.Fatalf("episodesRun: %v (%s)", err, buf.String())
+	}
+	var got struct {
+		Season  int   `json:"season"`
+		Seasons []int `json:"seasons"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("bad JSON: %v (%q)", err, buf.String())
+	}
+	return got.Season, got.Seasons
+}
+
+func TestEpisodesSeasonOneOfASequelEntryEmitsTheRequestedSeasonNotNyaas(t *testing.T) {
+	season, seasons := runSequelEntryEpisodes(t, 1, []media.Season{{ID: "n2", Number: 2}})
+	if season != 1 || len(seasons) != 1 || seasons[0] != 1 {
+		t.Fatalf("season = %d, seasons = %v; want 1 and [1] so play keys history to S1", season, seasons)
+	}
+}
+
+func TestEpisodesUnmappedSeasonOfASequelEntryKeepsTheListedNumber(t *testing.T) {
+	season, seasons := runSequelEntryEpisodes(t, 2, []media.Season{{ID: "n2", Number: 2}, {ID: "n3", Number: 3}})
+	if season != 2 || len(seasons) != 2 || seasons[0] != 2 || seasons[1] != 3 {
+		t.Fatalf("season = %d, seasons = %v; want 2 and [2 3]", season, seasons)
+	}
+}
