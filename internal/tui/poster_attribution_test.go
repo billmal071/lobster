@@ -10,6 +10,7 @@ import (
 
 	"lobster/internal/catalog"
 	"lobster/internal/media"
+	"lobster/internal/poster"
 )
 
 var (
@@ -106,6 +107,9 @@ func TestTMDBPosterAttributionLeavesWithIt(t *testing.T) {
 
 func TestPosterCmdReportsWhetherItsPosterIsFromTMDB(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "")
+	if poster.IsInlineImage() {
+		t.Skip("terminal detected as inline-image capable; this check needs the char-art path")
+	}
 	cases := []struct {
 		name   string
 		item   media.SearchResult
@@ -120,9 +124,6 @@ func TestPosterCmdReportsWhetherItsPosterIsFromTMDB(t *testing.T) {
 		msg, ok := fetchPosterForItemCmd(c.item, 0, 0, c.lookup)().(posterFetchedMsg)
 		if !ok {
 			t.Fatalf("%s: not a posterFetchedMsg", c.name)
-		}
-		if msg.inline {
-			t.Skip("terminal detected as inline-image capable; this check needs the char-art path")
 		}
 		if msg.fromTMDB != c.want {
 			t.Errorf("%s: fromTMDB = %v, want %v", c.name, msg.fromTMDB, c.want)
