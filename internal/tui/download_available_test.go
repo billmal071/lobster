@@ -1,20 +1,9 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"testing"
-
-	"lobster/internal/media"
 )
-
-func episodesNumbered(nums ...int) []media.Episode {
-	eps := make([]media.Episode, len(nums))
-	for i, n := range nums {
-		eps[i] = media.Episode{ID: fmt.Sprint("e", i), Number: n}
-	}
-	return eps
-}
 
 func TestAvailableEpisodesLabel(t *testing.T) {
 	cases := []struct {

@@ -600,6 +600,12 @@ func seasonRequest(r playRef) resolver.Request {
 // list. The answer is a provider's own list, so a number offered from it is a
 // number that provider will honour.
 func fallbackEpisodeList(primary provider.Provider, content media.SearchResult, seasonNumber int) *episodeAnswer {
+	return pickEpisodeAnswer(fallbackEpisodeAnswers(primary, content, seasonNumber), seasonNumber, anyEpisodeAnswer)
+}
+
+// fallbackEpisodeAnswers is every chain member's answer behind
+// fallbackEpisodeList, for a caller that cannot take any answer.
+func fallbackEpisodeAnswers(primary provider.Provider, content media.SearchResult, seasonNumber int) []*episodeAnswer {
 	if seasonNumber < 0 {
 		// Every caller here has a season in hand. A negative number is not a
 		// request for "whatever is first" — it is a caller that lost track of
@@ -608,7 +614,7 @@ func fallbackEpisodeList(primary provider.Provider, content media.SearchResult, 
 		debugf("fallback episode list: refusing a negative season number %d", seasonNumber)
 		return nil
 	}
-	return firstEpisodeList(fallbackSeasonHits(primary, contentRequest(content)), seasonNumber)
+	return episodeAnswers(fallbackSeasonHits(primary, contentRequest(content)), seasonNumber)
 }
 
 // contentRequest is a selected search result as the resolver sees it: the
@@ -701,17 +707,40 @@ type episodeAnswer struct {
 	shortfall episodeShortfall
 }
 
-// firstEpisodeList asks every hit for the requested season's episodes and
-// returns the first one in chain order that answers under the requested
-// number, else the first that answers under a sequel entry's own number, or
-// nil.
+// firstEpisodeList is pickEpisodeAnswer over episodeAnswers, taking any
+// answer, a flagged prefix included.
+func firstEpisodeList(hits []*seasonHit, wantSeason int) *episodeAnswer {
+	return pickEpisodeAnswer(episodeAnswers(hits, wantSeason), wantSeason, anyEpisodeAnswer)
+}
+
+func anyEpisodeAnswer(*episodeAnswer) bool { return true }
+
+// pickEpisodeAnswer returns the first answer in chain order that accept takes
+// and that answers under the requested number, else the first accepted one
+// that answers under a sequel entry's own number, or nil.
+func pickEpisodeAnswer(answers []*episodeAnswer, wantSeason int, accept func(*episodeAnswer) bool) *episodeAnswer {
+	for _, a := range answers {
+		if a != nil && a.season.Number == wantSeason && accept(a) {
+			return a
+		}
+	}
+	for _, a := range answers {
+		if a != nil && accept(a) {
+			return a
+		}
+	}
+	return nil
+}
+
+// episodeAnswers asks every hit for the requested season's episodes and
+// returns each hit's answer in chain order, nil where a hit gave none.
 //
 // It fans out under the same deadline the season scan uses, for the same
 // reason: asking up to eleven providers in turn, each against a 30s HTTP
 // timeout, is minutes of silence on a degraded chain, and `episodes` exists so
-// an agent is never left waiting. Provider order still decides the winner, so
-// the answer does not depend on which provider was quickest.
-func firstEpisodeList(hits []*seasonHit, wantSeason int) *episodeAnswer {
+// an agent is never left waiting. The answers keep provider order, so the
+// winner does not depend on which provider was quickest.
+func episodeAnswers(hits []*seasonHit, wantSeason int) []*episodeAnswer {
 	if len(hits) == 0 {
 		return nil
 	}
@@ -745,18 +774,7 @@ func firstEpisodeList(hits []*seasonHit, wantSeason int) *episodeAnswer {
 		}(i, h, sel)
 	}
 	wg.Wait()
-
-	for _, a := range answers {
-		if a != nil && a.season.Number == wantSeason {
-			return a
-		}
-	}
-	for _, a := range answers {
-		if a != nil {
-			return a
-		}
-	}
-	return nil
+	return answers
 }
 
 func withoutHit(hits []*seasonHit, i int) []*seasonHit {
