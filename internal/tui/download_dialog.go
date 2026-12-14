@@ -448,67 +448,83 @@ func (d *downloadDialog) View(width, height int) string {
 		BorderForeground(lipgloss.Color("#FF0055")).
 		Padding(1, 2).
 		Width(boxWidth)
-	frame := func(content string) string { return boxStyle.Render(content + "\n\n" + footer) }
+	textWidth := boxWidth - boxStyle.GetHorizontalPadding()
+	frame := func(content string, compact bool) string {
+		if compact {
+			return boxStyle.Padding(0, 2).Render(content + "\n" + footer)
+		}
+		return boxStyle.Render(content + "\n\n" + footer)
+	}
+	fit := func(slots []bodySlot) string {
+		budget := func(compact bool) int { return height - (lipgloss.Height(frame("", compact)) - 1) }
+		if body, ok := layoutBody(slots, budget(false), textWidth); ok {
+			return frame(body, false)
+		}
+		body, _ := layoutBody(slots, budget(true), textWidth)
+		return frame(body, true)
+	}
+	seasonsNotice := func(prio int) bodySlot {
+		return choiceSlot(prio, textWidth, labelStyle.Render(partialSeasonsNotice), labelStyle.Render(partialSeasonsShortNotice))
+	}
+	partialLabel := func(prio int) bodySlot {
+		return bodySlot{min: 1, priority: prio, render: func(rows int) (string, bool) {
+			return labelStyle.Render(partialListLabel(d.episodes, textWidth, rows)), true
+		}}
+	}
+	cursorList := func(n, cursor int, label func(i int) string) func(rows int) (string, bool) {
+		return func(rows int) (string, bool) {
+			start := min(max(cursor-rows/2, 0), max(n-rows, 0))
+			var lines []string
+			for i := start; i < min(start+rows, n); i++ {
+				if i == cursor {
+					lines = append(lines, selectedStyle.Render("> "+label(i)))
+				} else {
+					lines = append(lines, normalStyle.Render("  "+label(i)))
+				}
+			}
+			return strings.Join(lines, "\n"), true
+		}
+	}
 
-	var content string
+	var out string
+	content := ""
 
 	switch d.step {
 	case dlStepLoadSeasons:
 		content = labelStyle.Render("Loading seasons...")
 
 	case dlStepPickSeason:
-		var lines []string
-		lines = append(lines, titleStyle.Render("Select Season"))
-		lines = append(lines, "")
-		for i, s := range d.seasons {
-			label := fmt.Sprintf("Season %d", s.Number)
-			if i == d.seasonCursor {
-				lines = append(lines, selectedStyle.Render("> "+label))
-			} else {
-				lines = append(lines, normalStyle.Render("  "+label))
-			}
+		slots := []bodySlot{
+			fixedSlot(0, textWidth, titleStyle.Render("Select Season")),
+			optionalSlot(3, textWidth, ""),
+			{min: 1, priority: 1, render: cursorList(len(d.seasons), d.seasonCursor, func(i int) string {
+				return fmt.Sprintf("Season %d", d.seasons[i].Number)
+			})},
 		}
 		if d.seasonsPartial {
-			lines = append(lines, "", labelStyle.Render(partialSeasonsNotice))
+			slots = append(slots, optionalSlot(4, textWidth, ""), seasonsNotice(2))
 		}
-		content = strings.Join(lines, "\n")
+		out = fit(slots)
 
 	case dlStepLoadEpisodes:
 		content = labelStyle.Render("Loading episodes...")
 
 	case dlStepPickMode:
-		var lines []string
-		lines = append(lines, titleStyle.Render(fmt.Sprintf("Download: %s", d.item.Title)))
+		slots := []bodySlot{fixedSlot(0, textWidth, titleStyle.Render(fmt.Sprintf("Download: %s", d.item.Title)))}
 		if d.seasonCursor < len(d.seasons) {
-			lines = append(lines, labelStyle.Render(fmt.Sprintf("Season %d - %d episodes", d.seasons[d.seasonCursor].Number, len(d.episodes))))
+			slots = append(slots, optionalSlot(3, textWidth, labelStyle.Render(fmt.Sprintf("Season %d - %d episodes", d.seasons[d.seasonCursor].Number, len(d.episodes)))))
 		}
 		if d.seasonsPartial {
-			lines = append(lines, labelStyle.Render(partialSeasonsNotice))
+			slots = append(slots, seasonsNotice(2))
 		}
-		var modes []string
-		for i, label := range modeLabels {
-			if i == d.modeCursor {
-				modes = append(modes, selectedStyle.Render("> "+label))
-			} else {
-				modes = append(modes, normalStyle.Render("  "+label))
-			}
-		}
-		spacer := []string{""}
 		if d.partial {
-			rows := height - lipgloss.Height(frame(strings.Join(append(append(lines, spacer...), modes...), "\n")))
-			if rows < 1 {
-				spacer = nil
-				rows++
-			}
-			if rows < 1 && d.seasonCursor < len(d.seasons) {
-				lines = append(lines[:1], lines[2:]...)
-				rows++
-			}
-			lines = append(lines, labelStyle.Render(partialListLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding(), max(rows, 1))))
+			slots = append(slots, partialLabel(1))
 		}
-		lines = append(lines, spacer...)
-		lines = append(lines, modes...)
-		content = strings.Join(lines, "\n")
+		slots = append(slots,
+			optionalSlot(4, textWidth, ""),
+			bodySlot{min: len(modeLabels), render: cursorList(len(modeLabels), d.modeCursor, func(i int) string { return modeLabels[i] })},
+		)
+		out = fit(slots)
 
 	case dlStepPickEpisode:
 		var lines []string
@@ -546,33 +562,109 @@ func (d *downloadDialog) View(width, height int) string {
 		content = strings.Join(lines, "\n")
 
 	case dlStepRangeInput:
-		var lines []string
-		title := titleStyle.Render("Episode Range")
-		lines = append(lines, title)
+		slots := []bodySlot{fixedSlot(0, textWidth, titleStyle.Render("Episode Range"))}
 		switch {
 		case len(d.episodes) == 0:
 		case d.partial:
-			rows := height - lipgloss.Height(frame(title+"\n\n"+d.rangeInput.View()))
-			lines = append(lines, labelStyle.Render(partialListLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding(), rows)))
+			slots = append(slots, partialLabel(1))
 		default:
 			const prefix = "Available: "
-			lines = append(lines, labelStyle.Render(prefix+availableEpisodesLabel(d.episodes, boxWidth-boxStyle.GetHorizontalPadding()-len(prefix))))
+			slots = append(slots, optionalSlot(1, textWidth, labelStyle.Render(prefix+availableEpisodesLabel(d.episodes, textWidth-len(prefix)))))
 		}
-		lines = append(lines, "")
-		lines = append(lines, d.rangeInput.View())
-		content = strings.Join(lines, "\n")
+		slots = append(slots, optionalSlot(2, textWidth, ""), fixedSlot(0, textWidth, d.rangeInput.View()))
+		out = fit(slots)
 	}
 
 	if d.err != nil {
 		errStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555"))
-		content = errStyle.Render(fmt.Sprintf("Error: %v\n\nPress any key to dismiss.", d.err))
+		out = frame(errStyle.Render(fmt.Sprintf("Error: %v\n\nPress any key to dismiss.", d.err)), false)
+	} else if out == "" {
+		out = frame(content, false)
 	}
 
 	// Center the dialog
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, frame(content))
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, out)
 }
 
-const partialSeasonsNotice = "Partial season list: other seasons may exist."
+// bodySlot is one part of a dialog body laid out by layoutBody. render gives
+// the slot's fullest form within rows; false leaves the slot out.
+type bodySlot struct {
+	min      int
+	priority int
+	render   func(rows int) (string, bool)
+}
+
+// layoutBody lays slots out top to bottom within budget rows. Every slot first
+// gets its min rows; the rest go to slots in priority order, lowest first, and
+// a slot with min 0 that gets no rows is left out. It reports false when the
+// mins alone exceed budget, and then lays every slot out at its min.
+func layoutBody(slots []bodySlot, budget, width int) (string, bool) {
+	rows := make([]int, len(slots))
+	text := make([]string, len(slots))
+	shown := make([]bool, len(slots))
+	spare := budget
+	for i, s := range slots {
+		spare -= s.min
+		if s.min > 0 {
+			text[i], shown[i] = s.render(s.min)
+			rows[i] = s.min
+		}
+	}
+	if spare >= 0 {
+		order := make([]int, len(slots))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(a, b int) bool { return slots[order[a]].priority < slots[order[b]].priority })
+		for _, i := range order {
+			t, ok := slots[i].render(rows[i] + spare)
+			if !ok {
+				continue
+			}
+			h := textHeight(t, width)
+			spare -= h - rows[i]
+			text[i], shown[i], rows[i] = t, true, h
+		}
+	}
+	var lines []string
+	for i := range slots {
+		if shown[i] {
+			lines = append(lines, text[i])
+		}
+	}
+	return strings.Join(lines, "\n"), spare >= 0
+}
+
+func textHeight(s string, width int) int {
+	return lipgloss.Height(lipgloss.NewStyle().Width(width).Render(s))
+}
+
+func choiceSlot(priority, width int, forms ...string) bodySlot {
+	last := forms[len(forms)-1]
+	return bodySlot{min: textHeight(last, width), priority: priority, render: func(rows int) (string, bool) {
+		for _, f := range forms {
+			if textHeight(f, width) <= rows {
+				return f, true
+			}
+		}
+		return last, true
+	}}
+}
+
+func fixedSlot(priority, width int, s string) bodySlot {
+	return choiceSlot(priority, width, s)
+}
+
+func optionalSlot(priority, width int, s string) bodySlot {
+	return bodySlot{priority: priority, render: func(rows int) (string, bool) {
+		return s, textHeight(s, width) <= rows
+	}}
+}
+
+const (
+	partialSeasonsNotice      = "Partial season list: other seasons may exist."
+	partialSeasonsShortNotice = "Partial season list"
+)
 
 const partialListPrefix = "Partial list, standalone releases:"
 
