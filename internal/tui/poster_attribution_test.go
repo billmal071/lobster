@@ -130,3 +130,46 @@ func TestPosterCmdReportsWhetherItsPosterIsFromTMDB(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineTMDBPosterAndItsAttributionLeaveOrStayTogether(t *testing.T) {
+	moves := map[string]func(t *testing.T, m AppModel) AppModel{
+		"selection": func(t *testing.T, m AppModel) AppModel {
+			return apply(t, m, tea.KeyMsg{Type: tea.KeyDown})
+		},
+		"listing": func(t *testing.T, m AppModel) AppModel {
+			return apply(t, m, resultsFetchedMsg{tab: tabMovies, gen: m.tabReqGen, results: []media.SearchResult{nativeB}})
+		},
+		"tab": func(t *testing.T, m AppModel) AppModel {
+			m.switchTab(tabSeries)
+			return m
+		},
+		"refused downloads tab": func(t *testing.T, m AppModel) AppModel {
+			m.switchTab(tabDownloads)
+			return m
+		},
+		"live rows": func(t *testing.T, m AppModel) AppModel {
+			m.setLiveRows([]liveRow{{result: nativeB}})
+			return m
+		},
+		"search submit": func(t *testing.T, m AppModel) AppModel {
+			m, _ = submitSearch(t, m, "heat")
+			return m
+		},
+		"search submit then fetch error": func(t *testing.T, m AppModel) AppModel {
+			m, _ = submitSearch(t, m, "heat")
+			return apply(t, m, fetchErrMsg{err: errors.New("search failed"), tab: m.activeTab, gen: m.tabReqGen})
+		},
+	}
+	for name, move := range moves {
+		t.Run(name, func(t *testing.T) {
+			m := apply(t, nativeRowsModel(), posterFetchedMsg{id: nativeA.ID, inline: true, b64: "aW1n", imgW: 2, imgH: 3, fromTMDB: true})
+			if !m.posterVisible() || !hasAttribution(m) {
+				t.Fatal("setup lacks the inline TMDB poster or its attribution")
+			}
+			m = move(t, m)
+			if poster, attributed := m.posterVisible(), hasAttribution(m); poster != attributed {
+				t.Errorf("poster visible = %v, attribution shown = %v; they must leave or stay together", poster, attributed)
+			}
+		})
+	}
+}

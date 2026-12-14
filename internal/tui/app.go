@@ -307,6 +307,8 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.results = nil // Clear current results to show loader
 				m.list.SetItems(nil)
 				m.currentItem = nil
+				m.posterReady = false
+				m.posterB64 = ""
 				m.posterFromTMDB = false
 				m.notice = ""
 				m.tabReqGen++
@@ -848,11 +850,11 @@ func (m AppModel) nextTab() tab {
 
 func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.drawnPosterKey = ""
-	m.posterReady = false
-	m.posterB64 = ""
 	if next == tabDownloads && m.dlManager == nil {
 		return tea.ClearScreen
 	}
+	m.posterReady = false
+	m.posterB64 = ""
 
 	m.activeTab = next
 	m.isSearching = false
