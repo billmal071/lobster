@@ -282,7 +282,9 @@ func playRun(cmd *cobra.Command, args []string) error {
 	var p provider.Provider
 	if sel.Type == media.TV {
 		p = agentProvider()
-		r, sel, _ = identifyRefRow(p, r, sel)
+		if r, sel, err = identifyRefRow(p, r, sel); err != nil {
+			return emitErr("providers_failed", exitProvidersFailed, "%v", err)
+		}
 		if callID := sel.CallID(); callID != "" {
 			if err := validateSeasonEpisode(p, r, callID, flagSeason, flagEpisode); err != nil {
 				return err

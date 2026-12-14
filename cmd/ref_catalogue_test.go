@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -374,5 +376,60 @@ func TestEpisodesRefOfAYearlessCatalogueRowTMDBCannotDateIsRefusedLikePlayRefuse
 	}
 	if len(prov.seasonIDs) != 0 {
 		t.Fatalf("primary was asked GetSeasons(%q)", prov.seasonIDs)
+	}
+}
+
+func detachForTest(t *testing.T) func() []string {
+	t.Helper()
+	childArgv := fakeSupervisor(t)
+	prevDetach, prevSup := flagDetach, flagSupervised
+	flagDetach, flagSupervised = true, false
+	t.Cleanup(func() { flagDetach, flagSupervised = prevDetach, prevSup })
+	return childArgv
+}
+
+func TestDetachedPlayOfAYearlessCatalogueRefTMDBCannotDateIsRefusedByTheParent(t *testing.T) {
+	childArgv := detachForTest(t)
+	prov := catalogueShowPrimary()
+	row := catalogueShowRow()
+	row.Year = ""
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	_, err := playCatalogueRef(t, prov, refFor(prov, row))
+
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != exitProvidersFailed {
+		t.Fatalf("playRun = %v, want exit %d from the parent", err, exitProvidersFailed)
+	}
+	if out := agentOut.(*bytes.Buffer).String(); !strings.Contains(out, "cannot tell which") {
+		t.Fatalf("parent refused with %s, want the reason the child would give", out)
+	}
+	if argv := childArgv(); slices.Contains(argv, "--ref") {
+		t.Fatalf("a detached child was started with %q", argv)
+	}
+}
+
+func TestDetachedPlayOfADatedCatalogueRefStillStartsTheChild(t *testing.T) {
+	childArgv := detachForTest(t)
+	prov := catalogueShowPrimary()
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	_, _ = playCatalogueRef(t, prov, refFor(prov, catalogueShowRow()))
+
+	if argv := childArgv(); !slices.Contains(argv, "--ref") {
+		t.Fatalf("child argv = %q, want a detached child", argv)
+	}
+}
+
+func TestDetachedPlayOfAProviderRefStillStartsTheChild(t *testing.T) {
+	childArgv := detachForTest(t)
+	prov := catalogueShowPrimary()
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	row := media.SearchResult{ID: "tv/some-show-2013", Title: "Some Show", Year: "2013", Type: media.TV}
+
+	_, _ = playCatalogueRef(t, prov, refFor(prov, row))
+
+	if argv := childArgv(); !slices.Contains(argv, "--ref") {
+		t.Fatalf("child argv = %q, want a detached child", argv)
 	}
 }
