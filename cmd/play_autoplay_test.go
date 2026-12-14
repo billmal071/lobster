@@ -1,14 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,7 +294,11 @@ func fakeSupervisor(t *testing.T) func() []string {
 	out := filepath.Join(dir, "argv")
 	exe := filepath.Join(dir, "lobster-fake")
 	pidFile := filepath.Join(dir, "pid")
-	script := "#!/bin/sh\necho $$ > '" + pidFile + "'\nprintf '%s\\n' \"$@\" > '" + out + "'\nexec sleep 30\n"
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatalf("locating sleep: %v", err)
+	}
+	script := "#!/bin/sh\necho $$ > '" + pidFile + "'\nprintf '%s\\n' \"$@\" > '" + out + "'\nexec '" + sleep + "' 30\n"
 	t.Cleanup(func() {
 		raw, err := os.ReadFile(pidFile)
 		if err != nil {
@@ -310,13 +317,21 @@ func fakeSupervisor(t *testing.T) func() []string {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 	captureAgentOut(t)
 	prevExe := detachExecutable
-	detachExecutable = func() (string, error) { return exe, nil }
+	var spawning atomic.Bool
+	detachExecutable = func() (string, error) {
+		spawning.Store(true)
+		return exe, nil
+	}
 	t.Cleanup(func() { detachExecutable = prevExe })
 	return func() []string {
+		if !spawning.Load() {
+			return nil
+		}
 		var data []byte
-		for i := 0; i < 50 && len(data) == 0; i++ {
-			data, _ = os.ReadFile(out)
-			time.Sleep(20 * time.Millisecond)
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if data, _ = os.ReadFile(out); bytes.HasSuffix(data, []byte("\n")) {
+				break
+			}
 		}
 		return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 	}

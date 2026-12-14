@@ -338,7 +338,9 @@ func TestDetachedPlayOfAYearlessCatalogueRefHandsTheChildTheYearTheParentRecover
 	row.Year = ""
 	tmdbDetails(t, http.StatusOK, `{"id":37854,"first_air_date":"2013-04-01"}`)
 
-	_, _ = playCatalogueRef(t, prov, refFor(prov, row))
+	if _, err := playCatalogueRef(t, prov, refFor(prov, row)); err != nil {
+		t.Fatalf("playRun = %v, want the detached child started", err)
+	}
 
 	argv := childArgv()
 	i := slices.Index(argv, "--ref")
@@ -414,7 +416,9 @@ func TestDetachedPlayOfADatedCatalogueRefStillStartsTheChild(t *testing.T) {
 	prov := catalogueShowPrimary()
 	tmdbDetails(t, http.StatusInternalServerError, `{}`)
 
-	_, _ = playCatalogueRef(t, prov, refFor(prov, catalogueShowRow()))
+	if _, err := playCatalogueRef(t, prov, refFor(prov, catalogueShowRow())); err != nil {
+		t.Fatalf("playRun = %v, want the detached child started", err)
+	}
 
 	if argv := childArgv(); !slices.Contains(argv, "--ref") {
 		t.Fatalf("child argv = %q, want a detached child", argv)
@@ -427,7 +431,9 @@ func TestDetachedPlayOfAProviderRefStillStartsTheChild(t *testing.T) {
 	tmdbDetails(t, http.StatusInternalServerError, `{}`)
 	row := media.SearchResult{ID: "tv/some-show-2013", Title: "Some Show", Year: "2013", Type: media.TV}
 
-	_, _ = playCatalogueRef(t, prov, refFor(prov, row))
+	if _, err := playCatalogueRef(t, prov, refFor(prov, row)); err != nil {
+		t.Fatalf("playRun = %v, want the detached child started", err)
+	}
 
 	if argv := childArgv(); !slices.Contains(argv, "--ref") {
 		t.Fatalf("child argv = %q, want a detached child", argv)
@@ -460,7 +466,9 @@ func TestDetachedPlayOfADatedCatalogueMovieRefStillStartsTheChild(t *testing.T) 
 	row := media.SearchResult{ID: "movie/37854", Provider: "flixhq.ws", FromCatalogue: true, Title: "Some Film", Year: "2013", Type: media.Movie}
 	tmdbDetails(t, http.StatusInternalServerError, `{}`)
 
-	_, _ = playCatalogueRef(t, prov, refFor(prov, row))
+	if _, err := playCatalogueRef(t, prov, refFor(prov, row)); err != nil {
+		t.Fatalf("playRun = %v, want the detached child started", err)
+	}
 
 	if argv := childArgv(); !slices.Contains(argv, "--ref") {
 		t.Fatalf("child argv = %q, want a detached child", argv)
