@@ -100,3 +100,10 @@ func TestLegacyRefWithTBCPLAliasBaseReachesTheOwnerPath(t *testing.T) {
 		t.Errorf("unrelated base credited as %q, want none", got)
 	}
 }
+
+func TestVidrockPrimaryCreditsALegacyRefsBase(t *testing.T) {
+	legacy := playRef{ID: "movie/603", Title: "The Matrix", Type: "movie", Base: "vidrock"}
+	if got := legacy.legacyIssuer(provider.NewVidrock()); got != "vidrock" {
+		t.Errorf("legacyIssuer = %q, want vidrock", got)
+	}
+}
