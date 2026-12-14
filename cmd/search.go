@@ -537,7 +537,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 		if provider.PartialEpisodeList(episodes, err) &&
 			(episode == 0 || episodeIndex(episodes, episode) >= 0) {
 			warnPartialSeason(p, selectedSeason, title, shortfallFor(err).reason)
-			partialList = true
+			partialList = !provider.IsCatalogueGap(err)
 			err = nil
 		}
 
@@ -588,8 +588,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					seasons, seasonIdx = []media.Season{selectedSeason}, 0
 				}
 				episodes = answer.episodes
-				if partialList = answer.shortfall.code != ""; partialList {
+				if answer.shortfall.code != "" {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)
+					partialList = !answer.shortfall.gap
 				}
 				err = nil
 			} else if episode > 0 {
