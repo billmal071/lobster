@@ -28,6 +28,12 @@ func fetchTabCmd(p provider.Provider, active tab, gen int) tea.Cmd {
 			TrendingWithNotice(media.MediaType) ([]media.SearchResult, string, error)
 		}); ok {
 			results, notice, err := t.TrendingWithNotice(mediaType)
+			if err != nil && notice != "" {
+				return tea.BatchMsg{
+					func() tea.Msg { return fetchErrMsg{err: err, tab: active, gen: gen} },
+					func() tea.Msg { return noticeMsg{text: notice, tab: active, gen: gen} },
+				}
+			}
 			if err != nil {
 				return fetchErrMsg{err: err, tab: active, gen: gen}
 			}

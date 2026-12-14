@@ -418,3 +418,25 @@ func TestUnmatchedCatalogueRowReachesThePlaybackProviderWithNoCallID(t *testing.
 		t.Fatalf("provider = %T, want the inner provider", prov)
 	}
 }
+
+func TestFetchTabKeepsTheNoKeyTipWhenTheProviderListFails(t *testing.T) {
+	p := catalog.Wrap(stubProvider{err: assertErr("boom")}, nil, catalog.General)
+	var errs, notices int
+	for _, m := range flatten(fetchTabCmd(p, tabSeries, 7)()) {
+		switch v := m.(type) {
+		case fetchErrMsg:
+			errs++
+			if v.tab != tabSeries || v.gen != 7 || v.err == nil || v.err.Error() != "boom" {
+				t.Errorf("error = %#v, want boom stamped tab %v gen 7", v, tabSeries)
+			}
+		case noticeMsg:
+			notices++
+			if v.text != catalog.Hint || v.tab != tabSeries || v.gen != 7 {
+				t.Errorf("notice = %#v, want the hint stamped tab %v gen 7", v, tabSeries)
+			}
+		}
+	}
+	if errs != 1 || notices != 1 {
+		t.Fatalf("errors=%d notices=%d, want one of each", errs, notices)
+	}
+}
