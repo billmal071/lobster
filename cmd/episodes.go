@@ -197,9 +197,13 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 			"no episodes found for season %d of %q", sel.Number, r.Title)
 	}
 
+	season := sel.Number
 	seasonNums := make([]int, 0, len(seasons))
 	for _, s := range seasons {
 		seasonNums = append(seasonNums, s.Number)
+	}
+	if wantSeason != seasonUnspecified && sel.Number != wantSeason {
+		season, seasonNums = wantSeason, []int{wantSeason}
 	}
 	out := make([]map[string]any, 0, len(eps))
 	for _, e := range eps {
@@ -209,7 +213,7 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	payload := map[string]any{
 		"title":    r.Title,
 		"seasons":  seasonNums,
-		"season":   sel.Number,
+		"season":   season,
 		"episodes": out,
 		"provider": providerLabel(p),
 	}
