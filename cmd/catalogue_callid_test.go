@@ -141,3 +141,70 @@ func TestWrappedPrimaryThatMintsTMDBIDsKeepsTheDirectIDWhenDetailsFail(t *testin
 		t.Fatalf("identifyCatalogueRow = %+v, %v; want the direct ID", got, err)
 	}
 }
+
+func TestTrendingRowResolvedOnAProviderThatMintsTMDBIDsKeepsItsOwner(t *testing.T) {
+	primary := provider.NewVidrock()
+	row := media.SearchResult{ID: "tv/1396", FromCatalogue: true, Title: "Some Show", Year: "2008", Type: media.TV}
+
+	got, err := identifyCatalogueRow(primary, resolveCatalogueRow(primary, row))
+	if err != nil {
+		t.Fatalf("identifyCatalogueRow: %v", err)
+	}
+	if owner := idOwner(primary, got); owner == nil {
+		t.Fatalf("idOwner = nil for %+v; vidrock issued tv/1396 itself", got)
+	}
+}
+
+func TestCatalogueRowIdentifiedOnAProviderThatMintsTMDBIDsKeepsItsOwner(t *testing.T) {
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	primary := provider.NewVidrock()
+	for name, row := range map[string]media.SearchResult{
+		"dated":    {ID: "tv/1396", FromCatalogue: true, Title: "Some Show", Year: "2008", Type: media.TV},
+		"yearless": {ID: "tv/1396", FromCatalogue: true, Title: "Some Show", Type: media.TV},
+	} {
+		got, err := identifyCatalogueRow(catalog.Wrap(primary, nil, catalog.General), row)
+		if err != nil {
+			t.Fatalf("%s: identifyCatalogueRow: %v", name, err)
+		}
+		if owner := idOwner(primary, got); owner == nil {
+			t.Fatalf("%s: idOwner = nil for %+v", name, got)
+		}
+	}
+}
+
+func TestIdentifiedCatalogueRowIsNotCreditedToAPrimaryThatDidNotIssueItsID(t *testing.T) {
+	prev := searchProviderBase
+	searchProviderBase = func(provider.Provider) string { return "stub" }
+	t.Cleanup(func() { searchProviderBase = prev })
+	for name, tc := range map[string]struct {
+		primary provider.Provider
+		row     media.SearchResult
+		want    string
+	}{
+		"non-minting primary": {
+			primary: &stubProvider{results: []media.SearchResult{{ID: "tv/37854", Title: "Some Show", Year: "2013", Type: media.TV}}},
+			row:     media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Year: "2013", Type: media.TV},
+		},
+		"unresolved row": {
+			primary: mintingProvider{&stubProvider{}},
+			row:     media.SearchResult{ID: "tv/37854", FromCatalogue: true, Unresolved: true, Title: "Some Show", Year: "2013", Type: media.TV},
+		},
+		"ID issued by someone else": {
+			primary: mintingProvider{&stubProvider{}},
+			row:     media.SearchResult{ID: "tv/37854", ProviderID: "tv/4242", FromCatalogue: true, Title: "Some Show", Year: "2013", Type: media.TV},
+		},
+		"already attributed": {
+			primary: mintingProvider{&stubProvider{}},
+			row:     media.SearchResult{ID: "tv/37854", Provider: "flixhq.ws", FromCatalogue: true, Title: "Some Show", Year: "2013", Type: media.TV},
+			want:    "flixhq.ws",
+		},
+	} {
+		got, err := identifyCatalogueRow(tc.primary, tc.row)
+		if err != nil {
+			t.Fatalf("%s: identifyCatalogueRow: %v", name, err)
+		}
+		if got.Provider != tc.want {
+			t.Fatalf("%s: Provider = %q, want %q", name, got.Provider, tc.want)
+		}
+	}
+}

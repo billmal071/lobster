@@ -9,15 +9,28 @@ import (
 )
 
 func identifyCatalogueRow(p provider.Provider, r media.SearchResult) (media.SearchResult, error) {
-	if !r.FromCatalogue || (r.Year != "" && (r.CallID() != "" || r.Unresolved)) {
+	if !r.FromCatalogue {
 		return r, nil
 	}
-	w, r, err := datedCatalogueRow(p, r)
-	if err != nil {
-		return r, err
+	if r.Year == "" || (r.CallID() == "" && !r.Unresolved) {
+		w, dated, err := datedCatalogueRow(p, r)
+		if err != nil {
+			return dated, err
+		}
+		dated.ProviderID = ""
+		r = w.ResolveRow(dated)
 	}
-	r.ProviderID = ""
-	return w.ResolveRow(r), nil
+	return creditMintedID(p, r), nil
+}
+
+func creditMintedID(p provider.Provider, r media.SearchResult) media.SearchResult {
+	if w, ok := p.(*catalog.Provider); ok {
+		p = w.Unwrap()
+	}
+	if r.Provider == "" && r.ProviderID == r.ID && provider.MintsTMDBShapedIDs(p) {
+		r.Provider = searchProviderBase(p)
+	}
+	return r
 }
 
 func identifyRefRow(p provider.Provider, r playRef, sel media.SearchResult) (playRef, media.SearchResult, error) {
