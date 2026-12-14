@@ -80,6 +80,8 @@ type AppModel struct {
 	dlManager      *dlmanager.Manager
 	toast          string // transient notification
 	notice         string
+	tipPending     bool
+	tipShown       bool
 	tmdb           *catalog.Client
 
 	// Live TV state
@@ -446,7 +448,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.list.StopSpinner()
 
 	case noticeMsg:
-		if !m.supersededRequest(msg.tab, msg.gen) {
+		if msg.text == catalog.Hint {
+			m.tipPending = !m.tipShown
+			m.showPendingTip()
+		} else if !m.supersededRequest(msg.tab, msg.gen) {
 			m.notice = msg.text
 		}
 
@@ -794,6 +799,14 @@ func (m AppModel) supersededRequest(requested tab, gen int) bool {
 	return requested != m.activeTab || gen != m.tabReqGen
 }
 
+func (m *AppModel) showPendingTip() {
+	if m.tipPending && (m.activeTab == tabMovies || m.activeTab == tabSeries) {
+		m.notice = catalog.Hint
+		m.tipPending = false
+		m.tipShown = true
+	}
+}
+
 func (m AppModel) isSelected(id string) bool {
 	return m.currentItem != nil && m.currentItem.ID == id
 }
@@ -865,6 +878,7 @@ func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.err = nil
 	m.notice = ""
 	m.tabReqGen++
+	m.showPendingTip()
 
 	if next == tabDownloads {
 		m.downloadsModel.SetFocused(true)
