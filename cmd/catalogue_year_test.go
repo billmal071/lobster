@@ -152,7 +152,7 @@ func TestDownloadDialogFallbackUsesTheYearTheTUIAlreadyRecoveredWhenTMDBLaterFai
 	fb.results[0].Year = "2013"
 	withFallbackChain(t, fb)
 
-	eps, err := tuiEpisodeListFallback(w, rows[0], 1)
+	eps, _, err := tuiEpisodeListFallback(w, rows[0], 1)
 	if err != nil || len(eps) != 22 {
 		t.Fatalf("tuiEpisodeListFallback = %d episodes, %v; want the 2013 series' 22", len(eps), err)
 	}
