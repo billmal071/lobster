@@ -237,19 +237,27 @@ func init() {
 
 // tuiEpisodeListFallback is tui.EpisodeListFallback: the chain's answer for a
 // season the TUI's own provider could not list.
-func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, error) {
+func tuiEpisodeListFallback(prov provider.Provider, item media.SearchResult, seasonNumber int) ([]media.Episode, bool, error) {
 	item, err := identifyCatalogueRow(prov, item)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if w, ok := prov.(*catalog.Provider); ok {
 		prov = w.Unwrap()
 	}
-	a := fallbackEpisodeList(prov, item, seasonNumber)
-	if a == nil {
-		return nil, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
+	answers := fallbackEpisodeAnswers(prov, item, seasonNumber)
+	if a := pickEpisodeAnswer(answers, seasonNumber, wholeOrGapped); a != nil {
+		return a.episodes, a.shortfall.gap, nil
 	}
-	return a.episodes, nil
+	if a := pickEpisodeAnswer(answers, seasonNumber, anyEpisodeAnswer); a != nil {
+		return nil, false, fmt.Errorf("%w: the fallback list for season %d of %q may be cut short: %s",
+			provider.ErrIncompleteEpisodeList, seasonNumber, item.Title, a.shortfall.reason)
+	}
+	return nil, false, fmt.Errorf("no fallback provider could list season %d of %q", seasonNumber, item.Title)
+}
+
+func wholeOrGapped(a *episodeAnswer) bool {
+	return a.shortfall.code == "" || a.shortfall.gap
 }
 
 // episodeIndex is the position of the episode numbered n, or -1. It is the
@@ -576,7 +584,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 		if provider.PartialEpisodeList(episodes, err) &&
 			(episode == 0 || episodeIndex(episodes, episode) >= 0) {
 			warnPartialSeason(p, selectedSeason, title, shortfallFor(err).reason)
-			partialList = true
+			partialList = !provider.IsCatalogueGap(err)
 			err = nil
 		}
 
@@ -627,8 +635,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					seasons, seasonIdx = []media.Season{selectedSeason}, 0
 				}
 				episodes = answer.episodes
-				if partialList = answer.shortfall.code != ""; partialList {
+				if answer.shortfall.code != "" {
 					warnPartialSeason(p, selectedSeason, title, answer.shortfall.reason)
+					partialList = !answer.shortfall.gap
 				}
 				err = nil
 			} else if episode > 0 {

@@ -113,7 +113,7 @@ func TestEpisodeListFallbackRefusesACatalogueRowTheCatalogueCannotDate(t *testin
 	withFallbackChain(t, fb)
 	item := media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Type: media.TV}
 
-	if eps, err := tuiEpisodeListFallback(&stubProvider{}, item, 1); err == nil {
+	if eps, _, err := tuiEpisodeListFallback(&stubProvider{}, item, 1); err == nil {
 		t.Fatalf("tuiEpisodeListFallback = %d episodes for a row with no year to match on", len(eps))
 	}
 }

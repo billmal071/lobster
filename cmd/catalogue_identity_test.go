@@ -236,7 +236,7 @@ func TestEpisodeListFallbackExcludesTheUnwrappedPrimary(t *testing.T) {
 	primary := &stubProvider{}
 	wrapped := catalog.Wrap(primary, nil, catalog.General)
 
-	_, _ = tuiEpisodeListFallback(wrapped, media.SearchResult{ID: "tv/37854", Title: "Show", Type: media.TV}, 1)
+	_, _, _ = tuiEpisodeListFallback(wrapped, media.SearchResult{ID: "tv/37854", Title: "Show", Type: media.TV}, 1)
 
 	seen := rec.seen()
 	if len(seen) == 0 || seen[0] != provider.Provider(primary) {
