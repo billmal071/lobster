@@ -279,12 +279,11 @@ func playRun(cmd *cobra.Command, args []string) error {
 	// read while the parent had already reported success.
 	applyRefBase(cmd, r)
 
-	var p provider.Provider
+	p := agentProvider()
+	if r, sel, err = identifyRefRow(p, r, sel); err != nil {
+		return emitErr("providers_failed", exitProvidersFailed, "%v", err)
+	}
 	if sel.Type == media.TV {
-		p = agentProvider()
-		if r, sel, err = identifyRefRow(p, r, sel); err != nil {
-			return emitErr("providers_failed", exitProvidersFailed, "%v", err)
-		}
 		if callID := sel.CallID(); callID != "" {
 			if err := validateSeasonEpisode(p, r, callID, flagSeason, flagEpisode); err != nil {
 				return err
@@ -296,9 +295,6 @@ func playRun(cmd *cobra.Command, args []string) error {
 		return playDetached(cmd, r)
 	}
 
-	if p == nil {
-		p = agentProvider()
-	}
 	if sel.Provider == "" {
 		sel.Provider = r.legacyIssuer(p)
 	}

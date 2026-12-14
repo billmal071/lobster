@@ -433,3 +433,36 @@ func TestDetachedPlayOfAProviderRefStillStartsTheChild(t *testing.T) {
 		t.Fatalf("child argv = %q, want a detached child", argv)
 	}
 }
+
+func TestDetachedPlayOfAYearlessCatalogueMovieRefTMDBCannotDateIsRefusedByTheParent(t *testing.T) {
+	childArgv := detachForTest(t)
+	prov := catalogueShowPrimary()
+	row := media.SearchResult{ID: "movie/37854", Provider: "flixhq.ws", FromCatalogue: true, Title: "Some Film", Type: media.Movie}
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	_, err := playCatalogueRef(t, prov, refFor(prov, row))
+
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != exitProvidersFailed {
+		t.Fatalf("playRun = %v, want exit %d from the parent", err, exitProvidersFailed)
+	}
+	if out := agentOut.(*bytes.Buffer).String(); !strings.Contains(out, "cannot tell which") {
+		t.Fatalf("parent refused with %s, want the reason the child would give", out)
+	}
+	if argv := childArgv(); slices.Contains(argv, "--ref") {
+		t.Fatalf("a detached child was started with %q", argv)
+	}
+}
+
+func TestDetachedPlayOfADatedCatalogueMovieRefStillStartsTheChild(t *testing.T) {
+	childArgv := detachForTest(t)
+	prov := catalogueShowPrimary()
+	row := media.SearchResult{ID: "movie/37854", Provider: "flixhq.ws", FromCatalogue: true, Title: "Some Film", Year: "2013", Type: media.Movie}
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	_, _ = playCatalogueRef(t, prov, refFor(prov, row))
+
+	if argv := childArgv(); !slices.Contains(argv, "--ref") {
+		t.Fatalf("child argv = %q, want a detached child", argv)
+	}
+}
