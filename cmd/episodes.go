@@ -806,10 +806,8 @@ func episodesWithContext(ctx context.Context, p provider.Provider, id, seasonID 
 
 // seasonHit is one fallback provider's answer for a ref.
 type seasonHit struct {
-	provider provider.Provider
-	id       string
-	title    string
-	seasons  []media.Season
+	seasonLookup
+	title string
 	// partial reports that seasons came with provider.ErrIncompleteEpisodeList.
 	partial      bool
 	requestTitle string
@@ -842,11 +840,12 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 	}
 	for _, c := range resolver.Candidates(admitted, req) {
 		seasons, err := seasonsWithContext(ctx, p, c.ID)
-		partial := err != nil && len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList)
-		if (err != nil && !partial) || len(seasons) == 0 {
+		look := classifySeasonLookup(seasons, err)
+		if look.kind != lookupListed {
 			continue
 		}
-		return &seasonHit{provider: p, id: c.ID, title: c.Title, seasons: seasons, partial: partial, requestTitle: req.Title}
+		look.provider, look.id = p, c.ID
+		return &seasonHit{seasonLookup: look, title: c.Title, partial: look.gap != gapNone, requestTitle: req.Title}
 	}
 	return nil
 }
