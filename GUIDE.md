@@ -312,8 +312,10 @@ subs_language = "english"
 # print TMDB's attribution line; without it, or when TMDB refuses the key, rate
 # limits or fails, they list the content source's titles and say so in one
 # line. The browser's Movies, Series and Anime tabs list from TMDB the same
-# way, show the attribution line whenever TMDB data is on screen, and say so in
-# one line when TMDB refuses the key or fails; without a key the Movies tab
+# way, show the attribution line whenever TMDB data is on screen (the download
+# dialog included: when a short terminal has no room for both, it leaves out
+# the TMDB title rather than the line), and say so in one line when TMDB
+# refuses the key or fails; without a key the Movies tab
 # shows a one-time tip to set one. The LOBSTER_TMDB_KEY environment variable
 # overrides this.
 # tmdb_api_key = "..."

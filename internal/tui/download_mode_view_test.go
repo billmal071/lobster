@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"lobster/internal/catalog"
 	"lobster/internal/media"
 )
 
@@ -102,5 +103,26 @@ func TestModePickerWithoutASeasonLineShortensTheWarningToAddNoLines(t *testing.T
 	}
 	if !strings.Contains(unwrapped(view), "Partial list") {
 		t.Errorf("view lost the partial-list warning:\n%s", view)
+	}
+}
+
+func TestModePickerShowsTheTMDBAttributionWithACatalogueTitle(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {76, 13}, {116, 16}} {
+		w, h := size[0], size[1]
+		t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
+			d := newDownloadDialog()
+			d.active = true
+			d.item = media.SearchResult{Title: "Show", FromCatalogue: true}
+			d.seasons = []media.Season{{ID: "1", Number: 1}}
+			d.Update(dlEpisodesMsg{episodes: episodesNumbered(4, 6, 8)})
+			view := d.View(w, h)
+			if got := lipgloss.Height(view); got > h {
+				t.Errorf("view is %d lines in a %d-line terminal:\n%s", got, h, view)
+			}
+			text := unwrapped(view)
+			if !strings.Contains(text, "Download: Show") || !strings.Contains(text, catalog.Attribution) {
+				t.Errorf("view lost the catalogue title or its TMDB attribution:\n%s", view)
+			}
+		})
 	}
 }
