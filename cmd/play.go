@@ -153,8 +153,8 @@ func applyRefBase(cmd *cobra.Command, r playRef) {
 // answer is not this function's verdict to give: resolveAndPlay tries the
 // fallbacks and reports exit 3 itself if they fail too, which is both later and
 // better informed.
-func validateSeasonEpisode(p provider.Provider, r playRef, season, episode int) error {
-	seasons, err := p.GetSeasons(r.ID)
+func validateSeasonEpisode(p provider.Provider, r playRef, callID string, season, episode int) error {
+	seasons, err := p.GetSeasons(callID)
 	partial := len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList)
 	if (err != nil && !partial) || len(seasons) == 0 {
 		// Same condition resolveAndPlay branches on. Let it do its job.
@@ -205,7 +205,7 @@ func validateSeasonEpisode(p provider.Provider, r playRef, season, episode int) 
 		// outright — the ordinary play, where the primary lists the season,
 		// still runs none.
 		scanned, _, _, ok := seasonAcrossHits(p, seasonRequest(r), seasonAnswer{
-			provider: p, id: r.ID, seasons: seasons, fromPrimary: true, partial: partial,
+			provider: p, id: callID, seasons: seasons, fromPrimary: true, partial: partial,
 		}, season)
 		if ok {
 			debugf("play: the primary's season list lacks %d but a chain hit has it; deferring to the resolver", season)
@@ -223,7 +223,7 @@ func validateSeasonEpisode(p provider.Provider, r playRef, season, episode int) 
 			errSeasonNotFound{season: season, title: r.Title})
 	}
 
-	eps, err := p.GetEpisodes(r.ID, seasonID)
+	eps, err := p.GetEpisodes(callID, seasonID)
 	if err != nil || len(eps) == 0 {
 		debugf("play: cannot validate episode against primary (err=%v, episodes=%d); deferring to the resolver", err, len(eps))
 		return nil
@@ -279,11 +279,15 @@ func playRun(cmd *cobra.Command, args []string) error {
 	// read while the parent had already reported success.
 	applyRefBase(cmd, r)
 
-	var p provider.Provider
+	p := agentProvider()
+	if r, sel, err = identifyRefRow(p, r, sel); err != nil {
+		return emitErr("providers_failed", exitProvidersFailed, "%v", err)
+	}
 	if sel.Type == media.TV {
-		p = agentProvider()
-		if err := validateSeasonEpisode(p, r, flagSeason, flagEpisode); err != nil {
-			return err
+		if callID := sel.CallID(); callID != "" {
+			if err := validateSeasonEpisode(p, r, callID, flagSeason, flagEpisode); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -291,9 +295,6 @@ func playRun(cmd *cobra.Command, args []string) error {
 		return playDetached(cmd, r)
 	}
 
-	if p == nil {
-		p = agentProvider()
-	}
 	if sel.Provider == "" {
 		sel.Provider = r.legacyIssuer(p)
 	}

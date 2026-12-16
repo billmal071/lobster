@@ -60,7 +60,7 @@ func TestResolveAndPlayDoesNotRefuseASeasonMissingFromAPartialList(t *testing.T)
 // TestValidateSeasonEpisodeDefersOnAPartialSeasonList checks that play validation does not reject a season missing from an incomplete season list.
 func TestValidateSeasonEpisodeDefersOnAPartialSeasonList(t *testing.T) {
 	hostileEnv(t)
-	if err := validateSeasonEpisode(partialSeasonsPrimary(), playRef{ID: "tv/1403", Title: "Show"}, 5, 1); err != nil {
+	if err := validateSeasonEpisode(partialSeasonsPrimary(), playRef{ID: "tv/1403", Title: "Show"}, "tv/1403", 5, 1); err != nil {
 		t.Fatalf("validateSeasonEpisode = %v, want nil: a season missing from a partial list is not proof it does not exist", err)
 	}
 }
@@ -146,7 +146,7 @@ func TestValidateSeasonEpisodeDefersWhenAChainHitListIsPartial(t *testing.T) {
 	hostileEnv(t)
 	primary, chain := completePrimaryWithPartialChainHit()
 	withFallbackChain(t, chain)
-	if err := validateSeasonEpisode(primary, playRef{ID: "tv/show-1", Title: "Some Show", Type: "tv"}, 5, 1); err != nil {
+	if err := validateSeasonEpisode(primary, playRef{ID: "tv/show-1", Title: "Some Show", Type: "tv"}, "tv/show-1", 5, 1); err != nil {
 		t.Fatalf("validateSeasonEpisode = %v, want nil: play must agree with episodes that season 5 is unconfirmed", err)
 	}
 }
