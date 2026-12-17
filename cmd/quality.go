@@ -7,8 +7,6 @@ import (
 	"lobster/internal/media"
 )
 
-// qualityWarning says how the stream falls short of the requested quality, or
-// "" when it does not or no specific height was requested.
 func qualityWarning(requested, reported string) string {
 	want := hlsvariant.ParseLabel(requested)
 	if want == 0 {
