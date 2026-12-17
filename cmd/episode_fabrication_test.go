@@ -170,7 +170,7 @@ func twentyTwoEpisodes() []media.Episode {
 	return eps
 }
 
-// seasonSource picks a provider on its ability to enumerate seasons, which is
+// resolveSeason picks a provider on its ability to enumerate seasons, which is
 // not the same question as enumerating episodes: MovieBox reports a real
 // season count from cached search data and cannot list episodes at all. Left
 // alone, `episodes` under such a primary is exit 3 for every show. The command
@@ -313,7 +313,7 @@ func TestResolveAndPlayRefusesASeasonTheListLacks(t *testing.T) {
 // stub type.
 type fallbackStubProvider struct{ *stubProvider }
 
-// seasonSource silently re-searches the chain and returns whichever provider
+// resolveSeason silently re-searches the chain and returns whichever provider
 // replies, and the envelope did not say which. That opacity is what made the
 // fabricated episode lists invisible: a listing that looked like the primary's
 // answer was another provider's. The envelope must name the answering
@@ -386,7 +386,7 @@ func answeringLister() *answeringListerProvider {
 // list exits 3 — and the real chain leads with two providers of exactly that
 // shape (VidNest, MovieBox). Every hit must be tried, in chain order.
 //
-// Three chain members, not two, and that is load-bearing. seasonSource takes
+// Three chain members, not two, and that is load-bearing. resolveSeason takes
 // hits[0] as the answering provider and leaves the rest as alts, so a
 // two-member chain gives firstEpisodeList a single-element slice and it never
 // iterates at all — the test then passes on a build where firstEpisodeList
@@ -1170,7 +1170,7 @@ func TestRecoveredSessionKeepsTheAnsweringProviderInItsChain(t *testing.T) {
 	}
 }
 
-// seasonSource's own doc comment states the rule: "The two commands must agree
+// resolveSeason's own doc comment states the rule: "The two commands must agree
 // on what one ref means." Widening the season lookup across chain hits gave
 // `episodes` a recovery that `play` did not have, so the agent workflow
 // find -> episodes --season 5 -> play --season 5 --episode 1 succeeded at step

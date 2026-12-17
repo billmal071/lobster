@@ -350,8 +350,11 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 		stopSeasons := ui.StartSpinner("Fetching seasons...")
 		var seasons []media.Season
 		err := errUnresolved
+		primaryLook := seasonLookup{provider: p, id: callID, kind: lookupAbsent}
 		if !selected.Unresolved {
 			seasons, err = p.GetSeasons(callID)
+			primaryLook = classifySeasonLookup(seasons, err)
+			primaryLook.provider, primaryLook.id = p, callID
 		}
 		stopSeasons()
 		seasonsPartial := false
@@ -383,7 +386,8 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 			// over, and it is also `episodes --season 5` answering no_results
 			// about the very ref `play --season 5` just played.
 			//
-			// Only positive evidence refuses. If some chain member enumerated
+			// Only positive evidence refuses, and a lookup that failed is not
+			// evidence. If some chain member enumerated
 			// seasons and none carries this one, the number is wrong. If
 			// nothing in the chain can enumerate at all, there is no evidence
 			// either way, and refusing would break the case this branch is
@@ -392,18 +396,8 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 			// answers no_results there, because it has no list to print, while
 			// `play` goes ahead on a number the user supplied.
 			if season > 0 {
-				if hits := fallbackSeasonHits(chainPrimary, contentRequest(selected)); len(hits) > 0 {
-					enumerated, anyPartial := false, false
-					for _, h := range hits {
-						if _, ok := h.pick(season); ok {
-							enumerated = true
-							break
-						}
-						anyPartial = anyPartial || h.partial
-					}
-					if !enumerated && !anyPartial {
-						return errSeasonNotFound{season: season, title: title}
-					}
+				if res := resolveSeason(chainPrimary, contentRequest(selected), primaryLook, season); res.verdict == seasonAbsent {
+					return seasonNotFound(res, season, title)
 				}
 			}
 			fbStream, fbErr := tryOwnerThenFallbackStream(chainPrimary, selected, season, episode)
@@ -466,12 +460,11 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 				// episode-list recovery below follows, and for the same
 				// reason: the numbers offered are numbers it will honour. Only
 				// the provider-call key moves with it, never selected.ID.
-				alt, altSeasons, altSel, ok := seasonAcrossHits(
-					chainPrimary, contentRequest(selected),
-					seasonAnswer{provider: p, id: providerID, seasons: seasons, fromPrimary: true, partial: seasonsPartial},
-					season,
-				)
-				underSequelNumber := ok && altSel.Number != season
+				res := resolveSeason(chainPrimary, contentRequest(selected), primaryLook, season)
+				ok := res.verdict == seasonFound
+				alt, altSel := res.answer(), res.season
+				altSeasons := alt.seasons
+				underSequelNumber := ok && altSel.Number != season && !alt.fromPrimary
 				var sequelList *episodeAnswer
 				if underSequelNumber {
 					sequelList = fallbackEpisodeList(chainPrimary, selected, season)
@@ -479,7 +472,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 						sequelList = nil
 					}
 				}
-				if (!ok && alt.partial) || (underSequelNumber && sequelList == nil) {
+				if (!ok && res.verdict != seasonAbsent) || (underSequelNumber && sequelList == nil) {
 					debugf("season %d is absent from a partial season list or listed only as a sequel entry's season %d; trying the fallback chain by number", season, altSel.Number)
 					var askErr error
 					if season, episode, askErr = askSeasonEpisode(chainPrimary, selected, season, episode); askErr != nil {
@@ -492,7 +485,7 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					return playStream(fbStream, title, selected, season, episode)
 				}
 				if !ok {
-					return errSeasonNotFound{season: season, title: title}
+					return seasonNotFound(res, season, title)
 				}
 				if sequelList != nil {
 					debugf("season %d listed by %T as its season %d", season, sequelList.hit.provider, sequelList.season.Number)
