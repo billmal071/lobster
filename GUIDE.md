@@ -631,6 +631,6 @@ tbcpl_include_untrusted = false
 
 **Subtitles not showing**: Check your player supports VTT subtitles. mpv handles this natively.
 
-**Quality not changing**: Run with `-x` to see debug output. The `-q` flag selects the closest available HLS variant — if only one quality is offered by the server, that's what you get, and lobster says so on stderr.
+**Quality not changing**: Run with `-x` to see debug output. The `-q` flag selects the closest available HLS variant — if only one quality is offered by the server, that's what you get. When you asked for a specific height with `-q` or the config file and the stream is lower or reports none, lobster says so on stderr (see [Quality Selection](#quality-selection)).
 
 **libncursesw warnings with mpv**: Harmless library version mismatch. Does not affect playback.
