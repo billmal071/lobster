@@ -1,0 +1,106 @@
+package dlmanager
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var hostileTitles = []string{
+	"../x",
+	"../../../../etc/passwd",
+	"a/b",
+	`..\x`,
+	"/etc/passwd",
+	`C:\Windows\x`,
+	"",
+	".",
+	"..",
+	"CON",
+	"Title.",
+	"nul\x00byte",
+	strings.Repeat("a", 5000),
+	strings.Repeat("語", 5000),
+	"Amélie",
+}
+
+func assertDirectChild(t *testing.T, parent, path string) {
+	t.Helper()
+	if got := filepath.Dir(path); got != parent {
+		t.Errorf("%q: parent = %q, want %q", path, got, parent)
+	}
+	base := filepath.Base(path)
+	if base == ".." || base == "." || len(base) > 255 || strings.ContainsRune(base, 0) {
+		t.Errorf("unsafe file name %q", base)
+	}
+}
+
+func TestMovieOutputPathStaysInDownloadDir(t *testing.T) {
+	dir := t.TempDir()
+	for _, title := range hostileTitles {
+		for _, year := range []string{"", "2019", "../.."} {
+			assertDirectChild(t, dir, MovieOutputPath(dir, title, year))
+		}
+	}
+}
+
+func TestEpisodeOutputPathStaysInShowSeasonDir(t *testing.T) {
+	dir := t.TempDir()
+	for _, show := range hostileTitles {
+		for _, epTitle := range hostileTitles {
+			path := EpisodeOutputPath(dir, show, "2019", 1, 2, epTitle)
+			seasonDir := filepath.Dir(path)
+			showDir := filepath.Dir(seasonDir)
+			if filepath.Base(seasonDir) != "Season 01" {
+				t.Errorf("%q: season folder = %q, want Season 01", path, filepath.Base(seasonDir))
+			}
+			assertDirectChild(t, dir, showDir)
+			assertDirectChild(t, seasonDir, path)
+		}
+	}
+}
+
+func TestMovieOutputPathSeparatesSameTitleByYear(t *testing.T) {
+	dir := "/downloads"
+	a := MovieOutputPath(dir, "Dune", "1984")
+	b := MovieOutputPath(dir, "Dune", "2021")
+	if a == b {
+		t.Fatalf("same-title works share %q", a)
+	}
+	if want := filepath.Join(dir, "Dune (2021).mkv"); b != want {
+		t.Errorf("got %q, want %q", b, want)
+	}
+}
+
+func TestMovieOutputPathWithoutUsableYear(t *testing.T) {
+	for _, year := range []string{"", "TBA", "N/A", "19", "20199", " 2019"} {
+		if got, want := MovieOutputPath("/downloads", "Dune", year), filepath.Join("/downloads", "Dune.mkv"); got != want {
+			t.Errorf("year %q: got %q, want %q", year, got, want)
+		}
+	}
+}
+
+func TestEpisodeOutputPathSeparatesSameTitleShowsByYear(t *testing.T) {
+	a := EpisodeOutputPath("/downloads", "Shogun", "1980", 1, 1, "Anjin")
+	b := EpisodeOutputPath("/downloads", "Shogun", "2024", 1, 1, "Anjin")
+	if filepath.Dir(filepath.Dir(a)) == filepath.Dir(filepath.Dir(b)) {
+		t.Fatalf("same-title shows share folder %q", filepath.Dir(filepath.Dir(a)))
+	}
+	if want := filepath.Join("/downloads", "Shogun (2024)", "Season 01", "S01E01 - Anjin.mkv"); b != want {
+		t.Errorf("got %q, want %q", b, want)
+	}
+}
+
+func TestEpisodeOutputPathWithoutEpisodeTitle(t *testing.T) {
+	got := EpisodeOutputPath("/downloads", "Show", "", 2, 10, "")
+	if want := filepath.Join("/downloads", "Show", "Season 02", "S02E10.mkv"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestMovieOutputPathKeepsYearOnOverlongTitles(t *testing.T) {
+	long := strings.Repeat("a", 5000)
+	if MovieOutputPath("/downloads", long, "1984") == MovieOutputPath("/downloads", long, "2021") {
+		t.Fatal("overlong same-title works share a path")
+	}
+}
