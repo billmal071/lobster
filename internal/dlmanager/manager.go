@@ -193,7 +193,7 @@ func (m *Manager) Retry(id int) error {
 	return nil
 }
 
-// Remove deletes a download from the store.
+// Remove cancels a download, deletes it from the store and deletes its staging folder.
 func (m *Manager) Remove(id int) error {
 	m.mu.Lock()
 	cancelFn, ok := m.cancels[id]
@@ -202,7 +202,17 @@ func (m *Manager) Remove(id int) error {
 	if ok {
 		cancelFn()
 	}
-	return m.store.DeleteDownload(id)
+	dl, err := m.store.GetDownload(id)
+	if err != nil {
+		return m.store.DeleteDownload(id)
+	}
+	if err := m.store.DeleteDownload(id); err != nil {
+		return err
+	}
+	if err := engine.RemoveJobStaging(dl.OutputPath, id); err != nil {
+		return fmt.Errorf("removing staged data: %w", err)
+	}
+	return nil
 }
 
 // Store returns the underlying store for direct queries.

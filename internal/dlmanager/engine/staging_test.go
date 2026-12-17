@@ -528,3 +528,38 @@ func TestHLSFailedSegmentLookupLeavesTheLegacyPartsForTheNextResume(t *testing.T
 	}
 	requireMissing(t, out+".parts")
 }
+
+func TestRemoveJobStagingDeletesOnlyThatJobsFolder(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	writeFile(t, filepath.Join(StagingDir(out, 4), "seg_00000.ts"), "mine")
+	sibling := filepath.Join(StagingDir(out, 5), "seg_00000.ts")
+	writeFile(t, sibling, "other job")
+	legacy := filepath.Join(out+".parts", "seg_00000.ts")
+	writeFile(t, legacy, "legacy")
+
+	if err := RemoveJobStaging(out, 4); err != nil {
+		t.Fatal(err)
+	}
+	requireMissing(t, StagingDir(out, 4))
+	requireFile(t, sibling, "other job")
+	requireFile(t, legacy, "legacy")
+}
+
+func TestRemoveJobStagingWithNoFolderSucceeds(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	if err := RemoveJobStaging(out, 4); err != nil {
+		t.Fatalf("RemoveJobStaging with nothing staged = %v", err)
+	}
+}
+
+func TestRemoveJobStagingRefusesAnInvalidJobID(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	for _, id := range []int{0, -1} {
+		keep := filepath.Join(StagingDir(out, id), "keep")
+		writeFile(t, keep, "user")
+		if err := RemoveJobStaging(out, id); err == nil {
+			t.Errorf("RemoveJobStaging(%d) succeeded", id)
+		}
+		requireFile(t, keep, "user")
+	}
+}

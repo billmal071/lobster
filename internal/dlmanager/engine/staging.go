@@ -89,3 +89,8 @@ func (e *HTTPEngine) downloadJob(ctx context.Context, jobID int, streamURL, outp
 	removeStaging(StagingDir(outputPath, jobID))
 	return nil
 }
+
+// RemoveJobStaging deletes job jobID's staging folder for outputPath.
+func RemoveJobStaging(outputPath string, jobID int) error {
+	return removeStaging(StagingDir(outputPath, jobID))
+}

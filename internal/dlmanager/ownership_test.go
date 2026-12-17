@@ -111,3 +111,50 @@ func TestRetriedHTTPDownloadResumesFromItsOwnStaging(t *testing.T) {
 		t.Fatalf("staging left after completion: %v", err)
 	}
 }
+
+func TestRemoveDeletesOnlyTheRemovedJobsStaging(t *testing.T) {
+	mgr, _, dir := setupTestManager(t, nil)
+	out := filepath.Join(dir, "Movie.mkv")
+	id, err := mgr.Queue(&store.Download{Title: "A", MediaTitle: "A", MediaType: "movie", OutputPath: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := mgr.Queue(&store.Download{Title: "B", MediaTitle: "B", MediaType: "movie", OutputPath: filepath.Join(dir, "Other.mkv")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(engine.StagingDir(out, id), "download.part")
+	sibling := filepath.Join(engine.StagingDir(out, other), "download.part")
+	for _, p := range []string{mine, sibling} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("partial"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := mgr.Remove(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(engine.StagingDir(out, id)); !os.IsNotExist(err) {
+		t.Fatalf("removed job's staging still exists (err %v)", err)
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("other job's staging was touched: %v", err)
+	}
+}
+
+func TestRemoveOfAJobWithNothingStagedSucceeds(t *testing.T) {
+	mgr, _, dir := setupTestManager(t, nil)
+	id, err := mgr.Queue(&store.Download{Title: "A", MediaTitle: "A", MediaType: "movie", OutputPath: filepath.Join(dir, "Movie.mkv")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Remove(id); err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	if list, _ := mgr.Store().ListDownloads(); len(list) != 0 {
+		t.Fatalf("rows = %d, want the download removed", len(list))
+	}
+}
