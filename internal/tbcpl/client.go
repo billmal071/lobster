@@ -1,24 +1,41 @@
 package tbcpl
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 )
 
 //go:embed snapshot.json
 var snapshotJSON []byte
 
-var bases = []string{"https://tbcpl.lol"}
+// bases are tried in order. The first is the asset base tbcpl.lol's own
+// front end loads its lists from; tbcpl.lol/links.json itself now 404s.
+var bases = []string{
+	"https://raw.githubusercontent.com/N3rdmade/TBCPL/main/public",
+	"https://tbcpl.lol",
+}
 
 const (
 	globalPath    = "/links.json"
 	regionPathFmt = "/Region-Links/links.%s.json"
+	maxListBytes  = 1 << 20
+	maxCacheAge   = 30 * 24 * time.Hour
+)
+
+var (
+	regionCode   = regexp.MustCompile(`^[A-Z]{1,32}$`)
+	errBadRegion = errors.New("not a region code (A-Z, at most 32 letters)")
 )
 
 // Client loads the TBCPL catalog with a disk cache and embedded fallback.
@@ -48,7 +65,9 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 }
 
 // Load returns a non-nil catalog, preferring fresh cache, then network,
-// then stale cache, then the embedded snapshot. It never returns nil.
+// then a stale cache up to maxCacheAge old, then the embedded snapshot. It
+// never returns nil. A cache older than maxCacheAge is passed over for the
+// snapshot with one warning.
 //
 // The disk cache holds the global catalog only: cl.cachePath is a single file,
 // so caching a region-specific list there would let a later Load of a different
@@ -58,37 +77,32 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 	useCache := region == ""
 
-	// 1. Fresh cache (global only).
 	if useCache {
 		if data, ok := cl.readCacheIfFresh(); ok {
-			if c, err := Parse(data); err == nil {
+			if c, err := parseList(data); err == nil {
 				return c
 			}
 		}
 	}
-	// 2. Network.
-	if data, err := cl.fetch(ctx, region); err == nil {
-		if c, err := Parse(data); err == nil {
-			if useCache {
-				cl.writeCache(data)
-			}
-			return c
+	data, c, err := cl.fetch(ctx, region)
+	if err == nil {
+		if useCache {
+			cl.writeCache(data)
 		}
-	} else {
-		cl.log("tbcpl: fetch failed, falling back: %v", err)
+		return c
 	}
-	// 3. Stale cache (global only).
+	cl.log("tbcpl: fetch failed, falling back: %v", err)
 	if useCache {
-		if data, err := os.ReadFile(cl.cachePath); err == nil {
-			if c, err := Parse(data); err == nil {
+		if c, age, ok := cl.readStaleCache(); ok {
+			if age <= maxCacheAge {
 				cl.log("tbcpl: using stale cache")
 				return c
 			}
+			cl.warn("TBCPL list is %d days old; refresh failed: %v; using the built-in list", int(age/(24*time.Hour)), err)
 		}
 	}
-	// 4. Embedded snapshot.
 	cl.log("tbcpl: using embedded snapshot")
-	c, _ := Parse(snapshotJSON)
+	c, _ = Parse(snapshotJSON)
 	if c == nil {
 		c = &Catalog{}
 	}
@@ -102,14 +116,13 @@ func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 	if region == "" {
 		return global
 	}
-	data, err := cl.fetch(ctx, region)
-	if err != nil {
-		cl.log("tbcpl: region %q fetch failed: %v", region, err)
+	_, regionCat, err := cl.fetch(ctx, region)
+	if errors.Is(err, errBadRegion) {
+		cl.warn("tbcpl_region %q is %v; using the global list", region, err)
 		return global
 	}
-	regionCat, err := Parse(data)
 	if err != nil {
-		cl.log("tbcpl: region %q parse failed: %v", region, err)
+		cl.log("tbcpl: region %q fetch failed: %v", region, err)
 		return global
 	}
 	seen := make(map[string]bool, len(global.Sites))
@@ -138,6 +151,22 @@ func (cl *Client) readCacheIfFresh() ([]byte, bool) {
 	return data, true
 }
 
+func (cl *Client) readStaleCache() (*Catalog, time.Duration, bool) {
+	fi, err := os.Stat(cl.cachePath)
+	if err != nil {
+		return nil, 0, false
+	}
+	data, err := os.ReadFile(cl.cachePath)
+	if err != nil {
+		return nil, 0, false
+	}
+	c, err := parseList(data)
+	if err != nil {
+		return nil, 0, false
+	}
+	return c, time.Since(fi.ModTime()), true
+}
+
 // writeCache stores data at the cache path, creating its directory; a failure is logged and otherwise ignored.
 func (cl *Client) writeCache(data []byte) {
 	if err := os.MkdirAll(filepath.Dir(cl.cachePath), 0o755); err != nil {
@@ -149,12 +178,31 @@ func (cl *Client) writeCache(data []byte) {
 	}
 }
 
-func (cl *Client) fetch(ctx context.Context, region string) ([]byte, error) {
+func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, error) {
 	path := globalPath
 	if region != "" {
+		if !regionCode.MatchString(region) {
+			return nil, nil, errBadRegion
+		}
 		path = fmt.Sprintf(regionPathFmt, region)
 	}
-	url := bases[0] + path
+	var failures []string
+	for _, base := range bases {
+		url := base + path
+		data, err := cl.get(ctx, url)
+		if err == nil {
+			c, perr := parseList(data)
+			if perr == nil {
+				return data, c, nil
+			}
+			err = fmt.Errorf("%s: %w", url, perr)
+		}
+		failures = append(failures, err.Error())
+	}
+	return nil, nil, errors.New(strings.Join(failures, "; "))
+}
+
+func (cl *Client) get(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -165,7 +213,31 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tbcpl: http %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s: http %d", url, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/html" {
+		return nil, fmt.Errorf("%s: got an HTML page, not a JSON list", url)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxListBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", url, err)
+	}
+	if len(data) > maxListBytes {
+		return nil, fmt.Errorf("%s: list is larger than %d bytes", url, maxListBytes)
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
+		return nil, fmt.Errorf("%s: got an HTML page, not a JSON list", url)
+	}
+	return data, nil
+}
+
+func parseList(data []byte) (*Catalog, error) {
+	c, err := Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.Sites) == 0 {
+		return nil, errors.New("list names no sites")
+	}
+	return c, nil
 }

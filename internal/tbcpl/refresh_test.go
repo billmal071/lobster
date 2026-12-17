@@ -1,0 +1,283 @@
+package tbcpl
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const altJSON = `{"categories":[{"id":"movies","name":"M","sites":[
+	{"name":"Alt","url":"https://alt.example/","enabled":true,"status":"trusted"}]}]}`
+
+func serve(t *testing.T, contentType, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func notFound(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		http.Error(w, "<!DOCTYPE html><html>404</html>", http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+type recorder struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (r *recorder) printf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = append(r.lines, fmt.Sprintf(format, args...))
+}
+
+func hasSite(cat *Catalog, url string) bool {
+	for _, s := range cat.Sites {
+		if s.URL == url {
+			return true
+		}
+	}
+	return false
+}
+
+func writeAgedCache(t *testing.T, body string, age time.Duration) string {
+	t.Helper()
+	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
+	if err := os.WriteFile(cache, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Now().Add(-age)
+	if err := os.Chtimes(cache, when, when); err != nil {
+		t.Fatal(err)
+	}
+	return cache
+}
+
+func TestLoadUsesSecondBaseWhenFirst404s(t *testing.T) {
+	useBases(t, notFound(t), serve(t, "text/plain; charset=utf-8", altJSON))
+	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
+	cat := NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if !hasSite(cat, "https://alt.example/") || len(cat.Sites) != 1 {
+		t.Fatalf("second base not used: %+v", cat.Sites)
+	}
+	if got, _ := os.ReadFile(cache); string(got) != altJSON {
+		t.Fatalf("cache holds %q, want the second base's list", got)
+	}
+}
+
+func TestLoadSkipsHTMLPageServedWith200(t *testing.T) {
+	useBases(t, serve(t, "text/plain", "<!DOCTYPE html><html><body>moved</body></html>"), serve(t, "", altJSON))
+	cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil).Load(context.Background(), "")
+	if !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("HTML body was not skipped for the next base: %+v", cat.Sites)
+	}
+}
+
+func TestLoadNeverCachesAResponseLabelledHTML(t *testing.T) {
+	useBases(t, serve(t, "text/html; charset=utf-8", altJSON))
+	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
+	cat := NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if hasSite(cat, "https://alt.example/") {
+		t.Fatal("a text/html response was used as the list")
+	}
+	if _, err := os.Stat(cache); err == nil {
+		t.Fatal("a text/html response was written to the cache")
+	}
+}
+
+func TestLoadUsesStaleCacheWithinAgeCapWhenAllBasesFail(t *testing.T) {
+	useBases(t, notFound(t), notFound(t))
+	cache := writeAgedCache(t, altJSON, 10*24*time.Hour)
+	var warn recorder
+	cat := NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
+	if !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("stale cache within the cap not used: %+v", cat.Sites)
+	}
+	if len(warn.lines) != 0 {
+		t.Fatalf("unexpected warning for a cache inside the cap: %q", warn.lines)
+	}
+}
+
+func TestLoadPrefersSnapshotOverCacheBeyondAgeCapAndWarns(t *testing.T) {
+	useBases(t, notFound(t), notFound(t))
+	cache := writeAgedCache(t, altJSON, 40*24*time.Hour)
+	var warn recorder
+	cat := NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
+	if hasSite(cat, "https://alt.example/") {
+		t.Fatal("cache older than the cap was used")
+	}
+	if len(cat.Sites) == 0 {
+		t.Fatal("embedded snapshot not used")
+	}
+	if len(warn.lines) != 1 {
+		t.Fatalf("want exactly one warning, got %q", warn.lines)
+	}
+	if !strings.HasPrefix(warn.lines[0], "TBCPL list is 40 days old; refresh failed: ") || !strings.Contains(warn.lines[0], "http 404") {
+		t.Fatalf("warning = %q", warn.lines[0])
+	}
+}
+
+func TestLoadRewritesStaleCacheOnSuccess(t *testing.T) {
+	useBases(t, serve(t, "", altJSON))
+	cache := writeAgedCache(t, sampleJSON, 2*time.Hour)
+	NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if got, _ := os.ReadFile(cache); string(got) != altJSON {
+		t.Fatalf("cache not rewritten: %q", got)
+	}
+}
+
+func TestLoadRejectsOversizedBody(t *testing.T) {
+	big := `{"categories":[{"id":"movies","name":"M","sites":[{"name":"Big","url":"https://big.example/","enabled":true,"status":"trusted"}]}]}` +
+		strings.Repeat(" ", maxListBytes)
+	useBases(t, serve(t, "", big), serve(t, "", altJSON))
+	cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil).Load(context.Background(), "")
+	if hasSite(cat, "https://big.example/") || !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("oversized body not rejected: %+v", cat.Sites)
+	}
+}
+
+func TestLoadSkipsMalformedJSON(t *testing.T) {
+	useBases(t, serve(t, "", `{"categories":[{"id":`), serve(t, "", altJSON))
+	cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil).Load(context.Background(), "")
+	if !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("malformed list not skipped: %+v", cat.Sites)
+	}
+}
+
+func TestLoadSkipsListWithNoSites(t *testing.T) {
+	for _, body := range []string{`{"categories":[]}`, `{}`, `null`, `{"categories":[{"id":"movies","sites":[]}]}`} {
+		t.Run(body, func(t *testing.T) {
+			useBases(t, serve(t, "", body), serve(t, "", altJSON))
+			cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil).Load(context.Background(), "")
+			if !hasSite(cat, "https://alt.example/") {
+				t.Fatalf("empty list accepted: %+v", cat.Sites)
+			}
+		})
+	}
+}
+
+func TestLoadNeverCachesListWithNoSites(t *testing.T) {
+	useBases(t, serve(t, "", `{"categories":[]}`))
+	cache := writeAgedCache(t, altJSON, 2*time.Hour)
+	NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if got, _ := os.ReadFile(cache); string(got) != altJSON {
+		t.Fatalf("empty list overwrote the cache: %q", got)
+	}
+}
+
+func TestParseDropsDuplicateSitesWithinACategory(t *testing.T) {
+	c, err := Parse([]byte(`{"categories":[
+		{"id":"movies","sites":[
+			{"name":"A","url":"https://a.example/","enabled":true,"status":"trusted"},
+			{"name":"A again","url":"https://a.example/","enabled":true,"status":"trusted"}]},
+		{"id":"anime","sites":[
+			{"name":"A","url":"https://a.example/","enabled":true,"status":"trusted"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.ByCategory("movies")) != 1 || c.ByCategory("movies")[0].Name != "A" {
+		t.Fatalf("movies = %+v, want the first entry only", c.ByCategory("movies"))
+	}
+	if len(c.ByCategory("anime")) != 1 {
+		t.Fatalf("the same URL in another category was dropped: %+v", c.Sites)
+	}
+}
+
+func TestLoadMergedTriesBasesInOrderForRegion(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/Region-Links/links.INDIA.json", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(altJSON)) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	globalOnly := http.NewServeMux()
+	globalOnly.HandleFunc("/links.json", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(sampleJSON)) })
+	first := httptest.NewServer(globalOnly)
+	t.Cleanup(first.Close)
+	useBases(t, first.URL, srv.URL)
+	cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil).LoadMerged(context.Background(), "INDIA")
+	if !hasSite(cat, "https://alt.example/") || !hasSite(cat, "https://www.1shows.org/") {
+		t.Fatalf("region overlay not taken from the second base: %+v", cat.Sites)
+	}
+}
+
+func TestLoadMergedRejectsBadRegionCodes(t *testing.T) {
+	for _, region := range []string{
+		"../x", "../../links", "INDIA/../x", "INDIA?x=1", "INDIA#x", "IN DIA", "india",
+		"INDİA", "日本", strings.Repeat("A", 33), "%2e%2e",
+	} {
+		t.Run(region, func(t *testing.T) {
+			var mu sync.Mutex
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.URL.RequestURI())
+				mu.Unlock()
+				w.Write([]byte(sampleJSON))
+			}))
+			t.Cleanup(srv.Close)
+			useBases(t, srv.URL)
+			var warn recorder
+			cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, warn.printf).LoadMerged(context.Background(), region)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(paths) != 1 || paths[0] != "/links.json" {
+				t.Fatalf("requests = %q, want only the global list", paths)
+			}
+			if len(cat.Sites) != 4 {
+				t.Fatalf("global list not returned: %+v", cat.Sites)
+			}
+			if len(warn.lines) != 1 || !strings.Contains(warn.lines[0], "tbcpl_region") {
+				t.Fatalf("warnings = %q, want one naming tbcpl_region", warn.lines)
+			}
+		})
+	}
+}
+
+func TestLoadMergedAcceptsLongestValidRegionCode(t *testing.T) {
+	code := strings.Repeat("A", 32)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/links.json", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(sampleJSON)) })
+	mux.HandleFunc("/Region-Links/links."+code+".json", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(altJSON)) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	useBases(t, srv.URL)
+	cat := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil).LoadMerged(context.Background(), code)
+	if !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("valid region code not fetched: %+v", cat.Sites)
+	}
+}
+
+func TestDefaultBasesPutAssetBaseFirst(t *testing.T) {
+	want := []string{"https://raw.githubusercontent.com/N3rdmade/TBCPL/main/public", "https://tbcpl.lol"}
+	if len(bases) != len(want) || bases[0] != want[0] || bases[1] != want[1] {
+		t.Fatalf("bases = %q, want %q", bases, want)
+	}
+}
+
+func TestLoadWarningNamesHTMLBodyAsTheReason(t *testing.T) {
+	page := serve(t, "text/plain", "\n  <!DOCTYPE html><html></html>")
+	useBases(t, page)
+	cache := writeAgedCache(t, altJSON, 31*24*time.Hour)
+	var warn recorder
+	NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
+	if len(warn.lines) != 1 || !strings.Contains(warn.lines[0], "got an HTML page, not a JSON list") {
+		t.Fatalf("warnings = %q", warn.lines)
+	}
+}
