@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -80,12 +82,23 @@ func ValidateNumericID(id string) error {
 }
 
 // SanitizeFilename removes path traversal and dangerous characters from a filename.
-// Returns just the base name, stripped of any directory components.
+// Returns just the base name, stripped of any directory components, capped at
+// maxFilenameBytes. On Windows it also drops control characters, trailing dots
+// and spaces, and prefixes reserved device names such as CON with "_".
 func SanitizeFilename(name string) string {
-	// Take only the base name to strip directory components
+	return sanitizeFilename(name, runtime.GOOS)
+}
+
+const (
+	maxFilenameBytes  = 240
+	maxExtensionBytes = 16
+)
+
+var windowsReservedNames = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(\.|$)`)
+
+func sanitizeFilename(name, goos string) string {
 	name = filepath.Base(name)
 
-	// Replace characters that are problematic on various OSes
 	replacer := strings.NewReplacer(
 		"..", "_",
 		"/", "_",
@@ -100,12 +113,48 @@ func SanitizeFilename(name string) string {
 		"|", "_",
 	)
 	name = replacer.Replace(name)
+	name = capLength(name, maxFilenameBytes)
+
+	if goos == "windows" {
+		name = strings.Map(func(r rune) rune {
+			if r < 0x20 {
+				return '_'
+			}
+			return r
+		}, name)
+		name = strings.TrimRight(name, ". ")
+		if windowsReservedNames.MatchString(name) {
+			name = "_" + strings.TrimRight(capLength(name, maxFilenameBytes-1), ". ")
+		}
+	}
 
 	if name == "" || name == "." || name == ".." {
 		return "untitled"
 	}
 
 	return name
+}
+
+func capLength(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > maxExtensionBytes || ext == name {
+		ext = ""
+	}
+	return truncateUTF8(name[:len(name)-len(ext)], maxBytes-len(ext)) + ext
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // SafeDownloadPath resolves and validates a download path ensuring it stays within the target directory.

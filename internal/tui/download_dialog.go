@@ -350,7 +350,7 @@ func (d *downloadDialog) queueEpisodes(episodes []media.Episode) tea.Cmd {
 			EpisodeID:  ep.ID,
 			Season:     seasonNum,
 			Episode:    ep.Number,
-			OutputPath: fmt.Sprintf("%s/%s/Season %02d/%s.mkv", outputDir, item.Title, seasonNum, epLabel),
+			OutputPath: dlmanager.EpisodeOutputPath(outputDir, item.Title, item.Year, seasonNum, ep.Number, ep.Title),
 			Status:     "queued",
 			StreamType: "hls",
 		})

@@ -2,7 +2,9 @@ package httputil
 
 import (
 	"runtime"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestValidateURL(t *testing.T) {
@@ -107,15 +109,15 @@ func TestSanitizeFilename(t *testing.T) {
 		{"normal filename", "movie.mkv", "movie.mkv"},
 		{"path traversal", "../../etc/passwd", "passwd"},
 		{"directory components", "/home/user/secret.txt", "secret.txt"},
-		{"shell metacharacters", "movie; rm -rf /.mkv", ".mkv"},         // filepath.Base strips to ".mkv"
+		{"shell metacharacters", "movie; rm -rf /.mkv", ".mkv"}, // filepath.Base strips to ".mkv"
 		{"null bytes", "movie\x00.mkv", "movie.mkv"},
 		{"Windows special chars", "movie<>:\"|?*.mkv", "movie_______.mkv"},
 		{"double dots", "movie..mkv", "movie_mkv"},
 		{"empty string", "", "untitled"},
-		{"just dots", "..", "_"},                                                      // filepath.Base("..") = "..", replacer makes "_"
+		{"just dots", "..", "_"}, // filepath.Base("..") = "..", replacer makes "_"
 		{"just dot", ".", "untitled"},
 		{"backslash traversal", "..\\..\\windows\\system32", backslashTraversalExpected()},
-		{"XSS payload", "<script>alert(1)</script>.mkv", "script_.mkv"},              // filepath.Base handles angle brackets
+		{"XSS payload", "<script>alert(1)</script>.mkv", "script_.mkv"}, // filepath.Base handles angle brackets
 	}
 
 	for _, tt := range tests {
@@ -137,7 +139,7 @@ func TestSafeDownloadPath(t *testing.T) {
 	}{
 		{"normal", "/tmp/downloads", "movie.mkv", false},
 		{"path traversal attempt", "/tmp/downloads", "../../etc/passwd", false}, // sanitized to "passwd"
-		{"shell injection", "/tmp/downloads", "$(whoami).mkv", false},          // sanitized
+		{"shell injection", "/tmp/downloads", "$(whoami).mkv", false},           // sanitized
 	}
 
 	for _, tt := range tests {
@@ -173,5 +175,60 @@ func TestEncodeQuery(t *testing.T) {
 				t.Errorf("EncodeQuery(%q) = %q, want %q", tt.input, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestSanitizeFilenameWindowsRules(t *testing.T) {
+	tests := []struct {
+		name, input, windows, other string
+	}{
+		{"reserved device name", "CON", "_CON", "CON"},
+		{"reserved name any case", "con", "_con", "con"},
+		{"reserved name with extension", "NUL.txt", "_NUL.txt", "NUL.txt"},
+		{"reserved COM port", "COM1", "_COM1", "COM1"},
+		{"reserved superscript COM port", "COM¹", "_COM¹", "COM¹"},
+		{"reserved superscript LPT port with extension", "lpt³.mkv", "_lpt³.mkv", "lpt³.mkv"},
+		{"reserved name before a spaced extension", "AUX .mkv", "_AUX .mkv", "AUX .mkv"},
+		{"long reserved name stays capped", "CON." + strings.Repeat("a", 300), "_CON." + strings.Repeat("a", 235), "CON." + strings.Repeat("a", 236)},
+		{"name that only starts like a device", "Conan", "Conan", "Conan"},
+		{"capped reserved name ending at a space", "CON." + strings.Repeat("a", 234) + " b", "_CON." + strings.Repeat("a", 234), "CON." + strings.Repeat("a", 234) + " b"},
+		{"capped reserved name backing off a rune to a space", "CON." + strings.Repeat("a", 233) + " é", "_CON." + strings.Repeat("a", 233), "CON." + strings.Repeat("a", 233) + " é"},
+		{"reserved name with trailing dots and spaces", "CON. . ", "_CON", "CON. . "},
+		{"trailing dot", "Title.", "Title", "Title."},
+		{"trailing dots and spaces", "Title. . ", "Title", "Title. . "},
+		{"only spaces", "   ", "untitled", "   "},
+		{"control characters", "a\tb\nc", "a_b_c", "a\tb\nc"},
+		{"unicode", "Amélie 天気の子", "Amélie 天気の子", "Amélie 天気の子"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sanitizeFilename(tt.input, "windows"); got != tt.windows {
+				t.Errorf("windows: sanitizeFilename(%q) = %q, want %q", tt.input, got, tt.windows)
+			}
+			if got := sanitizeFilename(tt.input, "linux"); got != tt.other {
+				t.Errorf("linux: sanitizeFilename(%q) = %q, want %q", tt.input, got, tt.other)
+			}
+		})
+	}
+}
+
+func TestSanitizeFilenameCapsLength(t *testing.T) {
+	for _, input := range []string{strings.Repeat("a", 5000), strings.Repeat("語", 5000)} {
+		for _, goos := range []string{"windows", "linux"} {
+			got := sanitizeFilename(input, goos)
+			if len(got) > maxFilenameBytes || len(got) == 0 {
+				t.Errorf("%s: len = %d, want 1..%d", goos, len(got), maxFilenameBytes)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("%s: truncation split a rune: %q", goos, got[len(got)-4:])
+			}
+		}
+	}
+}
+
+func TestSanitizeFilenameKeepsExtensionWhenCapping(t *testing.T) {
+	got := sanitizeFilename(strings.Repeat("a", 300)+".srt", "linux")
+	if !strings.HasSuffix(got, ".srt") || len(got) > maxFilenameBytes {
+		t.Errorf("got %d bytes ending %q, want at most %d ending .srt", len(got), got[len(got)-4:], maxFilenameBytes)
 	}
 }

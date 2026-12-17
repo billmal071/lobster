@@ -4,6 +4,8 @@ package dlmanager
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -253,6 +255,12 @@ func (m *Manager) processDownload(dl *store.Download) {
 	// Already claimed as "downloading" by ClaimNextQueued.
 	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "downloading"})
 
+	if err := checkOutputPath(dl.OutputPath); err != nil {
+		m.store.UpdateStatus(dl.ID, "failed", err.Error())
+		m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "failed", Error: err.Error()})
+		return
+	}
+
 	// Resolve stream URL if not set.
 	if dl.StreamURL == "" && m.resolver != nil {
 		m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "resolving"})
@@ -353,6 +361,19 @@ func (m *Manager) downloadHLS(ctx context.Context, dl *store.Download) error {
 		return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 	}
 	return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+}
+
+// checkOutputPath rejects an output path that is relative or has a ".." element.
+func checkOutputPath(p string) error {
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("unsafe output path %q: not absolute", p)
+	}
+	for _, elem := range strings.Split(filepath.ToSlash(p), "/") {
+		if elem == ".." {
+			return fmt.Errorf("unsafe output path %q: contains \"..\"", p)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) sendProgress(p ProgressUpdate) {
