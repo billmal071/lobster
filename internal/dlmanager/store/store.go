@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS downloads (
     referer        TEXT DEFAULT '',
     user_agent     TEXT NOT NULL DEFAULT '',
     output_path    TEXT NOT NULL,
+    output_key     TEXT NOT NULL DEFAULT '',
     subtitle_url   TEXT DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'queued',
     error          TEXT DEFAULT '',
@@ -156,6 +157,7 @@ func migrate(db *sql.DB) error {
 		{"year", "ALTER TABLE downloads ADD COLUMN year TEXT NOT NULL DEFAULT ''"},
 		{"user_agent", "ALTER TABLE downloads ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''"},
 		{"from_catalogue", "ALTER TABLE downloads ADD COLUMN from_catalogue INTEGER NOT NULL DEFAULT 0"},
+		{"output_key", "ALTER TABLE downloads ADD COLUMN output_key TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := hasColumn(db, "downloads", col.name)
 		if err != nil {
@@ -167,6 +169,12 @@ func migrate(db *sql.DB) error {
 		if err := addColumn(db, col.ddl); err != nil {
 			return fmt.Errorf("adding downloads.%s: %w", col.name, err)
 		}
+	}
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS downloads_output_key ON downloads(output_key)"); err != nil {
+		return fmt.Errorf("indexing downloads.output_key: %w", err)
+	}
+	if err := backfillDestinationKeys(db); err != nil {
+		return fmt.Errorf("keying existing downloads: %w", err)
 	}
 	return nil
 }
@@ -205,21 +213,34 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// InsertDownload adds a new download and returns its ID.
+// InsertDownload adds a new download and returns its ID. It refuses, in the
+// same statement as the insert, a download whose output path is owned by
+// another download that has not completed.
 func (s *Store) InsertDownload(d *Download) (int, error) {
+	key, err := DestinationKey(d.OutputPath)
+	if err != nil {
+		return 0, err
+	}
 	res, err := s.db.Exec(`
 		INSERT INTO downloads (title, media_title, media_type, year, from_catalogue, season, episode,
 			media_id, episode_id, stream_url, stream_type, referer, user_agent,
-			output_path, subtitle_url, status, error,
+			output_path, output_key, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM downloads WHERE output_key = ? AND status <> 'completed')`,
 		d.Title, d.MediaTitle, d.MediaType, d.Year, d.FromCatalogue, d.Season, d.Episode,
 		d.MediaID, d.EpisodeID, d.StreamURL, d.StreamType, d.Referer, d.UserAgent,
-		d.OutputPath, d.SubtitleURL, d.Status, d.Error,
+		d.OutputPath, key, d.SubtitleURL, d.Status, d.Error,
 		d.TotalBytes, d.DoneBytes, d.TotalSegments, d.DoneSegments,
+		key,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("inserting download: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, fmt.Errorf("inserting download: %w", err)
+	} else if n == 0 {
+		return 0, s.destinationOwner(key, d.OutputPath)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {

@@ -104,6 +104,7 @@ func TestListDownloads(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		d := sampleDownload()
 		d.Title = "Episode " + string(rune('A'+i))
+		d.OutputPath = "/videos/" + d.Title + ".mkv"
 		if _, err := s.InsertDownload(d); err != nil {
 			t.Fatalf("insert %d: %v", i, err)
 		}
@@ -238,6 +239,7 @@ func TestRecoverStale(t *testing.T) {
 	d2 := sampleDownload()
 	d2.Status = "downloading"
 	d2.Title = "Recent"
+	d2.OutputPath = "/videos/" + d2.Title + ".mkv"
 	s.InsertDownload(d2)
 
 	recovered, err := s.RecoverStale(60 * time.Second)
@@ -270,11 +272,13 @@ func TestClearCompleted(t *testing.T) {
 	d1 := sampleDownload()
 	d1.Status = "completed"
 	d1.Title = "Done"
+	d1.OutputPath = "/videos/" + d1.Title + ".mkv"
 	s.InsertDownload(d1)
 
 	d2 := sampleDownload()
 	d2.Status = "downloading"
 	d2.Title = "Active"
+	d2.OutputPath = "/videos/" + d2.Title + ".mkv"
 	s.InsertDownload(d2)
 
 	if err := s.ClearCompleted(); err != nil {
@@ -418,16 +422,19 @@ func TestNextQueued(t *testing.T) {
 	d1 := sampleDownload()
 	d1.Status = "downloading"
 	d1.Title = "Active"
+	d1.OutputPath = "/videos/" + d1.Title + ".mkv"
 	s.InsertDownload(d1)
 
 	d2 := sampleDownload()
 	d2.Status = "queued"
 	d2.Title = "First Queued"
+	d2.OutputPath = "/videos/" + d2.Title + ".mkv"
 	s.InsertDownload(d2)
 
 	d3 := sampleDownload()
 	d3.Status = "queued"
 	d3.Title = "Second Queued"
+	d3.OutputPath = "/videos/" + d3.Title + ".mkv"
 	s.InsertDownload(d3)
 
 	got, err = s.NextQueued()
