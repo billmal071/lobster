@@ -464,3 +464,29 @@ func TestResolveSeasonTakesANyaaPrimarysOwnSequelNumber(t *testing.T) {
 		t.Fatalf("verdict %v fromPrimary %v season %+v, want the primary's own season 2", res.verdict, res.fromPrimary, res.season)
 	}
 }
+
+func TestResolveSeasonDoesNotScanTheChainWhenThePrimaryListsTheSeason(t *testing.T) {
+	hostileEnv(t)
+	built := 0
+	prev := agentFallbackProviders
+	agentFallbackProviders = func(provider.Provider) []provider.Provider { built++; return nil }
+	t.Cleanup(func() { agentFallbackProviders = prev })
+	look := seasonLookup{provider: &stubProvider{}, id: "p", kind: lookupListed, seasons: seasonsOf(1, 2)}
+	res := resolveSeason(&stubProvider{}, resolver.Request{ID: "p", Title: "Some Show", MediaType: media.TV}, look, 2)
+	if res.verdict != seasonFound || !res.fromPrimary || built != 0 {
+		t.Fatalf("verdict %v fromPrimary %v after %d chain scans, want the primary's season and no scan", res.verdict, res.fromPrimary, built)
+	}
+}
+
+func TestResolveAndPlayAsksTheChainByNumberWhenAListedPrimaryLacksTheSeasonAndAFallbackFailed(t *testing.T) {
+	hostileEnv(t)
+	playStreamHarness(t, &stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 100}})
+	sel := media.SearchResult{ID: "tv/1403", Title: "Show", Type: media.TV}
+	rec := &recordingStreamProvider{result: sel, url: stubStreamServer(t)}
+	withFallbackChain(t, chainDown(), rec)
+
+	err := resolveAndPlay(catalogueStub{&stubProvider{seasons: seasonsOf(1, 3)}}, sel, 2, 1)
+	if err != nil || rec.episodeAsked() != "1403:2:1" {
+		t.Fatalf("resolveAndPlay = %v, resolver asked for %q; want 1403:2:1 because a failed fallback lookup leaves season 2 unconfirmed", err, rec.episodeAsked())
+	}
+}
