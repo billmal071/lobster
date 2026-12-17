@@ -68,3 +68,53 @@ func TestResolveWithProviderStreamsTheSameIDAmongTitleMatchesForAYearlessRequire
 		t.Fatalf("got %v / %v, want the stream of tv/1", got, err)
 	}
 }
+
+func TestAdmitsWithYearRequired(t *testing.T) {
+	sequelRow := media.SearchResult{ID: "nyaa/Some%20Show?s=2", Title: "Some Show S2", Type: media.TV, Year: "2015"}
+	sequelReq := func(year string, required bool) Request {
+		return Request{ID: "tv/1", Title: "Some Show", Year: year, MediaType: media.TV, Season: 2, YearRequired: required}
+	}
+	titledReq := func(year string, required bool) Request {
+		return Request{ID: "tv/1", Title: "Some Show Season 2", Year: year, MediaType: media.TV, Season: 1, YearRequired: required}
+	}
+	for _, tc := range []struct {
+		name string
+		c    media.SearchResult
+		req  Request
+		want bool
+	}{
+		{"empty year, sequel row for the requested season", sequelRow, sequelReq("", true), false},
+		{"year TBA, sequel row for the requested season", sequelRow, sequelReq("TBA", true), false},
+		{"whitespace year, sequel row for the requested season", sequelRow, sequelReq(" ", true), false},
+		{"padded year, sequel row for the requested season", sequelRow, sequelReq(" 2013 ", true), false},
+		{"empty year, sequel row named by the title", sequelRow, titledReq("", true), false},
+		{"year TBA, sequel row named by the title", sequelRow, titledReq("TBA", true), false},
+		{"empty year, the requested ID itself", media.SearchResult{ID: "tv/1", Type: media.TV}, sequelReq("", true), true},
+		{"dated, sequel row for the requested season", sequelRow, sequelReq("2013", true), true},
+		{"dated, sequel row named by the title", sequelRow, titledReq("2013", true), true},
+		{"year 0, sequel row for the requested season", sequelRow, sequelReq("0", true), true},
+		{"far-future year, sequel row for the requested season", sequelRow, sequelReq("9999", true), true},
+		{"not required, empty year, sequel row for the requested season", sequelRow, sequelReq("", false), true},
+		{"not required, empty year, sequel row named by the title", sequelRow, titledReq("", false), true},
+		{"empty year, sequel row for another season", sequelRow, Request{ID: "tv/1", Title: "Some Show", MediaType: media.TV, Season: 3}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Admits(tc.c, tc.req); got != tc.want {
+				t.Fatalf("Admits(%+v, %+v) = %v, want %v", tc.c, tc.req, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveWithProviderNeverStreamsANyaaSequelRowForAYearlessRequiredYearRequest(t *testing.T) {
+	p := &watchCountingSP{fakeSP: &fakeSP{searchResults: []media.SearchResult{{ID: "nyaa/Some%20Show?s=2", Title: "Some Show S2", Type: media.TV}}, stream: &media.Stream{URL: "https://cdn/x.m3u8"}}}
+	req := Request{ID: "tv/1", Title: "Some Show", Year: "TBA", MediaType: media.TV, Season: 2, Episode: 1, YearRequired: true}
+
+	got, stage, err := resolveWithProvider(p, req, func(string, ...any) {})
+	if got != nil || err == nil || stage != "match" {
+		t.Fatalf("got %v stage=%q err=%v, want a match-stage refusal", got, stage, err)
+	}
+	if p.watched != 0 {
+		t.Fatalf("Watch called %d times for a Nyaa row whose year could not be checked", p.watched)
+	}
+}

@@ -184,7 +184,7 @@ func searchUnlessOwner(p provider.Provider, req Request) ([]media.SearchResult, 
 // admittedCandidates keeps the candidates that are the work req identifies,
 // of either media type. A provider's search is relevance-ranked, not exact, so
 // without this gate its best-scoring unrelated row would be streamed under the
-// requested title. A Nyaa sequel row is admitted whatever its year.
+// requested title. A Nyaa sequel row's own year is never compared.
 func admittedCandidates(candidates []media.SearchResult, req Request, log func(string, ...any)) []media.SearchResult {
 	out := make([]media.SearchResult, 0, len(candidates))
 	for _, c := range candidates {
@@ -201,8 +201,15 @@ func admittedCandidates(candidates []media.SearchResult, req Request, log func(s
 
 // Admits reports whether c may stand for the work req identifies: SameWork, or
 // a Nyaa season entry of it, whose year is the season's rather than the work's.
+// With req.YearRequired and no req.Year that parses, only SameWork admits.
 func Admits(c media.SearchResult, req Request) bool {
-	return SameWork(c, req) || SequelSeason(req.Title, c.ID, 1) != 1 || isNyaaSequelOf(c, req)
+	if SameWork(c, req) {
+		return true
+	}
+	if yearUncheckable(req) {
+		return false
+	}
+	return SequelSeason(req.Title, c.ID, 1) != 1 || isNyaaSequelOf(c, req)
 }
 
 // SameWork reports whether c is the work req identifies: the same ID, or a
@@ -213,10 +220,15 @@ func SameWork(c media.SearchResult, req Request) bool {
 	if req.ID != "" && c.ID == req.ID {
 		return true
 	}
-	if _, err := strconv.Atoi(req.Year); req.YearRequired && err != nil {
+	if yearUncheckable(req) {
 		return false
 	}
 	return Matches(c, req) && !yearsConflict(c.Year, req.Year)
+}
+
+func yearUncheckable(req Request) bool {
+	_, err := strconv.Atoi(req.Year)
+	return req.YearRequired && err != nil
 }
 
 func yearsConflict(a, b string) bool {
