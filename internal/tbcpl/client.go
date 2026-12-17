@@ -14,9 +14,11 @@ import (
 //go:embed snapshot.json
 var snapshotJSON []byte
 
-var (
-	baseURL      = "https://tbcpl.lol/links.json"
-	regionURLFmt = "https://tbcpl.lol/Region-Links/links.%s.json"
+var bases = []string{"https://tbcpl.lol"}
+
+const (
+	globalPath    = "/links.json"
+	regionPathFmt = "/Region-Links/links.%s.json"
 )
 
 // Client loads the TBCPL catalog with a disk cache and embedded fallback.
@@ -25,18 +27,23 @@ type Client struct {
 	ttl       time.Duration
 	http      *http.Client
 	log       func(string, ...any)
+	warn      func(string, ...any)
 }
 
-// NewClient builds a catalog client. log may be nil.
-func NewClient(cachePath string, ttl time.Duration, log func(string, ...any)) *Client {
+// NewClient builds a catalog client. log and warn may be nil.
+func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...any)) *Client {
 	if log == nil {
 		log = func(string, ...any) {}
+	}
+	if warn == nil {
+		warn = func(string, ...any) {}
 	}
 	return &Client{
 		cachePath: cachePath,
 		ttl:       ttl,
 		http:      &http.Client{Timeout: 8 * time.Second},
 		log:       log,
+		warn:      warn,
 	}
 }
 
@@ -143,10 +150,11 @@ func (cl *Client) writeCache(data []byte) {
 }
 
 func (cl *Client) fetch(ctx context.Context, region string) ([]byte, error) {
-	url := baseURL
+	path := globalPath
 	if region != "" {
-		url = regionURL(region)
+		path = fmt.Sprintf(regionPathFmt, region)
 	}
+	url := bases[0] + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -160,8 +168,4 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, error) {
 		return nil, fmt.Errorf("tbcpl: http %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-}
-
-func regionURL(region string) string {
-	return fmt.Sprintf(regionURLFmt, region)
 }

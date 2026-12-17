@@ -59,7 +59,7 @@ func tbcplCatalogContext(ctx context.Context) *tbcpl.Catalog {
 		if err != nil {
 			return
 		}
-		cl := tbcpl.NewClient(cache, 12*time.Hour, debugf)
+		cl := tbcpl.NewClient(cache, 12*time.Hour, debugf, nil)
 		region := ""
 		if cfg != nil {
 			region = cfg.TBCPLRegion
