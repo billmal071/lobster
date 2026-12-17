@@ -187,7 +187,7 @@ func TestSanitizeFilenameWindowsRules(t *testing.T) {
 		{"reserved name with extension", "NUL.txt", "_NUL.txt", "NUL.txt"},
 		{"reserved COM port", "COM1", "_COM1", "COM1"},
 		{"reserved name before a spaced extension", "AUX .mkv", "_AUX .mkv", "AUX .mkv"},
-		{"long reserved name stays capped", "CON." + strings.Repeat("a", 300), "_CON." + strings.Repeat("a", 195), "CON." + strings.Repeat("a", 196)},
+		{"long reserved name stays capped", "CON." + strings.Repeat("a", 300), "_CON." + strings.Repeat("a", 235), "CON." + strings.Repeat("a", 236)},
 		{"name that only starts like a device", "Conan", "Conan", "Conan"},
 		{"trailing dot", "Title.", "Title", "Title."},
 		{"trailing dots and spaces", "Title. . ", "Title", "Title. . "},

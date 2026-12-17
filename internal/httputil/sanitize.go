@@ -90,7 +90,7 @@ func SanitizeFilename(name string) string {
 }
 
 const (
-	maxFilenameBytes  = 200
+	maxFilenameBytes  = 240
 	maxExtensionBytes = 16
 )
 
