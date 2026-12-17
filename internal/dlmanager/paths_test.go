@@ -104,3 +104,14 @@ func TestMovieOutputPathKeepsYearOnOverlongTitles(t *testing.T) {
 		t.Fatal("overlong same-title works share a path")
 	}
 }
+
+func TestEpisodeOutputPathKeepsEpisodeNumberWhenTitleHasSlash(t *testing.T) {
+	a := EpisodeOutputPath("/downloads", "Show", "", 1, 1, "Part 1/2")
+	b := EpisodeOutputPath("/downloads", "Show", "", 1, 2, "Part 2/2")
+	if a == b {
+		t.Fatalf("two episodes share %q", a)
+	}
+	if !strings.HasPrefix(filepath.Base(a), "S01E01") {
+		t.Errorf("%q lost its episode number", a)
+	}
+}

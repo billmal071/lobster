@@ -19,14 +19,14 @@ func MovieOutputPath(dir, title, year string) string {
 // EpisodeOutputPath returns where a queued episode is saved:
 // dir/"Show (Year)"/"Season NN"/"SNNEMM - Episode Title.mkv".
 func EpisodeOutputPath(dir, show, year string, season, episode int, episodeTitle string) string {
-	label := fmt.Sprintf("S%02dE%02d", season, episode)
+	name := fmt.Sprintf("S%02dE%02d", season, episode)
 	if episodeTitle != "" {
-		label += " - " + episodeTitle
+		name += " - " + httputil.SanitizeFilename(episodeTitle)
 	}
 	return filepath.Join(dir,
 		withYear(httputil.SanitizeFilename(show), year),
 		fmt.Sprintf("Season %02d", season),
-		httputil.SanitizeFilename(label)+".mkv")
+		name+".mkv")
 }
 
 func withYear(title, year string) string {
