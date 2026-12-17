@@ -115,3 +115,45 @@ func TestEpisodeOutputPathKeepsEpisodeNumberWhenTitleHasSlash(t *testing.T) {
 		t.Errorf("%q lost its episode number", a)
 	}
 }
+
+func TestMovieOutputPathKeepsTextBeforeSlash(t *testing.T) {
+	for _, title := range []string{"Face/Off", `Face\Off`} {
+		if got, want := MovieOutputPath("/downloads", title, "1997"), filepath.Join("/downloads", "Face_Off (1997).mkv"); got != want {
+			t.Errorf("%q: got %q, want %q", title, got, want)
+		}
+	}
+}
+
+func TestMovieOutputPathSeparatesTitlesSharingTextAfterSlash(t *testing.T) {
+	for _, slashed := range []string{"Fate/Zero", `Fate\Zero`} {
+		if a, b := MovieOutputPath("/downloads", slashed, "2011"), MovieOutputPath("/downloads", "Zero", "2011"); a == b {
+			t.Errorf("%q and Zero share %q", slashed, a)
+		}
+	}
+}
+
+func TestEpisodeOutputPathSeparatesShowsSharingTextAfterSlash(t *testing.T) {
+	for _, slashed := range []string{"Fate/Zero", `Fate\Zero`} {
+		a := EpisodeOutputPath("/downloads", slashed, "2011", 1, 1, "Beginning")
+		b := EpisodeOutputPath("/downloads", "Zero", "2011", 1, 1, "Beginning")
+		if a == b {
+			t.Errorf("%q and Zero share %q", slashed, a)
+		}
+		if want := filepath.Join("/downloads", "Fate_Zero (2011)", "Season 01", "S01E01 - Beginning.mkv"); a != want {
+			t.Errorf("got %q, want %q", a, want)
+		}
+	}
+}
+
+func TestEpisodeOutputPathKeepsEpisodeTitleTextBeforeSlash(t *testing.T) {
+	for _, sep := range []string{"/", `\`} {
+		a := EpisodeOutputPath("/downloads", "Show", "", 1, 1, "Part 1"+sep+"2")
+		b := EpisodeOutputPath("/downloads", "Show", "", 1, 1, "Part 2"+sep+"2")
+		if a == b {
+			t.Errorf("separator %q: episode titles share %q", sep, a)
+		}
+		if want := filepath.Join("/downloads", "Show", "Season 01", "S01E01 - Part 1_2.mkv"); a != want {
+			t.Errorf("got %q, want %q", a, want)
+		}
+	}
+}
