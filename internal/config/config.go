@@ -285,6 +285,16 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// The decoder matches keys case-insensitively; meta.IsDefined does not.
+func definesTopLevelQuality(meta toml.MetaData) bool {
+	for _, key := range meta.Keys() {
+		if len(key) == 1 && strings.EqualFold(key[0], "quality") {
+			return true
+		}
+	}
+	return false
+}
+
 func loadFile() (*Config, error) {
 	cfg := Default()
 
@@ -305,7 +315,7 @@ func loadFile() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing config %s: %w", path, err)
 	}
-	cfg.QualitySet = meta.IsDefined("quality")
+	cfg.QualitySet = definesTopLevelQuality(meta)
 
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
