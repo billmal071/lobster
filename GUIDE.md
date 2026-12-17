@@ -402,9 +402,9 @@ only accepted if its title matches the ref's after normalisation and its
 release year, when both are known, is within one year of the ref's. A show the
 two spell differently — `Marvel's Agents of S.H.I.E.L.D.` in the ref against
 `Agents of S.H.I.E.L.D.` on the fallback — is rejected. A source that answers
-"no results", says it does not carry the show, has no season index (`vidrock`)
-or lists no seasons has answered; one whose search or season lookup errored or
-timed out has not. With no source listing any seasons, `episodes` exits 3 with
+"no results", says it does not carry the show, has no season index (`vidrock`,
+`tbcplembed`) or lists no seasons has answered; one whose search or season
+lookup errored or timed out has not. With no source listing any seasons, `episodes` exits 3 with
 `providers_failed` when the primary's lookup failed, and the message leads with
 that error (`unknown id`, say), or when a fallback's lookup failed. It exits 2
 with `no_results` and `no seasons found` when every source answered. A primary

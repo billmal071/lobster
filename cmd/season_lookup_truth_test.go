@@ -519,3 +519,17 @@ func TestPrimaryCatalogueVerdictSkipsACatalogueRowWithoutAProviderID(t *testing.
 		t.Fatalf("asked %q, lead %q; want no lookup and no lead for an ID the provider cannot resolve", carrier.asked, lead)
 	}
 }
+
+type matchedTBCPLEmbed struct{ *provider.TBCPLEmbed }
+
+func (matchedTBCPLEmbed) Search(string) ([]media.SearchResult, error) {
+	return showResults("tv/1"), nil
+}
+
+func TestProbeSeasonsTreatsTBCPLEmbedsMissingSeasonIndexAsAnAnswer(t *testing.T) {
+	req := resolver.Request{ID: "tv/1", Title: "Some Show", MediaType: media.TV}
+	hit, failed := probeSeasons(context.Background(), matchedTBCPLEmbed{provider.NewTBCPLEmbed(nil)}, req)
+	if hit != nil || failed {
+		t.Fatalf("hit = %v failed = %v, want no hit and no failure: TBCPLEmbed never lists seasons", hit != nil, failed)
+	}
+}
