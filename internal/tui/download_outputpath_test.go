@@ -20,15 +20,15 @@ func newQueueOnlyManager(t *testing.T) *dlmanager.Manager {
 	return dlmanager.New(s, nil, nil, 0, 0)
 }
 
-func queuedPaths(t *testing.T, mgr *dlmanager.Manager) []string {
+func queuedPaths(t *testing.T, mgr *dlmanager.Manager) map[int]string {
 	t.Helper()
 	dls, err := mgr.Store().ListDownloads()
 	if err != nil {
 		t.Fatalf("listing downloads: %v", err)
 	}
-	paths := make([]string, len(dls))
-	for i, d := range dls {
-		paths[i] = d.OutputPath
+	paths := make(map[int]string, len(dls))
+	for _, d := range dls {
+		paths[d.Episode] = d.OutputPath
 	}
 	return paths
 }
@@ -45,7 +45,7 @@ func TestQueueCurrentDownloadUsesSafeMoviePath(t *testing.T) {
 
 	paths := queuedPaths(t, mgr)
 	if want := dlmanager.MovieOutputPath(dir, item.Title, item.Year); len(paths) != 1 || paths[0] != want {
-		t.Fatalf("queued %q, want [%q]", paths, want)
+		t.Fatalf("queued %v, want [%q]", paths, want)
 	}
 	if filepath.Dir(paths[0]) != dir {
 		t.Errorf("%q is not directly in %q", paths[0], dir)
@@ -69,9 +69,9 @@ func TestQueueEpisodesUsesSafeEpisodePaths(t *testing.T) {
 	if len(paths) != 2 {
 		t.Fatalf("queued %d downloads, want 2", len(paths))
 	}
-	for i, ep := range eps {
-		if want := dlmanager.EpisodeOutputPath(dir, d.item.Title, d.item.Year, 1, ep.Number, ep.Title); paths[i] != want {
-			t.Errorf("episode %d queued at %q, want %q", ep.Number, paths[i], want)
+	for _, ep := range eps {
+		if want := dlmanager.EpisodeOutputPath(dir, d.item.Title, d.item.Year, 1, ep.Number, ep.Title); paths[ep.Number] != want {
+			t.Errorf("episode %d queued at %q, want %q", ep.Number, paths[ep.Number], want)
 		}
 	}
 }
