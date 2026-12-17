@@ -21,7 +21,7 @@ func (e *HTTPEngine) Type() string { return "http" }
 
 // Download fetches the full file from streamURL to outputPath.
 func (e *HTTPEngine) Download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	return e.download(ctx, streamURL, outputPath, hdr, progressFn, 0)
+	return e.download(ctx, streamURL, outputPath+".part", outputPath, hdr, progressFn, 0)
 }
 
 // Resume continues a partial download by checking the .part file size.
@@ -31,15 +31,15 @@ func (e *HTTPEngine) Resume(ctx context.Context, streamURL, outputPath string, h
 	if err != nil || info.Size() == 0 {
 		return e.Download(ctx, streamURL, outputPath, hdr, progressFn)
 	}
-	return e.download(ctx, streamURL, outputPath, hdr, progressFn, info.Size())
+	return e.download(ctx, streamURL, partPath, outputPath, hdr, progressFn, info.Size())
 }
 
-// download writes the stream to outputPath+".part" and renames it into place on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), resuming each retry from the bytes already on disk.
-func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, offset int64) error {
-	partPath := outputPath + ".part"
-
-	if err := os.MkdirAll(filepath.Dir(partPath), 0755); err != nil {
-		return fmt.Errorf("creating directory: %w", err)
+// download writes the stream to partPath and renames it to outputPath on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), resuming each retry from the bytes already on disk.
+func (e *HTTPEngine) download(ctx context.Context, streamURL, partPath, outputPath string, hdr Headers, progressFn ProgressFunc, offset int64) error {
+	for _, dir := range []string{filepath.Dir(partPath), filepath.Dir(outputPath)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("creating directory: %w", err)
+		}
 	}
 
 	maxRetries := e.MaxRetries

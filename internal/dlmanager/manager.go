@@ -53,7 +53,7 @@ type StreamResolver func(ResolveRequest) (*StreamResult, error)
 // Manager coordinates download workers and relays progress.
 type Manager struct {
 	store        *store.Store
-	httpEngine   engine.Engine
+	httpEngine   *engine.HTTPEngine
 	hlsEngine    *engine.HLSEngine
 	workers      int
 	stallTimeout time.Duration // how long before a stalled download is recovered
@@ -72,7 +72,7 @@ type Manager struct {
 
 // New creates a Manager. Call Start to begin processing.
 // stallTimeout controls how long before a stalled download is recovered; 0 defaults to 60s.
-func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, workers int, stallTimeout time.Duration) *Manager {
+func New(s *store.Store, httpEng *engine.HTTPEngine, hlsEng *engine.HLSEngine, workers int, stallTimeout time.Duration) *Manager {
 	if stallTimeout <= 0 {
 		stallTimeout = 60 * time.Second
 	}
@@ -133,7 +133,8 @@ func (m *Manager) Progress() <-chan ProgressUpdate {
 	return m.progress
 }
 
-// Queue inserts a download into the store and notifies workers.
+// Queue inserts a download into the store and notifies workers. It returns a
+// *store.DestinationOwnedError when another unfinished download owns the output path.
 func (m *Manager) Queue(d *store.Download) (int, error) {
 	if d.Status == "" {
 		d.Status = "queued"
@@ -310,7 +311,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "completed"})
 }
 
-// downloadHTTP downloads dl over the HTTP engine, resuming when bytes were already saved, and records byte progress and speed.
+// downloadHTTP downloads dl over the HTTP engine into the job's own staging, resuming when bytes were already saved, and records byte progress and speed.
 func (m *Manager) downloadHTTP(ctx context.Context, dl *store.Download) error {
 	tracker := newSpeedTracker()
 
@@ -326,11 +327,10 @@ func (m *Manager) downloadHTTP(ctx context.Context, dl *store.Download) error {
 		})
 	}
 
-	// Check for existing partial download.
 	if dl.DoneBytes > 0 {
-		return m.httpEngine.Resume(ctx, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+		return m.httpEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 	}
-	return m.httpEngine.Download(ctx, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+	return m.httpEngine.DownloadWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 }
 
 // downloadHLS downloads dl over the HLS engine, resuming from the recorded segments when some were already saved, and records segment progress and speed.

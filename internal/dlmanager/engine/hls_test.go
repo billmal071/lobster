@@ -281,9 +281,11 @@ func TestHLSCancel(t *testing.T) {
 		t.Fatal("expected error from cancellation")
 	}
 
-	// Parts dir should exist with 2 completed segments.
-	partsDir := out + ".parts"
-	entries, _ := os.ReadDir(partsDir)
+	partsDirs, _ := filepath.Glob(filepath.Join(dir, ".lobster-staging", "tmp-*"))
+	if len(partsDirs) != 1 {
+		t.Fatalf("staging folders = %q, want one", partsDirs)
+	}
+	entries, _ := os.ReadDir(partsDirs[0])
 	// Should have at least seg_00000.ts and seg_00001.ts.
 	tsCount := 0
 	for _, entry := range entries {
