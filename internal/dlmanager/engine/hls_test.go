@@ -275,17 +275,14 @@ func TestHLSCancel(t *testing.T) {
 	}()
 
 	// Use 1 worker so segments download sequentially (seg 0, 1 complete before seg 2 blocks).
-	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond, SegmentWorkers: 1}
-	err := e.Download(ctx, srv.URL+"/playlist.m3u8", out, Headers{}, nil)
+	job := newHLSJob(t, srv.URL, out)
+	e := &HLSEngine{Client: srv.Client(), Store: job.store, RetryDelay: 1 * time.Millisecond, SegmentWorkers: 1}
+	err := e.ResumeWithID(ctx, job.id, job.url, out, Headers{}, nil)
 	if err == nil {
 		t.Fatal("expected error from cancellation")
 	}
 
-	partsDirs, _ := filepath.Glob(filepath.Join(dir, ".lobster-staging", "tmp-*"))
-	if len(partsDirs) != 1 {
-		t.Fatalf("staging folders = %q, want one", partsDirs)
-	}
-	entries, _ := os.ReadDir(partsDirs[0])
+	entries, _ := os.ReadDir(StagingDir(out, job.id))
 	// Should have at least seg_00000.ts and seg_00001.ts.
 	tsCount := 0
 	for _, entry := range entries {

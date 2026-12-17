@@ -208,3 +208,21 @@ func TestOpenKeepsDuplicateDestinationsFromAnOlderReleaseAndOwnsThem(t *testing.
 	_, err = s.InsertDownload(downloadAt("/tmp/old.mkv"))
 	requireOwnedBy(t, err, list[0].ID)
 }
+
+func TestInsertRefusesADestinationItCannotInspect(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	s := openTestStore(t)
+	private := filepath.Join(t.TempDir(), "private")
+	if err := os.MkdirAll(filepath.Join(private, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(private, 0755) })
+	if _, err := s.InsertDownload(downloadAt(filepath.Join(private, "sub", "Movie.mkv"))); err == nil {
+		t.Fatal("insert under an unreadable directory succeeded with an unresolved key")
+	}
+}

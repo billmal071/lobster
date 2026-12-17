@@ -400,3 +400,75 @@ func TestCleanupKeepsTheSharedStagingRoot(t *testing.T) {
 		t.Fatalf("staging root removed (err %v); a job creating its folder there at the same moment would fail", err)
 	}
 }
+
+func TestHTTPResumeWithAnInvalidIDLeavesTheLegacyPartial(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	writeFile(t, out+".part", "legacy")
+	e := &HTTPEngine{Client: http.DefaultClient}
+	for _, id := range []int{0, -1} {
+		if err := e.ResumeWithID(context.Background(), id, "http://127.0.0.1:0", out, Headers{}, nil); err == nil {
+			t.Fatalf("ResumeWithID(%d) succeeded", id)
+		}
+		requireFile(t, out+".part", "legacy")
+	}
+}
+
+func TestHLSDownloadWithoutAJobRemovesItsStagingOnFailure(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	dir := t.TempDir()
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", filepath.Join(dir, "Movie.mkv"), Headers{}, nil); err == nil {
+		t.Fatal("expected the empty playlist to fail")
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".lobster-staging", "tmp-*")); len(left) != 0 {
+		t.Fatalf("staging left behind: %q", left)
+	}
+}
+
+func TestHTTPCompletedDownloadSucceedsWhenStagingCleanupFails(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	data := randomBytes(4096)
+	var log rangeLog
+	srv := rangeServer(t, data, &log)
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	locked := filepath.Join(StagingDir(out, 3), "locked")
+	writeFile(t, filepath.Join(locked, "f"), "x")
+	if err := os.Chmod(locked, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0755) })
+
+	e := &HTTPEngine{Client: srv.Client()}
+	if err := e.DownloadWithID(context.Background(), 3, srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatalf("complete download reported as failed: %v", err)
+	}
+	got, _ := os.ReadFile(out)
+	if !bytes.Equal(got, data) {
+		t.Fatal("output does not match the stream")
+	}
+}
+
+func TestHLSFailedSegmentLeavesNoFileToTrustOnResume(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/playlist.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "#EXTM3U\n#EXTINF:1,\nseg_00000.ts\n")
+	})
+	mux.HandleFunc("/seg_00000.ts", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.Write([]byte("short"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	job := newHLSJob(t, srv.URL, out)
+
+	e := &HLSEngine{Client: srv.Client(), Store: job.store, RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err == nil {
+		t.Fatal("expected the short segment to fail")
+	}
+	requireMissing(t, segmentPath(StagingDir(out, job.id), 0))
+}

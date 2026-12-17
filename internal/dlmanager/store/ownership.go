@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 )
@@ -37,18 +38,26 @@ func DestinationKey(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving output path: %w", err)
 	}
-	return strings.ToLower(resolveExistingPrefix(abs)), nil
+	resolved, err := resolveExistingPrefix(abs)
+	if err != nil {
+		return "", err
+	}
+	return strings.ToLower(resolved), nil
 }
 
-func resolveExistingPrefix(abs string) string {
+func resolveExistingPrefix(abs string) (string, error) {
 	cur, rest := abs, ""
 	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(resolved, rest)
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return "", fmt.Errorf("resolving output path: %w", err)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return abs
+			return abs, nil
 		}
 		rest = filepath.Join(filepath.Base(cur), rest)
 		cur = parent

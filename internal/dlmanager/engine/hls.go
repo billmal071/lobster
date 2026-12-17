@@ -59,6 +59,9 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 	if err != nil {
 		return err
 	}
+	if downloadID <= 0 {
+		defer removeStaging(partsDir)
+	}
 
 	// Fetch and parse the m3u8 playlist.
 	segmentURLs, err := e.fetchPlaylist(ctx, streamURL, hdr)
@@ -187,7 +190,8 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 		return fmt.Errorf("muxing segments: %w", err)
 	}
 
-	return removeStaging(partsDir)
+	removeStaging(partsDir)
+	return nil
 }
 
 // prepareStaging creates the folder downloadID's segments go in. A job that
@@ -278,14 +282,20 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(segPath)
+	tmpPath := segPath + ".tmp"
+	f, err := os.Create(tmpPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
 	_, err = io.Copy(f, resp.Body)
-	return err
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, segPath)
 }
 
 // fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its last variant.

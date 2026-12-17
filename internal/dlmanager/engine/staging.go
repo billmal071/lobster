@@ -65,6 +65,9 @@ func (e *HTTPEngine) DownloadWithID(ctx context.Context, jobID int, streamURL, o
 // ResumeWithID continues job jobID from the bytes in its staging folder,
 // first adopting a partial an earlier release left at outputPath+".part".
 func (e *HTTPEngine) ResumeWithID(ctx context.Context, jobID int, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
+	if jobID <= 0 {
+		return fmt.Errorf("invalid download id %d", jobID)
+	}
 	partPath := httpPartPath(outputPath, jobID)
 	if err := adoptLegacy(outputPath+".part", partPath); err != nil {
 		return fmt.Errorf("adopting partial download: %w", err)
@@ -83,5 +86,6 @@ func (e *HTTPEngine) downloadJob(ctx context.Context, jobID int, streamURL, outp
 	if err := e.download(ctx, streamURL, httpPartPath(outputPath, jobID), outputPath, hdr, progressFn, offset); err != nil {
 		return err
 	}
-	return removeStaging(StagingDir(outputPath, jobID))
+	removeStaging(StagingDir(outputPath, jobID))
+	return nil
 }
