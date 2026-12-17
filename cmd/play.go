@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -154,13 +155,13 @@ func applyRefBase(cmd *cobra.Command, r playRef) {
 // fallbacks and reports exit 3 itself if they fail too, which is both later and
 // better informed.
 func validateSeasonEpisode(p provider.Provider, r playRef, callID string, season, episode int) error {
-	seasons, err := p.GetSeasons(callID)
-	partial := len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList)
-	if (err != nil && !partial) || len(seasons) == 0 {
+	look := lookupPrimarySeasons(p, callID)
+	if look.kind != lookupListed {
 		// Same condition resolveAndPlay branches on. Let it do its job.
-		debugf("play: cannot validate season/episode against primary (err=%v, seasons=%d); deferring to the resolver", err, len(seasons))
+		debugf("play: cannot validate season/episode against primary (err=%v, seasons=%d); deferring to the resolver", look.err, len(look.seasons))
 		return nil
 	}
+	seasons := look.seasons
 
 	seasonID := ""
 	found := false
@@ -179,7 +180,7 @@ func validateSeasonEpisode(p provider.Provider, r playRef, callID string, season
 		// VidNest's GetSeasons probes each season for streams and stops at the
 		// first it cannot reach, so a real, non-empty list is not proof the
 		// show ends there. `episodes` asks the chain before refusing
-		// (seasonAcrossHits), and if this gate refused on the primary's list
+		// (resolveSeason), and if this gate refused on the primary's list
 		// alone the two commands would contradict each other on one ref:
 		// `episodes --season 5` printing the season, `play --season 5`
 		// answering no_results and pointing the caller back at the command
@@ -204,23 +205,16 @@ func validateSeasonEpisode(p provider.Provider, r playRef, callID string, season
 		// All of it happens only on a request the command used to refuse
 		// outright — the ordinary play, where the primary lists the season,
 		// still runs none.
-		scanned, _, _, ok := seasonAcrossHits(p, seasonRequest(r), seasonAnswer{
-			provider: p, id: callID, seasons: seasons, fromPrimary: true, partial: partial,
-		}, season)
-		if ok {
+		switch res := resolveSeason(p, seasonRequest(r), look, season); res.verdict {
+		case seasonFound:
 			debugf("play: the primary's season list lacks %d but a chain hit has it; deferring to the resolver", season)
 			return nil
-		}
-		if scanned.partial {
-			debugf("play: season %d is absent only from season lists flagged incomplete; deferring to the resolver", season)
+		case seasonAbsent:
+			return emitErr("no_results", exitNoResults, "%v", seasonNotFound(res, season, r.Title))
+		default:
+			debugf("play: season %d is absent only from lookups that failed or lists flagged incomplete; deferring to the resolver", season)
 			return nil
 		}
-		// Formatted through errSeasonNotFound rather than inline, so this
-		// refusal and the one raised from inside the chain scan (search.go)
-		// cannot drift apart: a caller comparing the two messages is
-		// comparing one format string, not two that happen to match today.
-		return emitErr("no_results", exitNoResults, "%v",
-			errSeasonNotFound{season: season, title: r.Title})
 	}
 
 	eps, err := p.GetEpisodes(callID, seasonID)
@@ -328,10 +322,14 @@ func playRun(cmd *cobra.Command, args []string) error {
 			return emitErrDetail("providers_failed", exitProvidersFailed, detail, "%s", refusal.msg)
 		}
 		if hasReport {
+			lead := ""
+			if resolveErr.lead != "" {
+				lead = resolveErr.lead + "; "
+			}
 			return emitErrDetail("providers_failed", exitProvidersFailed,
 				map[string]any{"providers": resolveErr.providerRows()},
-				"no source could stream %s: %d providers tried, none produced a playable stream (per-provider reasons in error.providers)",
-				playTarget(r.Title, resolveErr.season, resolveErr.episode), resolveErr.providersTried())
+				"%sno source could stream %s: %d providers tried, none produced a playable stream (per-provider reasons in error.providers)",
+				lead, playTarget(r.Title, resolveErr.season, resolveErr.episode), resolveErr.providersTried())
 		}
 		return emitErr("providers_failed", exitProvidersFailed, "%v", err)
 	}
@@ -369,8 +367,20 @@ func playTarget(title string, season, episode int) string {
 type errSeasonNotFound struct {
 	season int
 	title  string
+	source string
+}
+
+func seasonNotFound(res seasonResolution, season int, title string) errSeasonNotFound {
+	nf := errSeasonNotFound{season: season, title: title}
+	if res.gapSource != nil {
+		nf.source = strings.ToUpper(searchProviderBase(res.gapSource))
+	}
+	return nf
 }
 
 func (e errSeasonNotFound) Error() string {
+	if e.source != "" {
+		return fmt.Sprintf("%s has no standalone release for season %d of %q", e.source, e.season, e.title)
+	}
 	return fmt.Sprintf("season %d not found for %q (list them with 'lobster episodes --ref ...')", e.season, e.title)
 }

@@ -240,7 +240,7 @@ func FallbackCandidates(results []media.SearchResult, mediaType media.MediaType)
 // at MaxCandidates. Unlike FallbackCandidates it uses ID, Title and Year rather
 // than the provider's own relevance order — the same ranking resolveWithProvider
 // applies, exported for callers outside the resolver that re-search a foreign
-// catalog by title (cmd.seasonSource).
+// catalog by title (cmd.probeSeasons).
 //
 // Ranking is not filtering. Every candidate of the right media type is
 // returned, including ones that match nothing about req. resolveWithProvider
@@ -306,7 +306,7 @@ func Candidates(results []media.SearchResult, req Request) []media.SearchResult 
 // Request.MediaType has no "unspecified": media.Movie is the zero value of
 // media.MediaType, so a Request that never sets it asks for a film and this
 // gate refuses every TV candidate. Callers must set it. The production sites
-// do — cmd/episodes.go's seasonSource passes media.TV outright, and
+// do — cmd/episodes.go's seasonRequest sets media.TV outright, and
 // cmd/fallback.go's tryFallbackStream copies Type off the search result the
 // user picked — except admittedCandidates, which sets it to the candidate's own
 // type so that only the title is judged. TestMatchesTreatsAnUnsetRequestMediaTypeAsMovie pins the

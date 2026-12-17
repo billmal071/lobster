@@ -265,3 +265,38 @@ func TestPlayStreamsOneSequelEpisodeWhenTheSequelEntrysListLacksIt(t *testing.T)
 		t.Fatalf("player ran %d times, want 1", pl.played())
 	}
 }
+
+func TestPlayKeepsTheRequestedSeasonWhenANyaaPrimaryListsOnlyTheSequelEntrysSeason(t *testing.T) {
+	hostileEnv(t)
+	pl := &countingPlayer{stubPlayerImpl: stubPlayerImpl{result: player.PlayResult{Position: 10, Duration: 1000}}}
+	playStreamHarness(t, pl)
+	recordSelections(t, 0)
+	withFallbackChain(t)
+	flagContinue = true
+	if err := history.Save(media.HistoryEntry{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV, Season: 1, Episode: 1, Position: 50, Duration: 1000}); err != nil {
+		t.Fatalf("seeding history: %v", err)
+	}
+
+	primary := &fiveSeasonLister{url: stubStreamServer(t), stubProvider: &stubProvider{
+		seasons:          []media.Season{{ID: "n2", Number: 2}},
+		episodesBySeason: map[string][]media.Episode{"n2": {{ID: "n2e1", Number: 1, Title: "Back"}}},
+	}}
+	sel := media.SearchResult{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}
+
+	if err := resolveAndPlay(primary, sel, 1, 1); err != nil {
+		t.Fatalf("resolveAndPlay: %v", err)
+	}
+	if got := primary.episodesWatched(); len(got) == 0 || got[0] != "n2e1" {
+		t.Fatalf("streamed episodes %v, want the primary's own n2e1", got)
+	}
+	if pl.lastPos != 50 {
+		t.Fatalf("player started at %gs, want the 50s S1E1 checkpoint: the resume lookup did not use season 1", pl.lastPos)
+	}
+	entries, err := history.Load()
+	if err != nil {
+		t.Fatalf("history.Load: %v", err)
+	}
+	if len(entries) != 1 || entries[0].ID != "nyaa/Show?s=2" || entries[0].Season != 1 || entries[0].Episode != 1 || entries[0].Position != 10 {
+		t.Fatalf("history = %+v, want one nyaa/Show?s=2 S1E1 row at 10s", entries)
+	}
+}

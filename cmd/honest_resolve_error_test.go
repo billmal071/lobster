@@ -214,7 +214,7 @@ func TestPlayReportsResolverCauseWhenEpisodeListWasTheSupersededStep(t *testing.
 }
 
 // episodes' season-gate message blamed the primary's enumeration alone —
-// "getting seasons: no seasons found" — while seasonSource had already scanned
+// "getting seasons: no seasons found" — while resolveSeason had already scanned
 // the whole fallback chain under episodesFallbackTimeout and found nothing. A
 // reader is told one provider could not answer when eleven were asked, which
 // is the same dishonesty play had, milder: it sends them to look at the base
@@ -223,7 +223,7 @@ func TestEpisodesSeasonFailureNamesTheChainScan(t *testing.T) {
 	hostileEnv(t)
 	buf := captureAgentOut(t)
 
-	// A chain that answers nothing, so seasonSource falls through to its
+	// A chain that answers nothing, so resolveSeason falls through to its
 	// primary-error return — the only path that reaches the message.
 	withFallbackChain(t, &stubProvider{})
 	withStubProvider(t, &stubProvider{seasonsErr: errors.New("no seasons found")})
@@ -242,7 +242,7 @@ func TestEpisodesSeasonFailureNamesTheChainScan(t *testing.T) {
 	// whole-chain failure to one provider.
 	for _, want := range []string{"fallback", "Some Show"} {
 		if !strings.Contains(env.Error.Message, want) {
-			t.Errorf("message %q does not mention %q; seasonSource scanned the fallback chain before this point and found nothing",
+			t.Errorf("message %q does not mention %q; resolveSeason scanned the fallback chain before this point and found nothing",
 				env.Error.Message, want)
 		}
 	}

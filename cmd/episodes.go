@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -56,31 +57,6 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return emitErr("providers_failed", exitProvidersFailed, "%v", err)
 	}
-	src := seasonSource(primary, r, row.CallID())
-	if len(src.seasons) == 0 {
-		if src.err != nil {
-			// Name both halves of what happened. seasonSource only ever puts
-			// a non-nil err here on its `len(hits) == 0` return, so reaching
-			// this line means the primary failed AND the whole fallback chain
-			// was re-searched by title and nothing answered. "getting seasons:
-			// no seasons found" said neither: it reads as one provider's
-			// complaint about one call, which sends the reader to look at
-			// --base when eleven providers were asked.
-			//
-			// The bound is part of the answer, not decoration. The scan is
-			// capped at episodesFallbackTimeout (5s) while the play path's
-			// resolver gives each provider 30s, so a provider that answers
-			// `play` can legitimately miss this scan — and a reader comparing
-			// the two commands on one ref needs to know a deadline was in
-			// play before concluding the chain does not have the show.
-			return emitErr("providers_failed", exitProvidersFailed,
-				"no provider could list the seasons of %q: %s reported %v, and no fallback provider answered within %s",
-				r.Title, providerLabel(primary), src.err, episodesFallbackTimeout)
-		}
-		return emitErr("no_results", exitNoResults, "no seasons found for %q", r.Title)
-	}
-
-	p, seasons := src.provider, src.seasons
 	// --season shares flagSeason with play, whose default is 0 and which
 	// requires a positive number, so this command cannot tell "--season 0" from
 	// "no --season" and keeps reading both as "the first season". The
@@ -91,25 +67,35 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	if wantSeason <= 0 {
 		wantSeason = seasonUnspecified
 	}
-	sel, ok := pickSeasonOf(r.Title, src.id, seasons, wantSeason)
-	if !ok {
-		// One season list is not the show. VidNest's GetSeasons probes each
-		// season for streams and stops at the first one it cannot reach, so
-		// whoever answered here can genuinely have fewer seasons than the show
-		// does — and `--season 5` was no_results for a show another chain
-		// member lists in full. Episodes already ask every hit; seasons did
-		// not.
-		src, seasons, sel, ok = seasonAcrossHits(primary, seasonRequest(r), src, wantSeason)
-		p = src.provider
-	}
-	if !ok && src.partial {
+	look := lookupPrimarySeasons(primary, row.CallID())
+	res := resolveSeason(primary, seasonRequest(r), look, wantSeason)
+	switch res.verdict {
+	case seasonNoList:
+		return emitErr("no_results", exitNoResults, "no seasons found for %q", r.Title)
+	case seasonLookupFailed:
+		return primaryFailedErr(primary, r.Title, look,
+			fmt.Sprintf("no fallback provider listed any within %s", episodesFallbackTimeout))
+	case seasonUndetermined:
+		if !res.anyListed && look.kind == lookupFailed {
+			return primaryFailedErr(primary, r.Title, look,
+				fmt.Sprintf("a fallback provider's lookup failed within %s", episodesFallbackTimeout))
+		}
+		if !res.anyListed {
+			return emitErr("providers_failed", exitProvidersFailed,
+				"%s listed no seasons of %q, and a fallback provider's lookup failed within %s, so the show may still exist",
+				providerLabel(primary), r.Title, episodesFallbackTimeout)
+		}
 		return emitErr("providers_failed", exitProvidersFailed,
-			"season %d was not in the season list %s could fetch for %q, and that list is incomplete, so it may still exist",
-			flagSeason, providerLabel(src.provider), r.Title)
-	}
-	if !ok {
+			"season %d was not in the season lists that could be fetched for %q, and a lookup failed or a list is incomplete, so it may still exist",
+			flagSeason, r.Title)
+	case seasonAbsent:
+		if res.gapSource != nil {
+			return emitErr("no_results", exitNoResults, "%v", seasonNotFound(res, flagSeason, r.Title))
+		}
 		return emitErr("no_results", exitNoResults, "season %d not found for %q", flagSeason, r.Title)
 	}
+	src, sel := res.answer(), res.season
+	p, seasons := src.provider, src.seasons
 
 	// Whoever answers below, this is who the request named — the configured
 	// primary, and not whatever the chain has already put in p. The chain can
@@ -118,9 +104,8 @@ func episodesRun(cmd *cobra.Command, args []string) error {
 	// substitution is itself the finding. See episodeSourceWarnings.
 	//
 	// It must be captured from primary rather than from p, because by this
-	// line p is no longer necessarily the primary: seasonSource replaces it
-	// with the first chain hit whenever the primary cannot enumerate seasons,
-	// and seasonAcrossHits replaces it again when the primary's season list
+	// line p is no longer necessarily the primary: resolveSeason hands back a
+	// chain hit whenever the primary cannot enumerate seasons or its list
 	// lacks the requested season. Reading p here made the comparison below
 	// "did the chain member that answered differ from the chain member that
 	// answered", which is never true — so the warning stayed silent in exactly
@@ -393,7 +378,7 @@ func shortfallFor(err error) episodeShortfall {
 // exactly once, and no fan-out is waiting on it.
 //
 // What the command as a whole promises is a bound per chain phase, not one
-// across them. It can serialise three — seasonAcrossHits' scan, this call, and
+// across them. It can serialise three — resolveSeason's scan, this call, and
 // firstEpisodeList's every-hit scan — each at episodesFallbackTimeout, so the
 // worst case is around three times that, plus the primary's own unbounded
 // GetSeasons and GetEpisodes.
@@ -413,6 +398,12 @@ func listSeasonEpisodes(p provider.Provider, src seasonAnswer, sel media.Season)
 	ctx, cancel := context.WithTimeout(context.Background(), episodesFallbackTimeout)
 	defer cancel()
 	return episodesWithContext(ctx, p, src.id, sel.ID)
+}
+
+func primaryFailedErr(primary provider.Provider, title string, look seasonLookup, fallbacks string) error {
+	return emitErr("providers_failed", exitProvidersFailed,
+		"no provider could list the seasons of %q: %s reported %v, and %s",
+		title, providerLabel(primary), look.err, fallbacks)
 }
 
 // providerLabel names a provider for the JSON envelope. provider.Provider has
@@ -455,12 +446,9 @@ var agentFallbackProviders = fallbackProviders
 // A var, not a const, so tests can shrink it and still be deterministic.
 var episodesFallbackTimeout = multiSearchTimeout
 
-// seasonSource returns the provider that can actually enumerate this ref's
-// seasons, the ID to ask it about, that season list, whether the answer came
-// from the primary (so a caller knows the fallback scan has not run yet), and
-// the primary's error if it had one. callID is the primary's own ID for the
-// ref; when it is empty (a catalogue row the primary does not list) the
-// primary is not asked and the chain is searched by title.
+// resolveSeason weighs the configured primary's season answer (look) against
+// the fallback chain's for want, scanning the chain only when the primary's own
+// list does not hold the season. combineSeasons decides the verdict.
 //
 // The primary is asked first and almost always answers. It fails for one
 // specific, non-rare reason: a ref's ID need not belong to the primary at all.
@@ -504,79 +492,42 @@ var episodesFallbackTimeout = multiSearchTimeout
 // timeout, is minutes of silence on a degraded chain. Provider order still
 // decides the winner, so the answer does not depend on which provider was
 // quickest.
-func seasonSource(primary provider.Provider, r playRef, callID string) seasonAnswer {
-	var seasons []media.Season
-	var err error
-	if callID != "" {
-		seasons, err = primary.GetSeasons(callID)
-		if err == nil && len(seasons) > 0 {
-			return seasonAnswer{provider: primary, id: callID, seasons: seasons, fromPrimary: true}
-		}
-		if len(seasons) > 0 && errors.Is(err, provider.ErrIncompleteEpisodeList) {
-			return seasonAnswer{provider: primary, id: callID, seasons: seasons, fromPrimary: true, partial: true}
+func resolveSeason(primary provider.Provider, req resolver.Request, look seasonLookup, want int) seasonResolution {
+	if look.kind == lookupListed {
+		if _, ok := pickSeasonOf(req.Title, look.id, look.seasons, want); ok {
+			return combineSeasons(req.Title, look, nil, false, want)
 		}
 	}
-	debugf("episodes: primary could not enumerate %q as %q (err=%v, seasons=%d); re-searching the fallback chain by title", r.ID, callID, err, len(seasons))
-
-	if hits := fallbackSeasonHits(primary, seasonRequest(r)); len(hits) > 0 {
-		return seasonAnswer{
-			provider: hits[0].provider,
-			id:       hits[0].id,
-			seasons:  hits[0].seasons,
-			partial:  hits[0].partial,
-			alts:     hits[1:],
-		}
-	}
-	return seasonAnswer{provider: primary, id: r.ID, fromPrimary: true, err: err}
+	debugf("episodes: primary lookup of %q gave kind=%d without season %d; re-searching the fallback chain by title", look.id, look.kind, want)
+	hits, failed := fallbackSeasonScan(primary, req)
+	return combineSeasons(req.Title, look, hits, failed, want)
 }
 
-// seasonAcrossHits looks for wantSeason in the chain hits src did not pick,
-// returning the hit that has it as the new answer, preferring one that lists
-// it under its own number over a sequel entry. It reports ok false when
-// none does, leaving the caller's own answer untouched.
-//
-// The scan only has to run when the season list came from the primary; a
-// chain-sourced answer already carries its alternatives.
-//
-// It takes a resolver.Request rather than a playRef because both agent
-// commands make this move and only one of them has a ref: play reaches it from
-// a media.SearchResult (contentRequest). They have to make it identically —
-// `episodes` advertising a season `play` then refuses is the agent workflow
-// breaking in the middle, and seasonSource's own rule is that the two commands
-// agree on what one ref means.
-func seasonAcrossHits(primary provider.Provider, req resolver.Request, src seasonAnswer, wantSeason int) (seasonAnswer, []media.Season, media.Season, bool) {
-	alts := src.alts
-	if src.fromPrimary {
-		alts = fallbackSeasonHits(primary, req)
+func lookupPrimarySeasons(primary provider.Provider, id string) seasonLookup {
+	if id == "" {
+		return seasonLookup{provider: primary, kind: lookupAbsent}
 	}
-	for _, ownNumber := range []bool{true, false} {
-		for i, h := range alts {
-			sel, ok := h.pick(wantSeason)
-			if !ok || (sel.Number == wantSeason) != ownNumber {
-				continue
-			}
-			debugf("episodes: %T has season %d, which %T does not", h.provider, sel.Number, src.provider)
-			// The other hits stay available, so a provider that has the season
-			// but cannot list its episodes still falls through to the next.
-			return seasonAnswer{
-				provider: h.provider,
-				id:       h.id,
-				seasons:  h.seasons,
-				partial:  h.partial,
-				alts:     withoutHit(alts, i),
-			}, h.seasons, sel, true
-		}
-	}
-	for _, h := range alts {
-		src.partial = src.partial || h.partial
-	}
-	return src, src.seasons, media.Season{}, false
+	seasons, err := primary.GetSeasons(id)
+	look := classifySeasonLookup(seasons, err)
+	look.provider, look.id = primary, id
+	return look
 }
 
-// seasonAnswer is who ended up answering seasonSource, plus the chain hits it
-// did not pick. alts exists so the caller can move on to the next provider
-// when the chosen one turns out to enumerate seasons but not episodes, without
-// paying for the chain scan a second time.
+func (r seasonResolution) answer() seasonAnswer {
+	return seasonAnswer{
+		provider:    r.look.provider,
+		id:          r.look.id,
+		seasons:     r.look.seasons,
+		alts:        r.alts,
+		fromPrimary: r.fromPrimary,
+		partial:     r.look.gap != gapNone,
+	}
+}
+
+// seasonAnswer is who answered resolveSeason, plus the chain hits it did not
+// pick. alts exists so the caller can move on to the next provider when the
+// chosen one turns out to enumerate seasons but not episodes, without paying
+// for the chain scan a second time.
 type seasonAnswer struct {
 	provider provider.Provider
 	id       string
@@ -585,12 +536,9 @@ type seasonAnswer struct {
 	// fromPrimary reports that the chain scan has not run, so alts is empty
 	// because nothing looked rather than because nothing answered.
 	fromPrimary bool
-	// partial reports that a season list consulted for this answer, the
-	// provider's own or a chain hit's, was flagged incomplete
-	// (provider.ErrIncompleteEpisodeList), so a season absent from all of them
-	// may still exist.
+	// partial reports that the answering list was flagged incomplete
+	// (provider.ErrIncompleteEpisodeList).
 	partial bool
-	err     error
 }
 
 // seasonRequest is the ref as the resolver sees it: the ID/Title/Year all
@@ -674,25 +622,31 @@ func pickSeason(seasons []media.Season, want int) (media.Season, bool) {
 }
 
 // fallbackSeasonHits runs the parallel, deadline-bounded scan of the fallback
-// chain described on seasonSource, returning every provider that has this work
+// chain described on resolveSeason, returning every provider that has this work
 // and can enumerate its seasons, in chain order.
 //
 // Every hit, not just the first: enumerating seasons does not imply
 // enumerating episodes, so the caller needs somewhere to go when its first
 // choice cannot answer the second question.
 func fallbackSeasonHits(primary provider.Provider, req resolver.Request) []*seasonHit {
+	hits, _ := fallbackSeasonScan(primary, req)
+	return hits
+}
+
+func fallbackSeasonScan(primary provider.Provider, req resolver.Request) ([]*seasonHit, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), episodesFallbackTimeout)
 	defer cancel()
 
 	fallbacks := agentFallbackProviders(primary)
 	// Indexed by provider so the result is provider order, not arrival order.
 	hits := make([]*seasonHit, len(fallbacks))
+	failures := make([]bool, len(fallbacks))
 	var wg sync.WaitGroup
 	for i, fb := range fallbacks {
 		wg.Add(1)
 		go func(idx int, p provider.Provider) {
 			defer wg.Done()
-			hits[idx] = probeSeasons(ctx, p, req)
+			hits[idx], failures[idx] = probeSeasons(ctx, p, req)
 		}(i, fb)
 	}
 	// Every worker returns at the deadline even when a provider call is still
@@ -707,7 +661,7 @@ func fallbackSeasonHits(primary provider.Provider, req resolver.Request) []*seas
 			found = append(found, h)
 		}
 	}
-	return found
+	return found, slices.Contains(failures, true)
 }
 
 // episodeAnswer is one fallback provider's episode list for the requested
@@ -838,12 +792,13 @@ func pickSeasonOf(requestTitle, id string, seasons []media.Season, want int) (me
 
 // probeSeasons asks one fallback provider whether it has req's work and can
 // enumerate its seasons. It returns nil for "no", including when the context
-// expires mid-call.
-func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request) *seasonHit {
+// expires mid-call. failed reports a search or season lookup that errored or
+// timed out rather than answering, even when a later candidate then listed.
+func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request) (hit *seasonHit, failed bool) {
 	results, err := searchWithContext(ctx, p, req.Title)
 	if err != nil {
 		debugf("episodes: fallback %T search failed: %v", p, err)
-		return nil
+		return nil, !errors.Is(err, provider.ErrNoResults)
 	}
 	admitted := make([]media.SearchResult, 0, len(results))
 	for _, c := range results {
@@ -856,13 +811,15 @@ func probeSeasons(ctx context.Context, p provider.Provider, req resolver.Request
 	for _, c := range resolver.Candidates(admitted, req) {
 		seasons, err := seasonsWithContext(ctx, p, c.ID)
 		look := classifySeasonLookup(seasons, err)
-		if look.kind != lookupListed {
-			continue
+		switch look.kind {
+		case lookupFailed:
+			failed = true
+		case lookupListed:
+			look.provider, look.id = p, c.ID
+			return &seasonHit{seasonLookup: look, title: c.Title, partial: look.gap != gapNone, requestTitle: req.Title}, failed
 		}
-		look.provider, look.id = p, c.ID
-		return &seasonHit{seasonLookup: look, title: c.Title, partial: look.gap != gapNone, requestTitle: req.Title}
 	}
-	return nil
+	return nil, failed
 }
 
 // seasonsWithContext runs GetSeasons, abandoning the result if the context

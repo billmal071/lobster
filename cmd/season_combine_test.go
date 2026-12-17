@@ -270,7 +270,7 @@ func TestProbeSeasonsRecordsTheListGap(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := &stubProvider{results: []media.SearchResult{{ID: "tv/1", Title: "Show", Type: media.TV}}, seasons: seasonsOf(1, 2), seasonsErr: c.err}
-			h := probeSeasons(context.Background(), p, req)
+			h, _ := probeSeasons(context.Background(), p, req)
 			if h == nil {
 				t.Fatal("no hit; want the listed candidate")
 			}
@@ -288,7 +288,7 @@ func TestProbeSeasonsIsNoHitForACandidateThatListsNothing(t *testing.T) {
 	req := resolver.Request{ID: "x/1", Title: "Show", MediaType: media.TV}
 	for _, err := range []error{nil, provider.ErrNoResults, provider.ErrNotCarried, errBoom} {
 		p := &stubProvider{results: []media.SearchResult{{ID: "tv/1", Title: "Show", Type: media.TV}}, seasonsErr: err}
-		if h := probeSeasons(context.Background(), p, req); h != nil {
+		if h, _ := probeSeasons(context.Background(), p, req); h != nil {
 			t.Errorf("err %v: hit with %d seasons; want no hit", err, len(h.seasons))
 		}
 	}
