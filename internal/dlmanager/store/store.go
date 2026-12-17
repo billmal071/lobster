@@ -223,6 +223,9 @@ func (s *Store) InsertDownload(d *Download) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := backfillDestinationKeys(s.db); err != nil {
+		return 0, fmt.Errorf("keying existing downloads: %w", err)
+	}
 	for range insertAttempts {
 		id, inserted, err := s.insertUnowned(d, key)
 		if err != nil || inserted {

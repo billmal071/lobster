@@ -289,3 +289,48 @@ func TestInsertGivesUpWithoutNamingAnOwnerWhenOwnershipKeepsChanging(t *testing.
 		t.Fatalf("rows = %d, want the refused download not stored", len(list))
 	}
 }
+
+func TestInsertRefusesADestinationOwnedByALegacyRowThatCouldNotBeKeyedAtOpen(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "downloads.db")
+	private := filepath.Join(dir, "private")
+	if err := os.MkdirAll(filepath.Join(private, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(private, "sub", "Movie.mkv")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(previousReleaseSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
+		VALUES ('Old', 'Old', 'movie', ?, 'paused')`, out); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(private, 0755) })
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := os.Chmod(private, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	var legacyID int
+	if err := s.db.QueryRow(`SELECT id FROM downloads WHERE output_path = ?`, out).Scan(&legacyID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.InsertDownload(downloadAt(out))
+	requireOwnedBy(t, err, legacyID)
+}
