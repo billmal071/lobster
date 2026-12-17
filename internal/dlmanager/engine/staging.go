@@ -24,17 +24,14 @@ func httpPartPath(outputPath string, jobID int) string {
 }
 
 // removeStaging deletes dir only when it is a staging folder this package
-// creates, then removes the staging root if no other download is using it.
+// creates. It leaves the shared staging root, which another download may be
+// creating its own folder in at the same moment.
 func removeStaging(dir string) error {
 	root := filepath.Dir(dir)
 	if filepath.Base(root) != stagingRoot || !isStagingName(filepath.Base(dir)) {
 		return fmt.Errorf("refusing to remove %s: not a job staging folder", dir)
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	os.Remove(root)
-	return nil
+	return os.RemoveAll(dir)
 }
 
 func isStagingName(name string) bool {

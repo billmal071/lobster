@@ -179,7 +179,8 @@ func TestHLSJobsWithDifferentOutputsStageIndependently(t *testing.T) {
 	}
 	requireFile(t, a.out, "SEGSEG")
 	requireFile(t, bOut, "SEG")
-	requireMissing(t, filepath.Join(dir, ".lobster-staging"))
+	requireMissing(t, StagingDir(a.out, a.id))
+	requireMissing(t, StagingDir(bOut, bID))
 }
 
 func TestHLSResumeOfTheSameJobReusesItsStaging(t *testing.T) {
@@ -385,4 +386,17 @@ func TestHTTPJobFailureKeepsItsPartialForRetry(t *testing.T) {
 		t.Fatalf("partial gone after failure: %v", err)
 	}
 	requireMissing(t, out)
+}
+
+func TestCleanupKeepsTheSharedStagingRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".lobster-staging")
+	job := filepath.Join(root, "3")
+	writeFile(t, filepath.Join(job, "seg_00000.ts"), "x")
+	if err := removeStaging(job); err != nil {
+		t.Fatal(err)
+	}
+	requireMissing(t, job)
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		t.Fatalf("staging root removed (err %v); a job creating its folder there at the same moment would fail", err)
+	}
 }
