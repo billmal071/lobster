@@ -491,6 +491,9 @@ func resolveAndPlay(p provider.Provider, selected media.SearchResult, season, ep
 					debugf("season %d listed by %T as its season %d", season, sequelList.hit.provider, sequelList.season.Number)
 					p, providerID, seasonsPartial = sequelList.hit.provider, sequelList.hit.id, sequelList.hit.partial
 					seasons, seasonIdx = []media.Season{{ID: sequelList.season.ID, Number: season}}, 0
+				} else if alt.fromPrimary && altSel.Number != season {
+					debugf("season %d listed by the primary as its season %d", season, altSel.Number)
+					seasons, seasonIdx = []media.Season{{ID: altSel.ID, Number: season}}, 0
 				} else {
 					debugf("season %d recovered from %T", altSel.Number, alt.provider)
 					p, providerID, seasons, seasonsPartial = alt.provider, alt.id, altSeasons, alt.partial
