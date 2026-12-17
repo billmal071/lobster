@@ -124,7 +124,7 @@ func sanitizeFilename(name, goos string) string {
 		}, name)
 		name = strings.TrimRight(name, ". ")
 		if windowsReservedNames.MatchString(name) {
-			name = "_" + capLength(name, maxFilenameBytes-1)
+			name = "_" + strings.TrimRight(capLength(name, maxFilenameBytes-1), ". ")
 		}
 	}
 
