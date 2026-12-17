@@ -259,3 +259,16 @@ func TestDatedRowPreResolutionLeftUnresolvedIsNotSearchedAgainForPlayback(t *tes
 		t.Fatalf("primary was asked for seasons of %v for an unresolved row", prov.seasonIDs)
 	}
 }
+
+func TestYearlessDirectIDCatalogueRowNeverRecoversOntoASameTitledSeriesOfUnknownYear(t *testing.T) {
+	url := catalogueHarness(t)
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+	fb := newListingChainProvider(url)
+	fb.results[0].Year = "2020"
+	withFallbackChain(t, fb)
+	item := media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Type: media.TV}
+
+	if eps, _, err := tuiEpisodeListFallback(mintingProvider{&stubProvider{}}, item, 1); err == nil {
+		t.Fatalf("tuiEpisodeListFallback = %d episodes of a series whose year could not be compared", len(eps))
+	}
+}
