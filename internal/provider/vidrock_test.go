@@ -1041,3 +1041,59 @@ func TestVidrockWatchReportsNoHeightForAMediaPlaylistRankedByItsPath(t *testing.
 		t.Fatalf("Quality = %q, want empty: a height read from the URL path is a guess, not the stream's resolution", stream.Quality)
 	}
 }
+
+func TestVidrockWatchReportsTheMastersAdvertisedTopWhenItPlaysTheMaster(t *testing.T) {
+	const httpTop = "#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080\nhttp://cdn.example/1080p/index.m3u8\n"
+	cases := []struct {
+		name, quality, body, want string
+	}{
+		{"http top above an https 720", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n", "1080"},
+		{"http top above an https 720, best", "best", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n", "1080"},
+		{"http top above an https variant with no RESOLUTION", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000\n720p/index.m3u8\n", "1080"},
+		{"bandwidth-only ladder with an http top", "1080", "#EXTM3U\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=9000000\nhttp://cdn.example/top.m3u8\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000\n720p/index.m3u8\n", ""},
+		{"every variant filtered", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nhttp://cdn.example/720p/index.m3u8\n", "1080"},
+		{"single https variant", "1080", vrMaster(720), "720"},
+		{"single http variant", "1080", "#EXTM3U\n" + httpTop, "1080"},
+		{"duplicate heights, one filtered", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\n1080p/index.m3u8\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n", "1080"},
+		{"duplicate heights at the top", "1080", vrMaster(1080, 1080, 720), "1080"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := vrNew(t, func(host string) string { return vrEnglish(t, host, "m") }, "m", "720p/index", "1080p/index")
+			h.bodies["m"] = tc.body
+			stream, err := h.v.Watch("tv/1", "1:1:1", "Default", tc.quality)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(stream.URL, "/p/m.m3u8") {
+				t.Fatalf("stream URL %q, want the master", stream.URL)
+			}
+			if stream.Quality != tc.want {
+				t.Fatalf("Quality = %q, want %q", stream.Quality, tc.want)
+			}
+		})
+	}
+}
+
+func TestVidrockWatchStillPlaysTheCappedHTTPSVariantUnderAnHTTPTop(t *testing.T) {
+	h := vrNew(t, func(host string) string { return vrEnglish(t, host, "m") }, "m", "720p/index", "480p/index")
+	h.bodies["m"] = "#EXTM3U\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080\nhttp://cdn.example/1080p/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480\n480p/index.m3u8\n"
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "480")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(stream.URL, "/p/480p/index.m3u8") || stream.Quality != "480" {
+		t.Fatalf("stream %q at %q, want the 480p variant at 480", stream.URL, stream.Quality)
+	}
+}

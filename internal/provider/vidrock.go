@@ -215,6 +215,7 @@ type vidrockProbe struct {
 	variants []vidrockVariant
 	height   int
 	maxH     int
+	masterH  int
 	bw       int
 	pick     *vidrockVariant
 }
@@ -226,16 +227,12 @@ func (p vidrockProbe) streamURL(quality string) string {
 	return p.c.url
 }
 
-// For a master, the tallest rendition: mpv's default hls-bitrate=max plays it.
+// For a master, the tallest rendition it advertises: mpv's default hls-bitrate=max plays it.
 func (p vidrockProbe) playingQuality(quality string) string {
-	switch {
-	case p.pick == nil:
-		return ""
-	case p.streamURL(quality) == p.pick.url:
+	if p.pick != nil && p.streamURL(quality) == p.pick.url {
 		return hlsvariant.Label(p.pick.height)
-	default:
-		return hlsvariant.Label(p.maxH)
 	}
+	return hlsvariant.Label(p.masterH)
 }
 
 func vidrockQualityCap(quality string) int {
@@ -597,6 +594,7 @@ func (v *Vidrock) probe(ctx context.Context, c vidrockCandidate, qcap int) (vidr
 	}
 
 	for _, vr := range parseVidrockPlaylist(text, final) {
+		p.masterH = max(p.masterH, vr.height)
 		if v.checkURL(vr.url) == nil {
 			p.variants = append(p.variants, vr)
 		}
