@@ -560,7 +560,7 @@ naming the value you typed.
 
 ### TBCPL catalog feed
 
-Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. The catalog is cached for 12 hours with an embedded offline snapshot as a fallback.
+Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. Lobster reads the list from the data source tbcpl.lol's own pages use (`raw.githubusercontent.com/N3rdmade/TBCPL/main/public`), then from tbcpl.lol, and caches it for 12 hours. If neither returns a usable list, a cached list up to 30 days old is used. An older cache is set aside for the snapshot built into lobster, with one warning on stderr: `TBCPL list is N days old; refresh failed: …`.
 
 ```toml
 # Participate in the TBCPL catalog feed (default: true)
@@ -577,7 +577,7 @@ tbcpl_include_untrusted = false
 ```
 
 - `tbcpl_feed` — master switch for the feature. When `false`, lobster skips fetching the catalog entirely and none of the TBCPL-derived behavior (mirror refresh, fallback embeds, live-TV feed) is active.
-- `tbcpl_region` — set to one of the values above to overlay that country's sites on top of the global list. Leave blank for the global list only.
+- `tbcpl_region` — set to one of the values above to overlay that country's sites on top of the global list. Leave blank for the global list only. A value that is not 1 to 32 capital letters A-Z is ignored with a warning, and the global list is used.
 - `tbcpl_include_untrusted` — by default only sites TBCPL flags as "trusted" participate in the generic TMDB-id embed fallback and the live-TV/IPTV feed. Set to `true` to widen that pool to all listed sites (lower confidence, more coverage).
 
 ### TMDB key for title search
