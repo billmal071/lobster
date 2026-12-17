@@ -1,9 +1,11 @@
 package dlmanager
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 var hostileTitles = []string{
@@ -154,6 +156,83 @@ func TestEpisodeOutputPathKeepsEpisodeTitleTextBeforeSlash(t *testing.T) {
 		}
 		if want := filepath.Join("/downloads", "Show", "Season 01", "S01E01 - Part 1_2.mkv"); a != want {
 			t.Errorf("got %q, want %q", a, want)
+		}
+	}
+}
+
+const longestStagingName = 255 - len(".parts")
+
+func assertFitsStagingBudget(t *testing.T, path string) {
+	t.Helper()
+	base := filepath.Base(path)
+	if len(base) > longestStagingName {
+		t.Errorf("%d-byte name %q leaves no room for .parts", len(base), base)
+	}
+	if !utf8.ValidString(base) {
+		t.Errorf("name %q is not valid UTF-8", base)
+	}
+}
+
+func runeStraddlingTitle(budget int) string {
+	runes := budget / 3
+	return strings.Repeat("a", budget+1-3*runes) + strings.Repeat("語", runes)
+}
+
+func TestMovieOutputPathTitleBudget(t *testing.T) {
+	const fits = longestStagingName - len(" (1997).mkv")
+	for _, tc := range []struct {
+		name, title, want string
+	}{
+		{"at limit", strings.Repeat("a", fits), strings.Repeat("a", fits)},
+		{"one over", strings.Repeat("a", fits+1), strings.Repeat("a", fits)},
+		{"multi-byte one over", runeStraddlingTitle(fits), runeStraddlingTitle(fits)[:fits-2]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MovieOutputPath("/downloads", tc.title, "1997")
+			assertFitsStagingBudget(t, got)
+			if want := filepath.Join("/downloads", tc.want+" (1997).mkv"); got != want {
+				t.Errorf("got %d-byte name, want %d-byte name", len(filepath.Base(got)), len(filepath.Base(want)))
+			}
+		})
+	}
+}
+
+func TestEpisodeOutputPathTitleBudget(t *testing.T) {
+	const fits = longestStagingName - len("S01E02 - .mkv")
+	for _, tc := range []struct {
+		name, title, want string
+	}{
+		{"at limit", strings.Repeat("a", fits), strings.Repeat("a", fits)},
+		{"one over", strings.Repeat("a", fits+1), strings.Repeat("a", fits)},
+		{"multi-byte one over", runeStraddlingTitle(fits), runeStraddlingTitle(fits)[:fits-2]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EpisodeOutputPath("/downloads", "Show", "", 1, 2, tc.title)
+			assertFitsStagingBudget(t, got)
+			if want := filepath.Join("/downloads", "Show", "Season 01", "S01E02 - "+tc.want+".mkv"); got != want {
+				t.Errorf("got %d-byte name, want %d-byte name", len(filepath.Base(got)), len(filepath.Base(want)))
+			}
+		})
+	}
+}
+
+func TestLongestOutputPathsCanHoldStagingFiles(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("a", 5000)
+	for _, path := range []string{
+		MovieOutputPath(dir, long, "1997"),
+		EpisodeOutputPath(dir, long, "1997", 1, 2, long),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("creating parent of %q: %v", path, err)
+		}
+		f, err := os.Create(path + ".part")
+		if err != nil {
+			t.Fatalf("creating .part: %v", err)
+		}
+		f.Close()
+		if err := os.Mkdir(path+".parts", 0o755); err != nil {
+			t.Fatalf("creating .parts: %v", err)
 		}
 	}
 }

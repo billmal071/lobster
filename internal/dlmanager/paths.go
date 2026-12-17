@@ -11,10 +11,16 @@ import (
 
 var releaseYear = regexp.MustCompile(`^[0-9]{4}$`)
 
+const (
+	fileExt          = ".mkv"
+	maxFileNameBytes = 255 - len(".parts")
+)
+
 // MovieOutputPath returns where a queued movie is saved: one file directly in
 // dir, named "Title (Year).mkv", or "Title.mkv" when year is not a four-digit year.
 func MovieOutputPath(dir, title, year string) string {
-	return filepath.Join(dir, withYear(nameFromTitle(title), year)+".mkv")
+	suffix := yearSuffix(year) + fileExt
+	return filepath.Join(dir, truncateName(nameFromTitle(title), maxFileNameBytes-len(suffix))+suffix)
 }
 
 // EpisodeOutputPath returns where a queued episode is saved:
@@ -22,12 +28,13 @@ func MovieOutputPath(dir, title, year string) string {
 func EpisodeOutputPath(dir, show, year string, season, episode int, episodeTitle string) string {
 	name := fmt.Sprintf("S%02dE%02d", season, episode)
 	if episodeTitle != "" {
-		name += " - " + nameFromTitle(episodeTitle)
+		name += " - "
+		name += truncateName(nameFromTitle(episodeTitle), maxFileNameBytes-len(name)-len(fileExt))
 	}
 	return filepath.Join(dir,
-		withYear(nameFromTitle(show), year),
+		nameFromTitle(show)+yearSuffix(year),
 		fmt.Sprintf("Season %02d", season),
-		name+".mkv")
+		name+fileExt)
 }
 
 var pathSeparators = strings.NewReplacer("/", "_", `\`, "_")
@@ -36,9 +43,16 @@ func nameFromTitle(title string) string {
 	return httputil.SanitizeFilename(pathSeparators.Replace(title))
 }
 
-func withYear(title, year string) string {
-	if !releaseYear.MatchString(year) {
-		return title
+func truncateName(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
 	}
-	return fmt.Sprintf("%s (%s)", title, year)
+	return strings.ToValidUTF8(name[:maxBytes], "")
+}
+
+func yearSuffix(year string) string {
+	if !releaseYear.MatchString(year) {
+		return ""
+	}
+	return " (" + year + ")"
 }
