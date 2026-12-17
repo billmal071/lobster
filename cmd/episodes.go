@@ -597,10 +597,11 @@ type seasonAnswer struct {
 // count towards ranking, which is the reason a ref carries more than an ID.
 func seasonRequest(r playRef) resolver.Request {
 	return resolver.Request{
-		ID:        r.ID,
-		Title:     r.Title,
-		Year:      r.Year,
-		MediaType: media.TV,
+		ID:           r.ID,
+		Title:        r.Title,
+		Year:         r.Year,
+		MediaType:    media.TV,
+		YearRequired: r.Origin == refOriginCatalogue,
 	}
 }
 
@@ -636,10 +637,11 @@ func fallbackEpisodeAnswers(primary provider.Provider, content media.SearchResul
 // ID/Title/Year all count towards ranking a chain provider's candidates.
 func contentRequest(content media.SearchResult) resolver.Request {
 	return resolver.Request{
-		ID:        content.ID,
-		Title:     content.Title,
-		Year:      content.Year,
-		MediaType: content.Type,
+		ID:           content.ID,
+		Title:        content.Title,
+		Year:         content.Year,
+		MediaType:    content.Type,
+		YearRequired: content.FromCatalogue,
 	}
 }
 

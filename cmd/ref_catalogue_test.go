@@ -474,3 +474,22 @@ func TestDetachedPlayOfADatedCatalogueMovieRefStillStartsTheChild(t *testing.T) 
 		t.Fatalf("child argv = %q, want a detached child", argv)
 	}
 }
+
+func TestEpisodesRefOfAYearlessCatalogueRowOnAMintingPrimaryNeverListsASameTitledSeriesOfUnknownYear(t *testing.T) {
+	prov := mintingProvider{&stubProvider{}}
+	remake := &seasonsByIDProvider{
+		stubProvider: &stubProvider{
+			results:          []media.SearchResult{{ID: "c-x", Title: "Some Show", Type: media.TV}},
+			episodesBySeason: map[string][]media.Episode{"n1": {{ID: "n1e1", Number: 1, Title: "Reboot Pilot"}}},
+		},
+		byID: map[string][]media.Season{"c-x": {{ID: "n1", Number: 1}}},
+	}
+	row := catalogueShowRow()
+	row.Year = ""
+	tmdbDetails(t, http.StatusInternalServerError, `{}`)
+
+	out, err := listCatalogueRefOutput(t, prov, refFor(prov, row), remake)
+	if err == nil || strings.Contains(out, "Reboot Pilot") {
+		t.Fatalf("episodesRun = %v, %s; want a refusal, not the episodes of a series whose year could not be compared", err, out)
+	}
+}
