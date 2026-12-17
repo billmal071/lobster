@@ -343,6 +343,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					outputDir, err := m.config.ExpandDownloadDir()
 					if err != nil {
 						m.err = err
+						m.toast = ""
 						return m, nil
 					}
 					cmd := m.dlDialog.start(*m.currentItem, m.providerForActiveTab(), m.dlManager, outputDir)
@@ -365,6 +366,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case errMsg:
 		m.err = msg.err
+		m.toast = ""
 		m.list.StopSpinner()
 
 	case resultsFetchedMsg:
