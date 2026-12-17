@@ -59,3 +59,30 @@ func TestOriginHeaderDropsAnInvalidOrigin(t *testing.T) {
 		t.Errorf("OriginHeader = %q, want nothing when no origin is set", got)
 	}
 }
+
+func TestNormalizeOriginRejectsEveryControlAndSpaceByteAnywhere(t *testing.T) {
+	bad := []byte{0x7f}
+	for b := byte(0x00); b <= 0x20; b++ {
+		bad = append(bad, b)
+	}
+	for _, b := range bad {
+		c := string([]byte{b})
+		for _, in := range []string{
+			c + "https://vidrock.to",
+			"https://vid" + c + "rock.to",
+			"https://vidrock.to" + c,
+			"https://vidrock.to/" + c,
+			"https://vidrock.to/a" + c + "b?q=" + c,
+		} {
+			got, err := NormalizeOrigin(in)
+			if err == nil {
+				t.Errorf("NormalizeOrigin(%q) = %q, nil; want byte 0x%02x rejected", in, got, b)
+			}
+			for i := 0; i < len(got); i++ {
+				if got[i] < 0x21 || got[i] == 0x7f {
+					t.Errorf("NormalizeOrigin(%q) output %q contains byte 0x%02x", in, got, got[i])
+				}
+			}
+		}
+	}
+}
