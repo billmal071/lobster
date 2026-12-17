@@ -20,7 +20,7 @@ func NormalizeOrigin(raw string) (string, error) {
 		return "", errInvalidOrigin
 	}
 	for i := 0; i < len(raw); i++ {
-		if c := raw[i]; c <= ' ' || c >= 0x7f || c == ',' {
+		if c := raw[i]; c >= 0x7f || c == ',' {
 			return "", errInvalidOrigin
 		}
 	}
