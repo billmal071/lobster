@@ -381,15 +381,16 @@ func tryFallbackStreamAccepting(providers []provider.Provider, content media.Sea
 
 func fallbackRequest(content media.SearchResult, season, episode int, accept func(*media.Stream) error, owner provider.Provider) resolver.Request {
 	return resolver.Request{
-		Accept:    accept,
-		ID:        content.ID,
-		Title:     fallbackTitle(content),
-		Year:      content.Year,
-		MediaType: content.Type,
-		Season:    season,
-		Episode:   episode,
-		Quality:   cfgQuality(),
-		Owner:     owner,
+		Accept:       accept,
+		ID:           content.ID,
+		Title:        fallbackTitle(content),
+		Year:         content.Year,
+		MediaType:    content.Type,
+		Season:       season,
+		Episode:      episode,
+		Quality:      cfgQuality(),
+		Owner:        owner,
+		YearRequired: content.FromCatalogue,
 	}
 }
 
