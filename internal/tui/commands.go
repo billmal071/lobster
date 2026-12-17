@@ -17,34 +17,64 @@ import (
 )
 
 // fetchTabCmd fetches the default listing for a dashboard category.
-func fetchTabCmd(p provider.Provider, active tab) tea.Cmd {
+func fetchTabCmd(p provider.Provider, active tab, gen int) tea.Cmd {
 	return func() tea.Msg {
 		mediaType := media.Movie
 		if active == tabSeries || active == tabAnime {
 			mediaType = media.TV
 		}
 
+		if t, ok := p.(interface {
+			TrendingWithNotice(media.MediaType) ([]media.SearchResult, string, error)
+		}); ok {
+			results, notice, err := t.TrendingWithNotice(mediaType)
+			if err != nil && notice != "" {
+				return tea.BatchMsg{
+					func() tea.Msg { return fetchErrMsg{err: err, tab: active, gen: gen} },
+					func() tea.Msg { return noticeMsg{text: notice, tab: active, gen: gen} },
+				}
+			}
+			if err != nil {
+				return fetchErrMsg{err: err, tab: active, gen: gen}
+			}
+			if notice == "" {
+				return resultsFetchedMsg{results: results, tab: active, gen: gen}
+			}
+			return tea.BatchMsg{
+				func() tea.Msg { return resultsFetchedMsg{results: results, tab: active, gen: gen} },
+				func() tea.Msg { return noticeMsg{text: notice, tab: active, gen: gen} },
+			}
+		}
+
 		results, err := p.Trending(mediaType)
 		if err != nil {
-			return errMsg{err}
+			return fetchErrMsg{err: err, tab: active, gen: gen}
 		}
-		return resultsFetchedMsg(results)
+		if n, ok := p.(interface{ TakeNotice() string }); ok {
+			if notice := n.TakeNotice(); notice != "" {
+				return tea.BatchMsg{
+					func() tea.Msg { return resultsFetchedMsg{results: results, tab: active, gen: gen} },
+					func() tea.Msg { return noticeMsg{text: notice, tab: active, gen: gen} },
+				}
+			}
+		}
+		return resultsFetchedMsg{results: results, tab: active, gen: gen}
 	}
 }
 
 // searchCmd searches for items matching the query using the primary provider
 // and optional fallback providers. When the primary returns few results (< 3),
 // fallbacks are searched in parallel and results are merged/deduplicated.
-func searchCmd(p provider.Provider, query string, fallbacks ...provider.Provider) tea.Cmd {
+func searchCmd(p provider.Provider, query string, active tab, gen int, fallbacks ...provider.Provider) tea.Cmd {
 	return func() tea.Msg {
 		results, err := p.Search(query)
 		if err != nil {
-			return errMsg{err}
+			return fetchErrMsg{err: err, tab: active, gen: gen}
 		}
 
 		// If we got enough results or have no fallbacks, return immediately.
 		if len(results) >= 3 || len(fallbacks) == 0 {
-			return resultsFetchedMsg(results)
+			return resultsFetchedMsg{results: results, tab: active, gen: gen}
 		}
 
 		// Search fallbacks in parallel with a 5s timeout.
@@ -52,7 +82,7 @@ func searchCmd(p provider.Provider, query string, fallbacks ...provider.Provider
 		// use TMDB IDs as their universal content identifier — any provider can
 		// resolve streams for results discovered by another.
 		merged := tuiMultiSearch(results, fallbacks, query)
-		return resultsFetchedMsg(merged)
+		return resultsFetchedMsg{results: merged, tab: active, gen: gen}
 	}
 }
 
@@ -104,8 +134,22 @@ func tuiDeduplicateResults(primary []media.SearchResult, fallbackGroups [][]medi
 	seen := make(map[string]entry)
 	var merged []media.SearchResult
 
+	catalogueTitle := map[string]bool{}
 	addResult := func(r media.SearchResult) {
 		key := strings.ToLower(strings.TrimSpace(r.Title))
+		dated := key + "\x00" + r.Year
+		switch {
+		case r.FromCatalogue && r.Year != "":
+			catalogueTitle[key] = true
+			key = dated
+		case r.Year != "":
+			if _, ok := seen[dated]; ok {
+				key = dated
+			}
+		}
+		if !r.FromCatalogue && r.Year == "" && catalogueTitle[key] {
+			return
+		}
 		score := tuiResultScore(r)
 		if e, exists := seen[key]; exists {
 			if score > e.score {
@@ -159,7 +203,7 @@ func tuiResultScore(r media.SearchResult) int {
 // already has (e.g. FlixHQ's own thumbnail). lookup is injected for testing.
 func posterURLForItem(item media.SearchResult, lookup func(title, year string, isTV bool) string) string {
 	u := item.Poster
-	if u == "" || !strings.Contains(u, "image.tmdb.org") {
+	if !isTMDBImage(u) {
 		if tu := lookup(item.Title, item.Year, item.Type == media.TV); tu != "" {
 			u = tu
 		}
@@ -167,14 +211,18 @@ func posterURLForItem(item media.SearchResult, lookup func(title, year string, i
 	return u
 }
 
+func isTMDBImage(url string) bool {
+	return strings.Contains(url, "image.tmdb.org")
+}
+
 // fetchDetailCmd fetches detailed metadata for a specific item.
-func fetchDetailCmd(p provider.Provider, id string) tea.Cmd {
+func fetchDetailCmd(p provider.Provider, id string, gen int) tea.Cmd {
 	return func() tea.Msg {
 		detail, err := p.GetDetails(id)
 		if err != nil {
-			return errMsg{err}
+			return detailErrMsg{id: id, gen: gen, err: err}
 		}
-		return detailFetchedMsg{id: id, detail: detail}
+		return detailFetchedMsg{id: id, gen: gen, detail: detail}
 	}
 }
 
@@ -212,19 +260,24 @@ func queueSeasonCmd(mgr *dlmanager.Manager, downloads []*store.Download) tea.Cmd
 func fetchPosterForItemCmd(item media.SearchResult, width, height int, lookup func(title, year string, isTV bool) string) tea.Cmd {
 	return func() tea.Msg {
 		url := posterURLForItem(item, lookup)
-		if url == "" {
-			return posterFetchedMsg{id: item.ID, inline: poster.IsInlineImage()}
-		}
-		if poster.IsInlineImage() {
-			b64, w, h, err := poster.FetchInlineImage(url)
-			if err != nil {
-				return posterFetchedMsg{id: item.ID, inline: true} // empty -> placeholder box
-			}
-			return posterFetchedMsg{id: item.ID, inline: true, b64: b64, imgW: w, imgH: h}
-		}
-		rendered := poster.RenderTUI(url, width, height)
-		return posterFetchedMsg{id: item.ID, poster: rendered}
+		msg := renderPoster(item.ID, url, width, height)
+		msg.fromTMDB = isTMDBImage(url)
+		return msg
 	}
+}
+
+func renderPoster(id, url string, width, height int) posterFetchedMsg {
+	if url == "" {
+		return posterFetchedMsg{id: id, inline: poster.IsInlineImage()}
+	}
+	if poster.IsInlineImage() {
+		b64, w, h, err := poster.FetchInlineImage(url)
+		if err != nil {
+			return posterFetchedMsg{id: id, inline: true} // empty -> placeholder box
+		}
+		return posterFetchedMsg{id: id, inline: true, b64: b64, imgW: w, imgH: h}
+	}
+	return posterFetchedMsg{id: id, poster: poster.RenderTUI(url, width, height)}
 }
 
 // liveRow is one displayable Live TV item plus its description override.

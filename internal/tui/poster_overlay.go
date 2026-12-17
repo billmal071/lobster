@@ -20,15 +20,19 @@ type posterDrawMsg struct {
 // posterKey identifies the desired overlay state so identical redraws are
 // skipped. It keys on the poster URL (a stable per-image identity, unlike the
 // base64 length which could collide between different posters) plus the
-// rendered dimensions, so a new image, a resize, or a visibility change all
+// terminal size and the poster box layout() gives it, so a new image, a
+// resize, a notice or toast that shrinks the box, or a visibility change all
 // produce a different key.
 func (m AppModel) posterKey() string {
 	posterID := ""
 	if m.currentItem != nil {
 		posterID = m.currentItem.Poster
 	}
-	return fmt.Sprintf("%s:%d:%d:%d:%d:%t",
-		posterID, m.posterImgW, m.posterImgH, m.width, m.height, m.posterVisible())
+	hs, ts := m.buildHeaderTab()
+	lm := m.layout(lipgloss.Height(hs), lipgloss.Height(ts))
+	return fmt.Sprintf("%s:%d:%d:%d:%d:%d:%d:%d:%d:%t",
+		posterID, m.posterImgW, m.posterImgH, m.width, m.height,
+		lm.bandRow, lm.bandCol, lm.posterCols, lm.posterRows, m.posterVisible())
 }
 
 // redrawPoster computes the current header/tab heights and returns the overlay
@@ -45,7 +49,7 @@ func (m AppModel) redrawPosterCmd(headerH, tabBarH int) tea.Cmd {
 	if m.out == nil || !m.posterVisible() || m.posterB64 == "" {
 		return nil
 	}
-	lm := computeLayout(m.width, m.height, headerH, tabBarH, m.isSearching, m.posterImgW, m.posterImgH)
+	lm := m.layout(headerH, tabBarH)
 	seq := poster.PositionedImage(lm.bandRow, lm.bandCol, lm.posterCols, lm.posterRows, m.posterB64)
 	key := m.posterKey()
 	return tea.Tick(16*time.Millisecond, func(time.Time) tea.Msg {

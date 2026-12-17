@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"lobster/internal/catalog"
 	"lobster/internal/dlmanager"
 	"lobster/internal/dlmanager/store"
 	"lobster/internal/media"
@@ -342,17 +343,18 @@ func (d *downloadDialog) queueEpisodes(episodes []media.Episode) tea.Cmd {
 			epLabel += " - " + ep.Title
 		}
 		dls = append(dls, &store.Download{
-			Title:      fmt.Sprintf("%s %s", item.Title, epLabel),
-			MediaTitle: item.Title,
-			MediaType:  item.Type.String(),
-			Year:       item.Year,
-			MediaID:    item.ID,
-			EpisodeID:  ep.ID,
-			Season:     seasonNum,
-			Episode:    ep.Number,
-			OutputPath: fmt.Sprintf("%s/%s/Season %02d/%s.mkv", outputDir, item.Title, seasonNum, epLabel),
-			Status:     "queued",
-			StreamType: "hls",
+			Title:         fmt.Sprintf("%s %s", item.Title, epLabel),
+			MediaTitle:    item.Title,
+			MediaType:     item.Type.String(),
+			Year:          item.Year,
+			MediaID:       item.ID,
+			FromCatalogue: item.FromCatalogue,
+			EpisodeID:     ep.ID,
+			Season:        seasonNum,
+			Episode:       ep.Number,
+			OutputPath:    fmt.Sprintf("%s/%s/Season %02d/%s.mkv", outputDir, item.Title, seasonNum, epLabel),
+			Status:        "queued",
+			StreamType:    "hls",
 		})
 	}
 
@@ -455,13 +457,13 @@ func (d *downloadDialog) View(width, height int) string {
 		}
 		return boxStyle.Render(content + "\n\n" + footer)
 	}
-	fit := func(slots []bodySlot) string {
+	fit := func(slots []bodySlot) (string, bool) {
 		budget := func(compact bool) int { return height - (lipgloss.Height(frame("", compact)) - 1) }
 		if body, ok := layoutBody(slots, budget(false), textWidth); ok {
-			return frame(body, false)
+			return frame(body, false), true
 		}
-		body, _ := layoutBody(slots, budget(true), textWidth)
-		return frame(body, true)
+		body, ok := layoutBody(slots, budget(true), textWidth)
+		return frame(body, true), ok
 	}
 	seasonsNotice := func(prio int) bodySlot {
 		return choiceSlot(prio, textWidth, labelStyle.Render(partialSeasonsNotice), labelStyle.Render(partialSeasonsShortNotice))
@@ -504,27 +506,37 @@ func (d *downloadDialog) View(width, height int) string {
 		if d.seasonsPartial {
 			slots = append(slots, optionalSlot(4, textWidth, ""), seasonsNotice(2))
 		}
-		out = fit(slots)
+		out, _ = fit(slots)
 
 	case dlStepLoadEpisodes:
 		content = labelStyle.Render("Loading episodes...")
 
 	case dlStepPickMode:
-		slots := []bodySlot{fixedSlot(0, textWidth, titleStyle.Render(fmt.Sprintf("Download: %s", d.item.Title)))}
-		if d.seasonCursor < len(d.seasons) {
-			slots = append(slots, optionalSlot(3, textWidth, labelStyle.Render(fmt.Sprintf("Season %d - %d episodes", d.seasons[d.seasonCursor].Number, len(d.episodes)))))
+		modeSlots := func(title string, attributed bool) []bodySlot {
+			slots := []bodySlot{fixedSlot(0, textWidth, titleStyle.Render(title))}
+			if d.seasonCursor < len(d.seasons) {
+				slots = append(slots, optionalSlot(3, textWidth, labelStyle.Render(fmt.Sprintf("Season %d - %d episodes", d.seasons[d.seasonCursor].Number, len(d.episodes)))))
+			}
+			if d.seasonsPartial {
+				slots = append(slots, seasonsNotice(2))
+			}
+			if d.partial {
+				slots = append(slots, partialLabel(1))
+			}
+			slots = append(slots,
+				optionalSlot(4, textWidth, ""),
+				bodySlot{min: len(modeLabels), render: cursorList(len(modeLabels), d.modeCursor, func(i int) string { return modeLabels[i] })},
+			)
+			if attributed {
+				slots = append(slots, optionalSlot(5, textWidth, ""), fixedSlot(0, textWidth, labelStyle.Render(catalog.Attribution)))
+			}
+			return slots
 		}
-		if d.seasonsPartial {
-			slots = append(slots, seasonsNotice(2))
+		var fits bool
+		out, fits = fit(modeSlots(fmt.Sprintf("Download: %s", d.item.Title), d.item.FromCatalogue))
+		if !fits && d.item.FromCatalogue {
+			out, _ = fit(modeSlots("Download", false))
 		}
-		if d.partial {
-			slots = append(slots, partialLabel(1))
-		}
-		slots = append(slots,
-			optionalSlot(4, textWidth, ""),
-			bodySlot{min: len(modeLabels), render: cursorList(len(modeLabels), d.modeCursor, func(i int) string { return modeLabels[i] })},
-		)
-		out = fit(slots)
 
 	case dlStepPickEpisode:
 		var lines []string
@@ -572,7 +584,7 @@ func (d *downloadDialog) View(width, height int) string {
 			slots = append(slots, optionalSlot(1, textWidth, labelStyle.Render(prefix+availableEpisodesLabel(d.episodes, textWidth-len(prefix)))))
 		}
 		slots = append(slots, optionalSlot(2, textWidth, ""), fixedSlot(0, textWidth, d.rangeInput.View()))
-		out = fit(slots)
+		out, _ = fit(slots)
 	}
 
 	if d.err != nil {
