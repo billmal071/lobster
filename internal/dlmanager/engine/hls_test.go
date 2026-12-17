@@ -416,3 +416,62 @@ func TestHLSDownloadSendsStreamUserAgentOnPlaylistAndSegments(t *testing.T) {
 		t.Fatalf("user agents = %v, want the stream's on both", seen)
 	}
 }
+
+func TestHLSDownloadSendsRefererAndOriginOnPlaylistAndSegments(t *testing.T) {
+	var mu sync.Mutex
+	denied := map[string]int{}
+	gate := func(w http.ResponseWriter, r *http.Request, what string) bool {
+		if r.Header.Get("Referer") == "https://vidrock.to/" && r.Header.Get("Origin") == "https://vidrock.to" {
+			return true
+		}
+		mu.Lock()
+		denied[what]++
+		mu.Unlock()
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/p.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		if gate(w, r, "playlist") {
+			w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\ns0.ts\n#EXTINF:10.0,\ns1.ts\n#EXT-X-ENDLIST\n"))
+		}
+	})
+	mux.HandleFunc("/s0.ts", func(w http.ResponseWriter, r *http.Request) {
+		if gate(w, r, "segment") {
+			w.Write([]byte("seg0"))
+		}
+	})
+	mux.HandleFunc("/s1.ts", func(w http.ResponseWriter, r *http.Request) {
+		if gate(w, r, "segment") {
+			w.Write([]byte("seg1"))
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	err := e.Download(context.Background(), srv.URL+"/p.m3u8", out, Headers{Referer: "https://vidrock.to/", Origin: "https://vidrock.to"}, nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || len(denied) != 0 {
+		t.Fatalf("err %v, denied %v: playlist and every segment need both Referer and Origin", err, denied)
+	}
+}
+
+func TestHTTPDownloadSendsNoOriginWhenTheStreamNamesNone(t *testing.T) {
+	var origin []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin = r.Header.Values("Origin")
+		w.Write([]byte("data"))
+	}))
+	defer srv.Close()
+
+	e := &HTTPEngine{Client: srv.Client()}
+	if err := e.Download(context.Background(), srv.URL, filepath.Join(t.TempDir(), "o.mkv"), Headers{Referer: "https://ref/"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(origin) != 0 {
+		t.Fatalf("Origin = %v, want no header", origin)
+	}
+}

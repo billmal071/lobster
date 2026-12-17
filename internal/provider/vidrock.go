@@ -29,7 +29,8 @@ import (
 )
 
 const (
-	vidrockBase = "https://vidrock.to"
+	vidrockBase    = "https://vidrock.to"
+	vidrockReferer = vidrockBase + "/"
 	// vidrockKeyHex is the AES-256-GCM key vidrock.to's own page decrypts every
 	// server URL with; it is the string constant TQ in the site's public
 	// /assets/index-*.js bundle. If streams start failing to decrypt, read the
@@ -195,7 +196,7 @@ func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stre
 	if len(probes) > 0 {
 		best := v.rank(probes, quality)
 		v.log("vidrock: using server %s (%s) at %dp", best.c.name, best.c.language, best.height)
-		return &media.Stream{URL: best.streamURL(quality), Quality: quality, UserAgent: vidrockUA}, nil
+		return &media.Stream{URL: best.streamURL(quality), Quality: quality, UserAgent: vidrockUA, Referer: vidrockReferer, Origin: vidrockBase}, nil
 	}
 
 	if lastErr != nil {
@@ -542,6 +543,8 @@ func (v *Vidrock) fetchPlaylist(ctx context.Context, name, target string) (strin
 		return "", nil, "", err
 	}
 	req.Header.Set("User-Agent", vidrockUA)
+	req.Header.Set("Referer", vidrockReferer)
+	req.Header.Set("Origin", vidrockBase)
 	resp, err := v.httpClient().Do(req)
 	if err != nil {
 		return "", nil, "", fmt.Errorf("server %s: %w", name, err)

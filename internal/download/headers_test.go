@@ -109,3 +109,17 @@ func indexOfArg(args []string, want string) int {
 	}
 	return -1
 }
+
+func TestFFmpegHeaderArgsAddTheOriginToTheSameHeadersValue(t *testing.T) {
+	args := ffmpegHeaderArgs(&media.Stream{Referer: "https://vidrock.to/", UserAgent: "UA/1", Origin: "https://vidrock.to/x?y=1"})
+	if countArg(args, "-headers") != 1 || len(args) != 2 {
+		t.Fatalf("ffmpegHeaderArgs = %q, want one -headers option", args)
+	}
+	want := "Referer: https://vidrock.to/\r\nUser-Agent: UA/1\r\nOrigin: https://vidrock.to\r\n"
+	if args[1] != want {
+		t.Fatalf("-headers value = %q, want %q", args[1], want)
+	}
+	if got := ffmpegHeaderArgs(&media.Stream{Origin: "https://vidrock.to\r\nX-Evil: 1"}); got != nil {
+		t.Fatalf("ffmpegHeaderArgs(unsafe origin) = %q, want nil", got)
+	}
+}

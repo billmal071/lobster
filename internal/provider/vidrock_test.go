@@ -66,6 +66,7 @@ type vrHarness struct {
 	playlists map[string]int
 	referers  []string
 	bodies    map[string]string
+	gated     bool
 }
 
 func (h *vrHarness) apiCalls() int {
@@ -101,6 +102,10 @@ func vrNew(t *testing.T, apiBody func(host string) string, good ...string) *vrHa
 			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/p/"), ".m3u8")
 			h.playlists[name]++
 			h.referers = append(h.referers, r.Header.Get("Referer"))
+			if h.gated && (r.Header.Get("Referer") != "https://vidrock.to/" || r.Header.Get("Origin") != "https://vidrock.to") {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			if !okNames[name] {
 				http.NotFound(w, r)
 				return
@@ -438,16 +443,25 @@ func TestVidrockWatchRejectsAPlaylistThatIsNotM3U8(t *testing.T) {
 	}
 }
 
-func TestVidrockWatchProbesThePlaylistWithoutAReferer(t *testing.T) {
-	h := vrNew(t, func(host string) string {
-		return vrJSON([]vrSrv{{Name: "A", Enc: vrSealURL(t, host, "ok"), Lang: "English", Type: "hls"}})
-	}, "ok")
-	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "1080")
+func TestVidrockWatchSendsRefererAndOriginOnMasterAndVariantPlaylists(t *testing.T) {
+	h := vrNew(t, func(host string) string { return vrEnglish(t, host, "big") }, "big", "720p/index")
+	h.bodies["big"] = vrMaster(1080, 720)
+	h.gated = true
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "720")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Watch: %v (a CDN that 403s without Referer and Origin was not satisfied)", err)
 	}
-	if len(h.referers) != 1 || h.referers[0] != "" || stream.Referer != "" {
-		t.Fatalf("probe referers %v, stream referer %q: the CDN answers without one", h.referers, stream.Referer)
+	if !strings.HasSuffix(stream.URL, "/p/720p/index.m3u8") {
+		t.Fatalf("stream URL = %q, want the 720p variant, which is reached only if the variant probe also passes the gate", stream.URL)
+	}
+	if h.playlistHits("720p/index") != 1 {
+		t.Fatalf("variant playlist hits = %d, want 1", h.playlistHits("720p/index"))
+	}
+	if stream.Referer != "https://vidrock.to/" || stream.Origin != "https://vidrock.to" {
+		t.Fatalf("stream Referer %q Origin %q, want the pair the probe needed so the player sends them too", stream.Referer, stream.Origin)
+	}
+	if stream.OriginHeader() != stream.Origin {
+		t.Fatalf("stream Origin %q does not survive media.NormalizeOrigin", stream.Origin)
 	}
 }
 

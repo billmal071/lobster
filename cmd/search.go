@@ -944,12 +944,7 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 		if torrentstream.IsMagnet(stream.URL) {
 			return jsonMagnetRefusal(title, selected.Type, season, episode)
 		}
-		out := map[string]interface{}{
-			"title":     title,
-			"url":       stream.URL,
-			"quality":   stream.Quality,
-			"subtitles": stream.Subtitles,
-		}
+		out := streamJSON(stream, title)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(out)

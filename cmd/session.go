@@ -560,13 +560,21 @@ func saveHistory(sess *playlist.Session) {
 
 // outputJSON writes stream metadata as JSON.
 func outputJSON(stream *media.Stream, title string) error {
+	out := streamJSON(stream, title)
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}
+
+func streamJSON(stream *media.Stream, title string) map[string]interface{} {
 	out := map[string]interface{}{
 		"title":     title,
 		"url":       stream.URL,
 		"quality":   stream.Quality,
 		"subtitles": stream.Subtitles,
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(out)
+	if o := stream.OriginHeader(); o != "" {
+		out["origin"] = o
+	}
+	return out
 }
