@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"lobster/internal/hlsvariant"
 	"lobster/internal/lang"
 	"lobster/internal/media"
 )
@@ -49,7 +50,6 @@ var vidrockAPITimeout = 8 * time.Second
 var vidrockProbeTimeout = 6 * time.Second
 
 var (
-	vidrockResolutionRe = regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
 	vidrockBandwidthRe  = regexp.MustCompile(`(?:^|[:,])BANDWIDTH=(\d+)`)
 	vidrockPathHeightRe = regexp.MustCompile(`/(\d{3,4})p?/`)
 	vidrockAudioAttrRe  = regexp.MustCompile(`(?:^|[:,])AUDIO="([^"]*)"`)
@@ -195,7 +195,7 @@ func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stre
 	if len(probes) > 0 {
 		best := v.rank(probes, quality)
 		v.log("vidrock: using server %s (%s) at %dp", best.c.name, best.c.language, best.height)
-		return &media.Stream{URL: best.streamURL(quality), Quality: quality, UserAgent: vidrockUA}, nil
+		return &media.Stream{URL: best.streamURL(quality), Quality: best.playingQuality(quality), UserAgent: vidrockUA}, nil
 	}
 
 	if lastErr != nil {
@@ -224,6 +224,18 @@ func (p vidrockProbe) streamURL(quality string) string {
 		return p.pick.url
 	}
 	return p.c.url
+}
+
+// For a master, the tallest rendition: mpv's default hls-bitrate=max plays it.
+func (p vidrockProbe) playingQuality(quality string) string {
+	switch {
+	case p.pick == nil:
+		return ""
+	case p.streamURL(quality) == p.pick.url:
+		return hlsvariant.Label(p.pick.height)
+	default:
+		return hlsvariant.Label(p.maxH)
+	}
 }
 
 func vidrockQualityCap(quality string) int {
@@ -332,9 +344,7 @@ func parseVidrockPlaylist(body string, base *url.URL) []vidrockVariant {
 			continue
 		}
 		var v vidrockVariant
-		if m := vidrockResolutionRe.FindStringSubmatch(line); m != nil {
-			v.height, _ = strconv.Atoi(m[1])
-		}
+		v.height = hlsvariant.Height(line)
 		if m := vidrockBandwidthRe.FindStringSubmatch(line); m != nil {
 			v.bandwidth, _ = strconv.Atoi(m[1])
 		}
