@@ -94,7 +94,7 @@ const (
 	maxExtensionBytes = 16
 )
 
-var windowsReservedNames = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(\.|$)`)
+var windowsReservedNames = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(\.|$)`)
 
 func sanitizeFilename(name, goos string) string {
 	name = filepath.Base(name)
