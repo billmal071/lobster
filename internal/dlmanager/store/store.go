@@ -215,12 +215,33 @@ func (s *Store) Close() error {
 
 // InsertDownload adds a new download and returns its ID. It refuses, in the
 // same statement as the insert, a download whose output path is owned by
-// another download that has not completed.
+// another download that has not completed. When the owner finishes between
+// that refusal and the lookup naming it, the insert is tried again, up to
+// insertAttempts times.
 func (s *Store) InsertDownload(d *Download) (int, error) {
 	key, err := DestinationKey(d.OutputPath)
 	if err != nil {
 		return 0, err
 	}
+	for range insertAttempts {
+		id, inserted, err := s.insertUnowned(d, key)
+		if err != nil || inserted {
+			return id, err
+		}
+		owner, err := findDestinationOwner(s, key, d.OutputPath)
+		if err != nil {
+			return 0, err
+		}
+		if owner != nil {
+			return 0, owner
+		}
+	}
+	return 0, fmt.Errorf("inserting download: the owner of %s kept changing; try again", d.OutputPath)
+}
+
+const insertAttempts = 3
+
+func (s *Store) insertUnowned(d *Download, key string) (int, bool, error) {
 	res, err := s.db.Exec(`
 		INSERT INTO downloads (title, media_title, media_type, year, from_catalogue, season, episode,
 			media_id, episode_id, stream_url, stream_type, referer, user_agent,
@@ -235,18 +256,20 @@ func (s *Store) InsertDownload(d *Download) (int, error) {
 		key,
 	)
 	if err != nil {
-		return 0, fmt.Errorf("inserting download: %w", err)
+		return 0, false, fmt.Errorf("inserting download: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return 0, fmt.Errorf("inserting download: %w", err)
-	} else if n == 0 {
-		return 0, s.destinationOwner(key, d.OutputPath)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("inserting download: %w", err)
+	}
+	if n == 0 {
+		return 0, false, nil
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		return 0, fmt.Errorf("getting insert ID: %w", err)
+		return 0, false, fmt.Errorf("getting insert ID: %w", err)
 	}
-	return int(id), nil
+	return int(id), true, nil
 }
 
 // GetDownload retrieves a download by ID.

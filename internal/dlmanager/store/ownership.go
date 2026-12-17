@@ -64,15 +64,20 @@ func resolveExistingPrefix(abs string) (string, error) {
 	}
 }
 
-func (s *Store) destinationOwner(key, path string) error {
+var findDestinationOwner = (*Store).destinationOwner
+
+func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, error) {
 	owned := &DestinationOwnedError{Path: path}
 	err := s.db.QueryRow(`SELECT id, title FROM downloads
 		WHERE output_key = ? AND status <> 'completed' ORDER BY id LIMIT 1`, key).
 		Scan(&owned.OwnerID, &owned.OwnerTitle)
-	if err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("finding destination owner: %w", err)
+	if err == sql.ErrNoRows {
+		return nil, nil
 	}
-	return owned
+	if err != nil {
+		return nil, fmt.Errorf("finding destination owner: %w", err)
+	}
+	return owned, nil
 }
 
 func backfillDestinationKeys(db *sql.DB) error {

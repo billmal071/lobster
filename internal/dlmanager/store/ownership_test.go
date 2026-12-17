@@ -226,3 +226,66 @@ func TestInsertRefusesADestinationItCannotInspect(t *testing.T) {
 		t.Fatal("insert under an unreadable directory succeeded with an unresolved key")
 	}
 }
+
+func stubOwnerLookup(t *testing.T, lookup func(s *Store, key, path string) (*DestinationOwnedError, error)) {
+	t.Helper()
+	real := findDestinationOwner
+	findDestinationOwner = lookup
+	t.Cleanup(func() { findDestinationOwner = real })
+}
+
+func TestInsertSucceedsWhenTheOwnerCompletesBetweenTheRefusalAndTheLookup(t *testing.T) {
+	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	first, err := s.InsertDownload(downloadAt(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := findDestinationOwner
+	stubOwnerLookup(t, func(s *Store, key, path string) (*DestinationOwnedError, error) {
+		if err := s.UpdateStatus(first, "completed", ""); err != nil {
+			t.Fatal(err)
+		}
+		return real(s, key, path)
+	})
+
+	id, err := s.InsertDownload(downloadAt(path))
+	if err != nil {
+		t.Fatalf("insert after the owner completed = %v, want it stored", err)
+	}
+	if id == first || id == 0 {
+		t.Fatalf("id = %d, want a new download", id)
+	}
+}
+
+func TestInsertGivesUpWithoutNamingAnOwnerWhenOwnershipKeepsChanging(t *testing.T) {
+	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	if _, err := s.InsertDownload(downloadAt(path)); err != nil {
+		t.Fatal(err)
+	}
+	lookups := 0
+	stubOwnerLookup(t, func(*Store, string, string) (*DestinationOwnedError, error) {
+		lookups++
+		return nil, nil
+	})
+
+	_, err := s.InsertDownload(downloadAt(path))
+	if err == nil {
+		t.Fatal("insert succeeded while the destination was owned")
+	}
+	var owned *DestinationOwnedError
+	if errors.As(err, &owned) {
+		t.Fatalf("err = %v, want no owner named when none was found", err)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Fatalf("err = %q, want it to name the destination", err)
+	}
+	if lookups != 3 {
+		t.Fatalf("lookups = %d, want 3 attempts", lookups)
+	}
+	list, _ := s.ListDownloads()
+	if len(list) != 1 {
+		t.Fatalf("rows = %d, want the refused download not stored", len(list))
+	}
+}
