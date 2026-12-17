@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"lobster/internal/media"
 	"lobster/internal/player"
@@ -488,5 +489,33 @@ func TestResolveAndPlayAsksTheChainByNumberWhenAListedPrimaryLacksTheSeasonAndAF
 	err := resolveAndPlay(catalogueStub{&stubProvider{seasons: seasonsOf(1, 3)}}, sel, 2, 1)
 	if err != nil || rec.episodeAsked() != "1403:2:1" {
 		t.Fatalf("resolveAndPlay = %v, resolver asked for %q; want 1403:2:1 because a failed fallback lookup leaves season 2 unconfirmed", err, rec.episodeAsked())
+	}
+}
+
+type idRecordingCarrier struct {
+	*stubProvider
+	asked []string
+}
+
+func (c *idRecordingCarrier) CarriesEpisode(id string, _, _ int) error {
+	c.asked = append(c.asked, id)
+	return fmt.Errorf("eztv: %w", provider.ErrNotCarried)
+}
+
+func TestPrimaryCatalogueVerdictAsksByTheProvidersOwnID(t *testing.T) {
+	carrier := &idRecordingCarrier{stubProvider: &stubProvider{}}
+	content := media.SearchResult{ID: "tv/37854", ProviderID: "eztv/1234567", FromCatalogue: true, Title: "Some Show", Type: media.TV}
+	lead := primaryCatalogueVerdict(carrier, content, 1, 1, time.Now().Add(time.Minute))
+	if len(carrier.asked) != 1 || carrier.asked[0] != "eztv/1234567" || lead == "" {
+		t.Fatalf("asked %q, lead %q; want one lookup by eztv/1234567 and a lead", carrier.asked, lead)
+	}
+}
+
+func TestPrimaryCatalogueVerdictSkipsACatalogueRowWithoutAProviderID(t *testing.T) {
+	carrier := &idRecordingCarrier{stubProvider: &stubProvider{}}
+	content := media.SearchResult{ID: "tv/37854", FromCatalogue: true, Title: "Some Show", Type: media.TV}
+	lead := primaryCatalogueVerdict(carrier, content, 1, 1, time.Now().Add(time.Minute))
+	if len(carrier.asked) != 0 || lead != "" {
+		t.Fatalf("asked %q, lead %q; want no lookup and no lead for an ID the provider cannot resolve", carrier.asked, lead)
 	}
 }

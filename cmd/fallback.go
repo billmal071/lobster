@@ -259,7 +259,8 @@ type episodeCarrier interface {
 
 func primaryCatalogueVerdict(primary provider.Provider, content media.SearchResult, season, episode int, deadline time.Time) string {
 	carrier, ok := primary.(episodeCarrier)
-	if !ok || season <= 0 || episode <= 0 {
+	callID := content.CallID()
+	if !ok || season <= 0 || episode <= 0 || callID == "" {
 		return ""
 	}
 	remaining := time.Until(deadline)
@@ -267,7 +268,7 @@ func primaryCatalogueVerdict(primary provider.Provider, content media.SearchResu
 		return ""
 	}
 	answer := make(chan error, 1)
-	go func() { answer <- carrier.CarriesEpisode(content.ID, season, episode) }()
+	go func() { answer <- carrier.CarriesEpisode(callID, season, episode) }()
 	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 	select {
