@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -471,4 +472,59 @@ func TestHLSFailedSegmentLeavesNoFileToTrustOnResume(t *testing.T) {
 		t.Fatal("expected the short segment to fail")
 	}
 	requireMissing(t, segmentPath(StagingDir(out, job.id), 0))
+}
+
+func TestHLSFailedSegmentLookupLeavesTheLegacyPartsForTheNextResume(t *testing.T) {
+	srv := makeHLSServer(t, 5)
+	defer srv.Close()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "queue.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	out := filepath.Join(dir, "Movie.mkv")
+	id, err := s.InsertDownload(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", OutputPath: out, Status: "downloading"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	segs := make([]store.Segment, 5)
+	for i := range segs {
+		segs[i] = store.Segment{Idx: i, URL: fmt.Sprintf("%s/seg_%05d.ts", srv.URL, i)}
+	}
+	if err := s.InsertSegments(id, segs); err != nil {
+		t.Fatal(err)
+	}
+	s.MarkSegmentDone(id, 0)
+	s.MarkSegmentDone(id, 1)
+	writeFile(t, filepath.Join(out+".parts", "seg_00000.ts"), "FAKE_TS_SEGMENT_DATA_1234567890")
+	writeFile(t, filepath.Join(out+".parts", "seg_00001.ts"), "FAKE_TS_SEGMENT_DATA_1234567890")
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("ALTER TABLE segments RENAME TO segments_offline"); err != nil {
+		t.Fatal(err)
+	}
+
+	var fetched int32
+	e := &HLSEngine{Client: countingClient(srv, &fetched), Store: s, RetryDelay: time.Millisecond}
+	if err := e.ResumeWithID(context.Background(), id, srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+		t.Fatal("resume succeeded while its segments could not be read")
+	}
+	requireMissing(t, StagingDir(out, id))
+
+	if _, err := raw.Exec("ALTER TABLE segments_offline RENAME TO segments"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ResumeWithID(context.Background(), id, srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&fetched); got != 4 {
+		t.Fatalf("requests = %d, want 4 (playlist + 3 missing segments; legacy segments reused)", got)
+	}
+	requireMissing(t, out+".parts")
 }

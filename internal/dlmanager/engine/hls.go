@@ -53,7 +53,10 @@ func (e *HLSEngine) ResumeWithID(ctx context.Context, downloadID int, streamURL,
 func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, downloadID int) error {
 	var existingSegs []store.Segment
 	if downloadID > 0 {
-		existingSegs, _ = e.Store.GetSegments(downloadID)
+		var err error
+		if existingSegs, err = e.Store.GetSegments(downloadID); err != nil {
+			return fmt.Errorf("reading saved segments: %w", err)
+		}
 	}
 	partsDir, err := e.prepareStaging(outputPath, downloadID, len(existingSegs) > 0)
 	if err != nil {
