@@ -158,3 +158,43 @@ func TestRemoveOfAJobWithNothingStagedSucceeds(t *testing.T) {
 		t.Fatalf("rows = %d, want the download removed", len(list))
 	}
 }
+
+func TestRemoveKeepsTheDownloadWhenItsStagingCannotBeDeleted(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	mgr, _, dir := setupTestManager(t, nil)
+	out := filepath.Join(dir, "Movie.mkv")
+	id, err := mgr.Queue(&store.Download{Title: "A", MediaTitle: "A", MediaType: "movie", OutputPath: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := engine.StagingDir(out, id)
+	if err := os.MkdirAll(staged, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staged, "download.part"), []byte("partial"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(staged, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(staged, 0755) })
+
+	if err := mgr.Remove(id); err == nil {
+		t.Fatal("Remove succeeded while the staging folder could not be deleted")
+	}
+	if _, err := mgr.Store().GetDownload(id); err != nil {
+		t.Fatalf("download gone before its staging was deleted: %v", err)
+	}
+
+	if err := os.Chmod(staged, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Remove(id); err != nil {
+		t.Fatalf("second Remove = %v", err)
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatalf("staging still exists after the retried Remove (err %v)", err)
+	}
+}
