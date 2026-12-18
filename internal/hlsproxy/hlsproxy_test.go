@@ -232,3 +232,38 @@ func TestProxyRejectsOversizedUpstreamBody(t *testing.T) {
 		t.Fatalf("status = %d, want 502 for an oversized upstream body", resp.StatusCode)
 	}
 }
+
+func TestProxyResolvesRelativeURIsAgainstTheRedirectedPlaylistURL(t *testing.T) {
+	mux := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/watch/master.m3u8":
+			http.Redirect(w, r, "/cdn/hls/master.m3u8", http.StatusFound)
+		case "/cdn/hls/master.m3u8":
+			io.WriteString(w, "#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mux.Close()
+
+	p, _ := New("", "")
+	defer p.Close()
+
+	resp, err := http.Get(p.PlaylistURL(mux.URL + "/watch/master.m3u8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var segUpstream string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, p.base) {
+			u, _ := url.Parse(line)
+			raw, _ := base64.RawURLEncoding.DecodeString(u.Query().Get("u"))
+			segUpstream = string(raw)
+		}
+	}
+	if segUpstream != mux.URL+"/cdn/hls/seg0.ts" {
+		t.Fatalf("segment upstream = %q, want it resolved against the redirect target %q", segUpstream, mux.URL+"/cdn/hls/seg0.ts")
+	}
+}

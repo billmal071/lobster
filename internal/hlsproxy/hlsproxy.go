@@ -161,7 +161,7 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 	payload := stripPNG(body)
 	contentType := "video/mp2t"
 	if isPlaylist(body) {
-		payload = p.rewritePlaylist(body, upstream)
+		payload = p.rewritePlaylist(body, resp.Request.URL.String())
 		contentType = "application/vnd.apple.mpegurl"
 	}
 	w.Header().Set("Content-Type", contentType)
