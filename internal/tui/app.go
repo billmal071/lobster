@@ -343,6 +343,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					outputDir, err := m.config.ExpandDownloadDir()
 					if err != nil {
 						m.err = err
+						m.toast = ""
 						return m, nil
 					}
 					cmd := m.dlDialog.start(*m.currentItem, m.providerForActiveTab(), m.dlManager, outputDir)
@@ -365,6 +366,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case errMsg:
 		m.err = msg.err
+		m.toast = ""
 		m.list.StopSpinner()
 
 	case resultsFetchedMsg:
@@ -439,12 +441,21 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, listenProgressCmd(m.dlManager))
 		}
 
+	case downloads.ActionResult:
+		m.err = msg.Err
+		if msg.Err != nil {
+			m.toast = ""
+		}
+
 	case downloadQueuedMsg:
 		m.toast = fmt.Sprintf("Queued: %s", msg.title)
 		cmds = append(cmds, m.downloadsModel.Init())
 
 	case downloadBatchQueuedMsg:
 		m.toast = fmt.Sprintf("Queued %d episodes: %s", msg.count, msg.title)
+		if len(msg.skipped) > 0 {
+			m.toast += fmt.Sprintf("; skipped %d: %v", len(msg.skipped), msg.skipped[0])
+		}
 		cmds = append(cmds, m.downloadsModel.Init())
 
 	case posterDrawMsg:

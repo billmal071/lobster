@@ -35,25 +35,39 @@ func (e *HLSEngine) Type() string { return "hls" }
 
 // Download fetches an HLS stream: parse m3u8, download segments, mux to output.
 func (e *HLSEngine) Download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, 0)
+	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, Job{})
 }
 
 // Resume continues an HLS download from where it left off using segment tracking.
 func (e *HLSEngine) Resume(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
 	// Extract download ID from store by matching output path.
-	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, 0)
+	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, Job{})
 }
 
-// ResumeWithID continues an HLS download using a known download ID for segment tracking.
-func (e *HLSEngine) ResumeWithID(ctx context.Context, downloadID int, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, downloadID)
+// ResumeWithID continues the HLS download job, tracking its segments in the store under job.ID.
+func (e *HLSEngine) ResumeWithID(ctx context.Context, job Job, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
+	if err := job.valid(); err != nil {
+		return err
+	}
+	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, job)
 }
 
-// downloadHLS fetches the playlist, downloads the segments that are not already recorded as complete for downloadID into outputPath+".parts", reporting progress per segment, then muxes them into outputPath and removes the parts directory.
-func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, downloadID int) error {
-	partsDir := outputPath + ".parts"
-	if err := os.MkdirAll(partsDir, 0755); err != nil {
-		return fmt.Errorf("creating parts dir: %w", err)
+// downloadHLS fetches the playlist, downloads the segments not already on disk for job into its staging folder, reporting progress per segment, then muxes them into outputPath and removes the staging folder. A zero job stages in a temporary folder and records nothing in the store.
+func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, job Job) error {
+	downloadID := job.ID
+	var existingSegs []store.Segment
+	if downloadID > 0 {
+		var err error
+		if existingSegs, err = e.Store.GetSegments(downloadID); err != nil {
+			return fmt.Errorf("reading saved segments: %w", err)
+		}
+	}
+	partsDir, err := e.prepareStaging(outputPath, job, len(existingSegs) > 0)
+	if err != nil {
+		return err
+	}
+	if downloadID <= 0 {
+		defer removeStaging(partsDir)
 	}
 
 	// Fetch and parse the m3u8 playlist.
@@ -67,19 +81,16 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 
 	totalSegments := len(segmentURLs)
 
-	// If we have a download ID, use segment tracking from the store.
 	var completedSet map[int]bool
 	if downloadID > 0 {
-		existingSegs, err := e.Store.GetSegments(downloadID)
-		if err == nil && len(existingSegs) > 0 {
+		if len(existingSegs) > 0 {
 			completedSet = make(map[int]bool)
 			for _, seg := range existingSegs {
-				if seg.Completed {
+				if seg.Completed && fileExists(segmentPath(partsDir, seg.Idx)) {
 					completedSet[seg.Idx] = true
 				}
 			}
 		} else {
-			// First time: insert segments into store.
 			segs := make([]store.Segment, totalSegments)
 			for i, u := range segmentURLs {
 				segs[i] = store.Segment{Idx: i, URL: u}
@@ -144,7 +155,7 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 					return
 				}
 
-				segPath := filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", job.idx))
+				segPath := segmentPath(partsDir, job.idx)
 				if err := e.downloadSegment(dlCtx, job.url, segPath, hdr); err != nil {
 					dlCancel(fmt.Errorf("downloading segment %d: %w", job.idx, err))
 					return
@@ -186,10 +197,44 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 		return fmt.Errorf("muxing segments: %w", err)
 	}
 
-	// Clean up parts directory.
-	os.RemoveAll(partsDir)
-
+	removeStaging(partsDir)
 	return nil
+}
+
+// prepareStaging creates the folder job's segments go in. A job that
+// already recorded segments adopts the outputPath+".parts" folder an earlier
+// release used; a download without a job gets a fresh folder of its own.
+func (e *HLSEngine) prepareStaging(outputPath string, job Job, started bool) (string, error) {
+	if job.ID <= 0 {
+		root := filepath.Join(filepath.Dir(outputPath), stagingRoot)
+		if err := os.MkdirAll(root, 0755); err != nil {
+			return "", fmt.Errorf("creating parts dir: %w", err)
+		}
+		dir, err := os.MkdirTemp(root, tempStagingPrefix)
+		if err != nil {
+			return "", fmt.Errorf("creating parts dir: %w", err)
+		}
+		return dir, nil
+	}
+	dir := StagingDir(outputPath, job)
+	if started {
+		if err := adoptLegacy(outputPath+".parts", dir); err != nil {
+			return "", fmt.Errorf("adopting parts dir: %w", err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", fmt.Errorf("creating parts dir: %w", err)
+	}
+	return dir, nil
+}
+
+func segmentPath(partsDir string, idx int) string {
+	return filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", idx))
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // downloadSegment downloads one segment, retrying with exponential backoff up to MaxRetries attempts (three when unset) and stopping early when ctx is cancelled.
@@ -244,14 +289,20 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(segPath)
+	tmpPath := segPath + ".tmp"
+	f, err := os.Create(tmpPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
 	_, err = io.Copy(f, resp.Body)
-	return err
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, segPath)
 }
 
 // fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its last variant.
@@ -380,8 +431,7 @@ func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int)
 	defer out.Close()
 
 	for i := 0; i < totalSegments; i++ {
-		segPath := filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", i))
-		f, err := os.Open(segPath)
+		f, err := os.Open(segmentPath(partsDir, i))
 		if err != nil {
 			return fmt.Errorf("opening segment %d: %w", i, err)
 		}

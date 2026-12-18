@@ -107,6 +107,28 @@ When downloading TV episodes, lobster offers batch options:
 - **Download all episodes** in the selected season
 - **Download range** — e.g., `1-5`, `3,7,9`, `1-3,7,10-12`
 
+### The TUI download queue
+
+Downloads queued from the TUI (`d` or `D` in Browse) keep their partial data in
+`.lobster-staging/<queue id>-<download id>/` next to the output file, where the
+queue id is a random id stored in the queue's database. Each download has its
+own folder, and lobster deletes it when the download completes or is removed.
+
+The queue refuses a file that another download in it has not completed yet.
+A failed or cancelled download keeps its file, because Retry can still run it;
+remove it from the queue to free the file. In the Downloads tab, `x` cancels
+only a download that has not completed or failed, and `r` retries a failed
+download only while no other unfinished download holds its file. Backspace
+stops a running download and waits up to 30 seconds for it to finish before
+removing it; if it is still running after that, the download stays in the
+queue and you can press Backspace again. When an action is refused, the
+reason appears in the status line.
+
+Before downgrading to a release without `.lobster-staging`, finish or remove
+and requeue unfinished HLS downloads. Older releases look for segments in
+`<output>.parts`: they skip the segments the queue recorded as done, then fail
+on the first one they cannot find, and can truncate the output file first.
+
 ## Watch History
 
 Lobster saves your watch position. Resume where you left off:

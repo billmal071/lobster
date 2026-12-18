@@ -3,7 +3,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -50,7 +52,8 @@ type Segment struct {
 
 // Store wraps a SQLite database for download persistence.
 type Store struct {
-	db *sql.DB
+	db         *sql.DB
+	instanceID string
 }
 
 const schema = `
@@ -70,6 +73,7 @@ CREATE TABLE IF NOT EXISTS downloads (
     referer        TEXT DEFAULT '',
     user_agent     TEXT NOT NULL DEFAULT '',
     output_path    TEXT NOT NULL,
+    output_key     TEXT NOT NULL DEFAULT '',
     subtitle_url   TEXT DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'queued',
     error          TEXT DEFAULT '',
@@ -88,6 +92,11 @@ CREATE TABLE IF NOT EXISTS segments (
     url         TEXT NOT NULL,
     completed   BOOLEAN DEFAULT 0,
     UNIQUE(download_id, idx)
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 `
 
@@ -131,7 +140,26 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db}, nil
+	instanceID, err := loadInstanceID(db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("reading queue instance id: %w", err)
+	}
+
+	return &Store{db: db, instanceID: instanceID}, nil
+}
+
+func loadInstanceID(db *sql.DB) (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('instance_id', ?)`, hex.EncodeToString(b)); err != nil {
+		return "", err
+	}
+	var id string
+	err := db.QueryRow(`SELECT value FROM meta WHERE key = 'instance_id'`).Scan(&id)
+	return id, err
 }
 
 // execWhileLocked runs a statement, retrying for up to five seconds while
@@ -156,6 +184,7 @@ func migrate(db *sql.DB) error {
 		{"year", "ALTER TABLE downloads ADD COLUMN year TEXT NOT NULL DEFAULT ''"},
 		{"user_agent", "ALTER TABLE downloads ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''"},
 		{"from_catalogue", "ALTER TABLE downloads ADD COLUMN from_catalogue INTEGER NOT NULL DEFAULT 0"},
+		{"output_key", "ALTER TABLE downloads ADD COLUMN output_key TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := hasColumn(db, "downloads", col.name)
 		if err != nil {
@@ -167,6 +196,12 @@ func migrate(db *sql.DB) error {
 		if err := addColumn(db, col.ddl); err != nil {
 			return fmt.Errorf("adding downloads.%s: %w", col.name, err)
 		}
+	}
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS downloads_output_key ON downloads(output_key)"); err != nil {
+		return fmt.Errorf("indexing downloads.output_key: %w", err)
+	}
+	if err := backfillDestinationKeys(db); err != nil {
+		return fmt.Errorf("keying existing downloads: %w", err)
 	}
 	return nil
 }
@@ -200,32 +235,77 @@ func hasColumn(db *sql.DB, table, column string) (bool, error) {
 	return false, rows.Err()
 }
 
+// InstanceID returns the random id that tells this queue database apart from
+// any other, stored in the database so it is the same on every open.
+func (s *Store) InstanceID() string {
+	return s.instanceID
+}
+
 // Close closes the database connection.
 func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// InsertDownload adds a new download and returns its ID.
+// InsertDownload adds a new download and returns its ID. It refuses, in the
+// same statement as the insert, a download whose output path is owned by
+// another download that has not completed. When the owner finishes between
+// that refusal and the lookup naming it, the insert is tried again, up to
+// insertAttempts times.
 func (s *Store) InsertDownload(d *Download) (int, error) {
+	key, err := DestinationKey(d.OutputPath)
+	if err != nil {
+		return 0, err
+	}
+	if err := backfillDestinationKeys(s.db); err != nil {
+		return 0, fmt.Errorf("keying existing downloads: %w", err)
+	}
+	for range insertAttempts {
+		id, inserted, err := s.insertUnowned(d, key)
+		if err != nil || inserted {
+			return id, err
+		}
+		owner, err := findDestinationOwner(s, key, d.OutputPath)
+		if err != nil {
+			return 0, err
+		}
+		if owner != nil {
+			return 0, owner
+		}
+	}
+	return 0, fmt.Errorf("inserting download: the owner of %s kept changing; try again", d.OutputPath)
+}
+
+const insertAttempts = 3
+
+func (s *Store) insertUnowned(d *Download, key string) (int, bool, error) {
 	res, err := s.db.Exec(`
 		INSERT INTO downloads (title, media_title, media_type, year, from_catalogue, season, episode,
 			media_id, episode_id, stream_url, stream_type, referer, user_agent,
-			output_path, subtitle_url, status, error,
+			output_path, output_key, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM downloads WHERE output_key = ? AND status <> 'completed')`,
 		d.Title, d.MediaTitle, d.MediaType, d.Year, d.FromCatalogue, d.Season, d.Episode,
 		d.MediaID, d.EpisodeID, d.StreamURL, d.StreamType, d.Referer, d.UserAgent,
-		d.OutputPath, d.SubtitleURL, d.Status, d.Error,
+		d.OutputPath, key, d.SubtitleURL, d.Status, d.Error,
 		d.TotalBytes, d.DoneBytes, d.TotalSegments, d.DoneSegments,
+		key,
 	)
 	if err != nil {
-		return 0, fmt.Errorf("inserting download: %w", err)
+		return 0, false, fmt.Errorf("inserting download: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("inserting download: %w", err)
+	}
+	if n == 0 {
+		return 0, false, nil
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		return 0, fmt.Errorf("getting insert ID: %w", err)
+		return 0, false, fmt.Errorf("getting insert ID: %w", err)
 	}
-	return int(id), nil
+	return int(id), true, nil
 }
 
 // GetDownload retrieves a download by ID.
@@ -246,7 +326,7 @@ func (s *Store) GetDownload(id int) (*Download, error) {
 		&d.CreatedAt, &d.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("download %d not found", id)
+		return nil, fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("getting download: %w", err)
@@ -295,7 +375,7 @@ func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -310,7 +390,7 @@ func (s *Store) UpdateProgress(id int, doneBytes int64, doneSegments int) error 
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -325,7 +405,7 @@ func (s *Store) UpdateStreamInfo(id int, streamURL, streamType, referer, userAge
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -338,7 +418,7 @@ func (s *Store) DeleteDownload(id int) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
