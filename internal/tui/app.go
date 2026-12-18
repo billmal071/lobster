@@ -605,10 +605,10 @@ func (m AppModel) View() string {
 		Padding(0, 2)
 
 	var footer string
-	if m.toast != "" {
-		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
-	} else if m.activeTab == tabDownloads && m.dlActionErr != nil {
+	if m.activeTab == tabDownloads && m.dlActionErr != nil {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.dlActionErr))
+	} else if m.toast != "" {
+		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
 	} else if m.err != nil {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
 	} else if m.activeTab == tabDownloads {

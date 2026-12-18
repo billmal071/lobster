@@ -216,3 +216,54 @@ func TestDownloadActionErrorAfterLeavingTheTabKeepsTheBrowseToast(t *testing.T) 
 		t.Fatalf("a download action failing in the background cleared the browse toast:\n%s", view)
 	}
 }
+
+func TestLateQueueConfirmationKeepsTheDownloadActionError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{"single", downloadQueuedMsg{downloadID: 9, title: "Movie"}},
+		{"season", downloadBatchQueuedMsg{count: 3, title: "Show"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newIdleManager(t)
+			a := queueDownload(t, mgr, "A")
+			m := downloadsTab(t, mgr)
+			want := vanish(t, mgr, a)
+			m = press(m, "backspace")
+
+			m, _ = m.Update(tc.msg)
+			if view := m.View(); !strings.Contains(view, want) {
+				t.Fatalf("a late queue confirmation hid the download action error %q:\n%s", want, view)
+			}
+		})
+	}
+}
+
+func TestPauseOnAFinishedRowKeepsTheDownloadActionError(t *testing.T) {
+	for _, status := range []string{"completed", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			mgr := newIdleManager(t)
+			queueDownload(t, mgr, "A")
+			queueDownload(t, mgr, "B")
+			m := downloadsTab(t, mgr)
+			shown, err := mgr.Store().ListDownloads()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.Store().UpdateStatus(shown[1].ID, status, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := vanish(t, mgr, shown[0].ID)
+			m = press(m, "backspace")
+
+			if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")}); cmd != nil {
+				t.Fatalf("pause on a %s row returned a command", status)
+			}
+			m = press(m, "p")
+			if view := m.View(); !strings.Contains(view, want) {
+				t.Fatalf("pause on a %s row cleared the download action error %q:\n%s", status, want, view)
+			}
+		})
+	}
+}

@@ -116,15 +116,13 @@ func (m *Model) togglePause() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
-	return m.act(func() error {
-		switch dl.Status {
-		case "downloading", "queued":
-			return m.manager.Pause(dl.ID)
-		case "paused":
-			return m.manager.Resume(dl.ID)
-		}
-		return nil
-	})
+	switch dl.Status {
+	case "downloading", "queued":
+		return m.act(func() error { return m.manager.Pause(dl.ID) })
+	case "paused":
+		return m.act(func() error { return m.manager.Resume(dl.ID) })
+	}
+	return nil
 }
 
 func (m *Model) cancelSelected() tea.Cmd {
