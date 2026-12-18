@@ -565,7 +565,7 @@ var openSubtitlesCodes = map[string]string{
 	"hindi":      "hi",
 }
 
-// mapLanguageCode maps a language name or ISO 639 code to its ISO 639-1 code, defaulting to "en".
+// mapLanguageCode returns the two-letter code for a language name or code, passes an unknown two-letter code through, and returns "en" otherwise.
 func mapLanguageCode(pref string) string {
 	name := lang.Canonical(pref)
 	if code, ok := openSubtitlesCodes[name]; ok {
