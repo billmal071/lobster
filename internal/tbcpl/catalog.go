@@ -15,7 +15,14 @@ type Site struct {
 
 // Catalog is a flattened view of all sites across all categories.
 type Catalog struct {
-	Sites []Site
+	Sites        []Site
+	DroppedCache *DroppedCache
+}
+
+// DroppedCache records a cache past the 30-day cap that Load set aside for the snapshot.
+type DroppedCache struct {
+	AgeDays int
+	Err     string
 }
 
 type rawCatalog struct {

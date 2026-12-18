@@ -319,6 +319,12 @@ a `failed_sources` array naming what didn't. Check for that key even on
 success — a channel missing from the list may be a symptom of a listed
 failure rather than genuinely absent.
 
+With the TBCPL feed on, a top-level `warnings` array (inside `error` when the
+command fails) may carry `{"code": "tbcpl_list_outdated", "cache_age_days":
+N, "message": "..."}`: the TBCPL list could not be refreshed and lobster fell
+back to its built-in list, so live TV playlists from TBCPL may be missing.
+Tell the user rather than treating a missing channel as absent.
+
 ### Playing a channel
 
 Play a channel ref exactly like a film ref:

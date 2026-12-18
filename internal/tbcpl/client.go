@@ -67,7 +67,7 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 // Load returns a non-nil catalog, preferring fresh cache, then network,
 // then a stale cache up to maxCacheAge old, then the embedded snapshot. It
 // never returns nil. A cache older than maxCacheAge is passed over for the
-// snapshot with one warning.
+// snapshot with one warning, and recorded in the snapshot's DroppedCache.
 //
 // The disk cache holds the global catalog only: cl.cachePath is a single file,
 // so caching a region-specific list there would let a later Load of a different
@@ -92,13 +92,15 @@ func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 		return c
 	}
 	cl.log("tbcpl: fetch failed, falling back: %v", err)
+	var dropped *DroppedCache
 	if useCache {
 		if c, age, ok := cl.readStaleCache(); ok {
 			if age <= maxCacheAge {
 				cl.log("tbcpl: using stale cache")
 				return c
 			}
-			cl.warn("TBCPL list is %d days old; refresh failed: %v; using the built-in list", int(age/(24*time.Hour)), err)
+			dropped = &DroppedCache{AgeDays: int(age / (24 * time.Hour)), Err: err.Error()}
+			cl.warn("TBCPL list is %d days old; refresh failed: %v; using the built-in list", dropped.AgeDays, err)
 		}
 	}
 	cl.log("tbcpl: using embedded snapshot")
@@ -106,6 +108,7 @@ func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 	if c == nil {
 		c = &Catalog{}
 	}
+	c.DroppedCache = dropped
 	return c
 }
 
@@ -129,7 +132,7 @@ func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 	for _, s := range global.Sites {
 		seen[s.URL] = true
 	}
-	merged := &Catalog{Sites: global.Sites}
+	merged := &Catalog{Sites: global.Sites, DroppedCache: global.DroppedCache}
 	for _, s := range regionCat.Sites {
 		if !seen[s.URL] {
 			merged.Sites = append(merged.Sites, s)

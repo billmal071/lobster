@@ -317,3 +317,61 @@ func TestLoadStopsWhenTheCallerCancels(t *testing.T) {
 		t.Fatalf("Load took %v after the caller's 200ms deadline", elapsed)
 	}
 }
+
+func TestLoadRecordsTheDroppedOverAgeCache(t *testing.T) {
+	useBases(t, notFound(t), notFound(t))
+	cache := writeAgedCache(t, altJSON, 31*24*time.Hour)
+	cat := NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if cat.DroppedCache == nil {
+		t.Fatal("DroppedCache not set after an over-age cache was set aside")
+	}
+	if cat.DroppedCache.AgeDays != 31 || !strings.Contains(cat.DroppedCache.Err, "http 404") {
+		t.Fatalf("DroppedCache = %+v, want 31 days and the 404", *cat.DroppedCache)
+	}
+}
+
+func TestLoadLeavesDroppedCacheUnsetWithoutAnOverAgeCache(t *testing.T) {
+	cases := map[string]func(t *testing.T) *Catalog{
+		"fresh cache": func(t *testing.T) *Catalog {
+			useBases(t, notFound(t))
+			cache := writeAgedCache(t, altJSON, time.Minute)
+			return NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+		},
+		"stale cache inside the cap": func(t *testing.T) *Catalog {
+			useBases(t, notFound(t))
+			cache := writeAgedCache(t, altJSON, 10*24*time.Hour)
+			return NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+		},
+		"no cache at all": func(t *testing.T) *Catalog {
+			useBases(t, notFound(t))
+			return NewClient(filepath.Join(t.TempDir(), "none.json"), time.Hour, nil, nil).Load(context.Background(), "")
+		},
+	}
+	for name, load := range cases {
+		t.Run(name, func(t *testing.T) {
+			if cat := load(t); cat.DroppedCache != nil {
+				t.Fatalf("DroppedCache = %+v, want nil", *cat.DroppedCache)
+			}
+		})
+	}
+}
+
+func TestLoadMergedKeepsTheDroppedCacheRecord(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Region-Links/links.US.json" {
+			w.Write([]byte(altJSON))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	useBases(t, srv.URL)
+	cache := writeAgedCache(t, sampleJSON, 31*24*time.Hour)
+	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+	if !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("region overlay missing: %+v", cat.Sites)
+	}
+	if cat.DroppedCache == nil || cat.DroppedCache.AgeDays != 31 {
+		t.Fatalf("DroppedCache = %+v, want the 31-day record carried through the merge", cat.DroppedCache)
+	}
+}

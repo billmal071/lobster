@@ -560,7 +560,7 @@ naming the value you typed.
 
 ### TBCPL catalog feed
 
-Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. Lobster reads the list from the data source tbcpl.lol's own pages use (`raw.githubusercontent.com/N3rdmade/TBCPL/main/public`), then from tbcpl.lol, and caches it for 12 hours. If neither returns a usable list, a cached list up to 30 days old is used. An older cache is set aside for the snapshot built into lobster, with one warning on stderr: `TBCPL list is N days old; refresh failed: …`.
+Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. Lobster reads the list from the data source tbcpl.lol's own pages use (`raw.githubusercontent.com/N3rdmade/TBCPL/main/public`), then from tbcpl.lol, and caches it for 12 hours. One refresh spends at most 8 seconds across both sources, so a stalled source does not eat into the time `channels` and a live `play --ref` have left to load playlists. If neither returns a usable list, a cached list up to 30 days old is used. An older cache is set aside for the snapshot built into lobster, with one warning on stderr: `TBCPL list is N days old; refresh failed: …`. `lobster channels` reports the same event as a `tbcpl_list_outdated` entry, with `cache_age_days` and a message naming the refresh error, in a top-level `warnings` array (inside `error` when the command fails).
 
 ```toml
 # Participate in the TBCPL catalog feed (default: true)
