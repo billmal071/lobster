@@ -219,3 +219,20 @@ func TestPublicGuardSendsProxiedRequestsToTheProxyUndialled(t *testing.T) {
 		t.Fatalf("proxy hits %d, guarded dials %v; a proxied request goes to the proxy", proxied.Load(), f.dialed)
 	}
 }
+
+func TestPublicGuardFailsWhenProxySelectionFails(t *testing.T) {
+	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer public.Close()
+	f := &fakeNet{}
+	g := f.guard(t, map[string]string{"cdn.test": "93.184.216.34"}, public.Listener.Addr().String())
+	g.Proxy = func(*http.Request) (*url.URL, error) { return nil, fmt.Errorf("invalid proxy configuration") }
+	if resp, err := g.Client().Get("http://cdn.test/seg.ts"); err == nil {
+		resp.Body.Close()
+		t.Fatal("a request whose proxy could not be chosen was sent directly")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.dialed) != 0 {
+		t.Fatalf("dialled %v", f.dialed)
+	}
+}

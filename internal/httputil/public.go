@@ -122,7 +122,11 @@ type publicRouter struct {
 }
 
 func (r publicRouter) RoundTrip(req *http.Request) (*http.Response, error) {
-	if u, err := r.proxy(req); err == nil && u != nil {
+	u, err := r.proxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if u != nil {
 		return r.proxied.RoundTrip(req)
 	}
 	return r.direct.RoundTrip(req)
