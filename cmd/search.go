@@ -1051,7 +1051,7 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 		}
 	}
 
-	result, playErr := p2.Play(stream, title, startPos, subFiles)
+	result, playErr := p2.Play(subtitlesForPlayer(p2, stream), title, startPos, subFiles)
 
 	// Save to history before surfacing any player error: Play returns the
 	// tracked position alongside the error, and an abnormal exit (killed,
