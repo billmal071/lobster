@@ -274,11 +274,16 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state, or skips it when Remove deleted its row after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
+// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when Remove deleted its row after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancel(m.ctx)
 	job := &activeDownload{cancel: dlCancel, done: make(chan struct{})}
 	m.mu.Lock()
+	for previous := m.active[dl.ID]; previous != nil; previous = m.active[dl.ID] {
+		m.mu.Unlock()
+		<-previous.done
+		m.mu.Lock()
+	}
 	if _, err := m.store.GetDownload(dl.ID); errors.Is(err, store.ErrNotFound) {
 		m.mu.Unlock()
 		dlCancel()

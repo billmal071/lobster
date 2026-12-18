@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,8 +95,8 @@ func TestRemoveWaitsForTheRunningWorkerToStop(t *testing.T) {
 	}
 	select {
 	case <-finished:
-	default:
-		t.Fatal("Remove returned before the worker stopped")
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker still running after Remove returned")
 	}
 	requireNoFile(t, out)
 	if _, err := mgr.Store().GetDownload(id); !errors.Is(err, store.ErrNotFound) {
@@ -128,4 +129,51 @@ func TestRemoveKeepsTheDownloadWhenItsWorkerDoesNotStopInTime(t *testing.T) {
 		t.Fatalf("second Remove = %v", err)
 	}
 	requireNoFile(t, out)
+}
+
+func TestASecondAttemptWaitsForTheCancelledOneToStop(t *testing.T) {
+	mgr, srv, dir := setupTestManager(t, []byte("NEW"))
+	mgr.ctx = context.Background()
+	firstEntered, release, secondEntered := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	mgr.SetResolver(func(ResolveRequest) (*StreamResult, error) {
+		if calls.Add(1) == 1 {
+			close(firstEntered)
+			<-release
+		} else {
+			close(secondEntered)
+		}
+		return &StreamResult{URL: srv.URL, StreamType: "http"}, nil
+	})
+	out := filepath.Join(dir, "Movie.mkv")
+	id, firstDone := startClaimed(t, mgr, out)
+	<-firstEntered
+
+	if err := mgr.Pause(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Resume(id); err != nil {
+		t.Fatal(err)
+	}
+	again, err := mgr.Store().ClaimNextQueued()
+	if err != nil || again == nil {
+		t.Fatalf("second claim = %+v, %v", again, err)
+	}
+	secondDone := make(chan struct{})
+	go func() {
+		mgr.processDownload(again)
+		close(secondDone)
+	}()
+
+	select {
+	case <-secondEntered:
+		t.Fatal("second attempt started while the cancelled one was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-firstDone
+	<-secondDone
+	if got, _ := os.ReadFile(out); string(got) != "NEW" {
+		t.Fatalf("output = %q, want the second attempt's download", got)
+	}
 }

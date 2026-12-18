@@ -34,6 +34,7 @@ var (
 	backspace = tea.KeyMsg{Type: tea.KeyBackspace}
 	retryKey  = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")}
 	cancelKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}
+	down      = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")}
 )
 
 func TestRemoveThatFailsShowsItsErrorInTheStatusLine(t *testing.T) {
@@ -90,6 +91,16 @@ func TestRetryRefusedForAnOwnedDestinationShowsWhy(t *testing.T) {
 	}
 
 	m, _ := downloadsTab(t, mgr).Update(downloadQueuedMsg{title: "B"})
+	list, err := mgr.Store().ListDownloads()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range list {
+		if d.ID == a {
+			break
+		}
+		m = press(m, down)
+	}
 	m = press(m, retryKey)
 	if view := m.View(); !strings.Contains(view, "already in the download queue") {
 		t.Fatalf("view after a refused Retry does not say why:\n%s", view)
