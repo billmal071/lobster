@@ -10,8 +10,24 @@ import (
 	"lobster/internal/media"
 )
 
-// MaxPlayerSubtitles bounds the URLs a player is given: mpv fetches each one before the first frame.
+// MaxPlayerSubtitles bounds the subtitles a player is given, as URLs or staged files: each one is fetched before the first frame.
 const MaxPlayerSubtitles = 3
+
+const maxStageAttempts = 2 * MaxPlayerSubtitles
+
+// Stage downloads subtitles in order until MaxPlayerSubtitles files are staged or maxStageAttempts downloads have been tried, and returns the staged paths.
+func Stage(subtitles []media.Subtitle, download func(media.Subtitle) (string, error)) []string {
+	var staged []string
+	for i, sub := range subtitles {
+		if len(staged) == MaxPlayerSubtitles || i == maxStageAttempts {
+			break
+		}
+		if path, err := download(sub); err == nil {
+			staged = append(staged, path)
+		}
+	}
+	return staged
+}
 
 // ForPlayer returns the subtitles in the preferred language that a player should load; an empty preference keeps every language.
 func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {

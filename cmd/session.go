@@ -482,27 +482,23 @@ func resolveSubtitles(stream *media.Stream, title string, season, episode int) (
 		reportNoSubtitles(title, asked)
 		return nil, noCleanup
 	}
-	// Limit to 3 subtitle downloads to avoid stream URL expiry.
-	if len(subs) > 3 {
-		subs = subs[:3]
-	}
-
 	tmpDir, err := subtitle.NewTempDir()
 	if err != nil {
 		return nil, noCleanup
 	}
+	return stageSubtitles(tmpDir, subs, season, episode), tmpDir.Cleanup
+}
 
-	var subFiles []string
-	for _, sub := range subs {
+func stageSubtitles(tmpDir *subtitle.TempDir, subs []media.Subtitle, season, episode int) []string {
+	return subtitle.Stage(subs, func(sub media.Subtitle) (string, error) {
 		f, err := subtitleDownload(tmpDir, sub, season, episode)
 		if err != nil {
 			debugf("subtitle download failed (%s): %v", sub.Label, err)
-			continue
+			return "", err
 		}
 		debugf("subtitle file: %s (%s)", f, sub.Label)
-		subFiles = append(subFiles, f)
-	}
-	return subFiles, tmpDir.Cleanup
+		return f, nil
+	})
 }
 
 // downloadEpisode handles the download path.

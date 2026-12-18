@@ -959,10 +959,6 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 			),
 			season, episode,
 		)
-		// Limit to 3 subtitle downloads to avoid stream URL expiry.
-		if len(subs) > 3 {
-			subs = subs[:3]
-		}
 		if len(subs) == 0 {
 			reportNoSubtitles(title, asked)
 		}
@@ -970,15 +966,7 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 			tmpDir, err := subtitle.NewTempDir()
 			if err == nil {
 				defer tmpDir.Cleanup()
-				for _, sub := range subs {
-					f, err := subtitleDownload(tmpDir, sub, season, episode)
-					if err != nil {
-						debugf("subtitle download failed (%s): %v", sub.Label, err)
-						continue
-					}
-					debugf("subtitle file: %s (%s)", f, sub.Label)
-					subFiles = append(subFiles, f)
-				}
+				subFiles = stageSubtitles(tmpDir, subs, season, episode)
 			}
 		}
 	}
