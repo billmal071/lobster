@@ -29,7 +29,7 @@ Lobster is a security-hardened Go rewrite of [lobster.sh](https://github.com/jus
 - ⬇ Download with ffmpeg for offline viewing
 - 🌍 Subtitles with automatic language matching
 - ▶ Watch history with resume on by default (`--continue=false` to start fresh)
-- 🎞 Quality selection — 360p, 480p, 720p, 1080p (HLS variant matching)
+- 🎞 Quality selection — 360p, 480p, 720p, 1080p (HLS variant matching), with a warning when the source can't meet it
 - 📺 Live TV — free IPTV channels including a 456-channel Sports category ([jump to guide](#live-tv-and-sports))
 - 📦 JSON output mode for scripting and piping
 - 🛰 TBCPL catalog feed — keeps mirror domains fresh and broadens source/live-TV coverage
