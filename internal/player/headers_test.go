@@ -185,3 +185,67 @@ func TestMPVHeaderArgsSetNoLavfDemuxerOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestMPVHeaderArgsSendTheOriginOnceAlongsideTheReferer(t *testing.T) {
+	s := &media.Stream{Referer: "https://vidrock.to/", Origin: "https://vidrock.to", UserAgent: "UA/1.0, like Gecko"}
+	for _, b := range []struct {
+		label string
+		build func(*media.Stream) []string
+	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", genericHeaderArgs}} {
+		args := b.build(s)
+		n := 0
+		for _, a := range args {
+			if strings.Contains(a, "Origin") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s = %v: want exactly one arg carrying Origin, got %d", b.label, args, n)
+		}
+		hdrs, err := mpvOptionModel(args)
+		if err != nil {
+			t.Fatalf("%s = %v, which mpv will not accept: %v", b.label, args, err)
+		}
+		if hdrs["Origin"] != "https://vidrock.to" || hdrs["Referer"] != "https://vidrock.to/" || hdrs["User-Agent"] != s.UserAgent {
+			t.Errorf("%s: mpv would send %v, want Origin, Referer and User-Agent verbatim", b.label, hdrs)
+		}
+	}
+}
+
+func TestMPVHeaderArgsNormaliseTheOriginToSchemeAndHost(t *testing.T) {
+	hdrs, err := mpvOptionModel(mpvHeaderArgs(&media.Stream{Origin: "https://vidrock.to/embed?a=1"}))
+	if err != nil || hdrs["Origin"] != "https://vidrock.to" {
+		t.Fatalf("headers %v err %v, want Origin https://vidrock.to", hdrs, err)
+	}
+}
+
+func TestMPVHeaderArgsOmitAnEmptyOrUnsafeOrigin(t *testing.T) {
+	for _, o := range []string{"", "https://a.example,X-Evil: 1", "https://a.example\r\nX-Evil: 1", "ftp://a.example"} {
+		for _, a := range mpvHeaderArgs(&media.Stream{Referer: "https://ref/", Origin: o}) {
+			if strings.HasPrefix(a, "--http-header-fields") {
+				t.Errorf("origin %q produced %q, want no header-fields arg", o, a)
+			}
+		}
+	}
+}
+
+func TestVLCWarnsOnceThatItCannotSendAnOrigin(t *testing.T) {
+	var buf strings.Builder
+	warnVLCOrigin(&buf, &media.Stream{Origin: "https://vidrock.to"})
+	if n := strings.Count(buf.String(), "\n"); n != 1 || !strings.Contains(buf.String(), "Origin") {
+		t.Fatalf("warning = %q, want one line naming the Origin header", buf.String())
+	}
+	if args := vlcHeaderArgs(&media.Stream{Origin: "https://vidrock.to"}); len(args) != 0 {
+		t.Fatalf("vlc args = %v, want none: VLC has no Origin option", args)
+	}
+}
+
+func TestVLCDoesNotWarnWithoutAnOrigin(t *testing.T) {
+	var buf strings.Builder
+	warnVLCOrigin(&buf, &media.Stream{Referer: "https://ref/"})
+	warnVLCOrigin(&buf, &media.Stream{Origin: "https://bad\r\nX: 1"})
+	warnVLCOrigin(&buf, &media.Stream{Origin: "https://vidzee.example", Deobfuscate: true})
+	if buf.Len() != 0 {
+		t.Fatalf("warning = %q, want none when no usable Origin is set or the local proxy sends it", buf.String())
+	}
+}

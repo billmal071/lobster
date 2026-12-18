@@ -61,14 +61,14 @@ func TestRequestedQualityIsOnlyAnExplicitChoice(t *testing.T) {
 	}
 }
 
-type streamJSON struct {
+type streamJSONOutput struct {
 	Quality        string  `json:"quality"`
 	QualityWarning *string `json:"quality_warning"`
 }
 
-func decodeStreamJSON(t *testing.T, raw string) streamJSON {
+func decodeStreamJSON(t *testing.T, raw string) streamJSONOutput {
 	t.Helper()
-	var out streamJSON
+	var out streamJSONOutput
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		t.Fatalf("--json output is not valid JSON: %v (%q)", err, raw)
 	}
@@ -109,7 +109,7 @@ func TestResolveAndPlayJSONReportsTheSourcesQualityAndWarns(t *testing.T) {
 	}
 }
 
-func assertQualityWarning(t *testing.T, out streamJSON, warned []string, want string) {
+func assertQualityWarning(t *testing.T, out streamJSONOutput, warned []string, want string) {
 	t.Helper()
 	if want == "" {
 		if out.QualityWarning != nil {

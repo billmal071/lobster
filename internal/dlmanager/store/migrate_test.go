@@ -69,7 +69,7 @@ func TestOpenMigratesThePreviousReleaseSchemaKeepingRows(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListDownloads = %v, %v; want the one old row", list, err)
 	}
-	if list[0].Title != "Old" || list[0].Referer != "https://ref/" || list[0].Year != "" || list[0].UserAgent != "" {
+	if list[0].Title != "Old" || list[0].Referer != "https://ref/" || list[0].Year != "" || list[0].UserAgent != "" || list[0].Origin != "" {
 		t.Fatalf("row = %+v", list[0])
 	}
 }

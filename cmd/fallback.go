@@ -604,6 +604,7 @@ func streamToResult(s *media.Stream) *dlmanager.StreamResult {
 		StreamType: streamType,
 		Referer:    s.Referer,
 		UserAgent:  s.UserAgent,
+		Origin:     s.OriginHeader(),
 	}
 }
 
