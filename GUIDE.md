@@ -83,6 +83,8 @@ Subtitles are enabled by default, matched to your configured language.
 ./lobster "movie" -n              # disable subtitles
 ```
 
+`-l` takes a language name (`english`) or, for the languages lobster knows, its ISO code (`en`, `eng`). Only subtitles in that language reach the player, at most three, in the order the source lists them. A track's language is read from its language tag, or when it has none, from its label or file name (`english_1.vtt`). When the source lists no track in your language, the player gets none of the source's tracks. mpv is also passed `--slang` so it picks a track in that language.
+
 ## Downloading
 
 Download instead of streaming:
