@@ -32,7 +32,7 @@ func NormalizeOrigin(raw string) (string, error) {
 	if scheme != "http" && scheme != "https" {
 		return "", errInvalidOrigin
 	}
-	if u.Hostname() == "" {
+	if u.Hostname() == "" || strings.Contains(u.Host, "%") {
 		return "", errInvalidOrigin
 	}
 	return scheme + "://" + strings.ToLower(u.Host), nil

@@ -86,3 +86,15 @@ func TestNormalizeOriginRejectsEveryControlAndSpaceByteAnywhere(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeOriginRejectsPercentDecodedSeparatorsInAnIPv6Zone(t *testing.T) {
+	for _, in := range []string{
+		"https://[fe80::1%25eth0%2cX-Test:yes]",
+		"https://[fe80::1%25eth0%2C%20X]:443",
+		"https://[fe80::1%25eth0]",
+	} {
+		if got, err := NormalizeOrigin(in); err == nil {
+			t.Errorf("NormalizeOrigin(%q) = %q, want an error", in, got)
+		}
+	}
+}
