@@ -192,9 +192,9 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, e
 	ctx, cancel := context.WithTimeout(ctx, cl.http.Timeout)
 	defer cancel()
 	var failures []string
-	for _, base := range bases {
+	for i, base := range bases {
 		url := base + path
-		data, err := cl.get(ctx, url)
+		data, err := cl.getWithin(ctx, url, i < len(bases)-1)
 		if err == nil {
 			c, perr := parseList(data)
 			if perr == nil {
@@ -205,6 +205,15 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, e
 		failures = append(failures, err.Error())
 	}
 	return nil, nil, errors.New(strings.Join(failures, "; "))
+}
+
+func (cl *Client) getWithin(ctx context.Context, url string, leaveRoom bool) ([]byte, error) {
+	if leaveRoom {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cl.http.Timeout*5/8)
+		defer cancel()
+	}
+	return cl.get(ctx, url)
 }
 
 func (cl *Client) get(ctx context.Context, url string) ([]byte, error) {

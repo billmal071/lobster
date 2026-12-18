@@ -306,6 +306,21 @@ func TestLoadSpendsAtMostOneTimeoutAcrossStallingBases(t *testing.T) {
 	}
 }
 
+func TestLoadLeavesTheLastBaseTimeAfterAStallingFirstBase(t *testing.T) {
+	useBases(t, stalling(t), serve(t, "", altJSON))
+	cl := NewClient(filepath.Join(t.TempDir(), "none.json"), time.Hour, nil, nil)
+	const timeout = 800 * time.Millisecond
+	cl.http.Timeout = timeout
+	start := time.Now()
+	cat := cl.Load(context.Background(), "")
+	if elapsed := time.Since(start); elapsed > timeout+timeout/4 {
+		t.Fatalf("Load took %v, want the second base's list within the %v bound", elapsed, timeout)
+	}
+	if !hasSite(cat, "https://alt.example/") {
+		t.Fatalf("second base's list not used after the first stalled (got %d sites)", len(cat.Sites))
+	}
+}
+
 func TestLoadStopsWhenTheCallerCancels(t *testing.T) {
 	useBases(t, stalling(t), stalling(t))
 	cl := NewClient(filepath.Join(t.TempDir(), "none.json"), time.Hour, nil, nil)
