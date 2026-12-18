@@ -469,3 +469,37 @@ func TestSplitLastElementStopsAtTheRootAndSkipsTrailingSeparators(t *testing.T) 
 		}
 	}
 }
+
+func TestDestinationKeyFollowsASymlinkBeforeItsDotDotAfterAMissingDirectory(t *testing.T) {
+	root := t.TempDir()
+	otherSub := filepath.Join(t.TempDir(), "sub")
+	if err := os.MkdirAll(otherSub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, otherSub, filepath.Join(root, "link"))
+	sep := string(filepath.Separator)
+	got := mustKey(t, root+sep+"missing"+sep+".."+sep+"link"+sep+".."+sep+"Movie.mkv")
+	if want := mustKey(t, filepath.Join(filepath.Dir(otherSub), "Movie.mkv")); got != want {
+		t.Fatalf("key = %q, want %q (through the link's target)", got, want)
+	}
+}
+
+func TestDestinationKeyAcceptsDotDotAfterAnExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(file, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	if got, want := mustKey(t, file+sep+".."+sep+"Movie.mkv"), mustKey(t, filepath.Join(dir, "Movie.mkv")); got != want {
+		t.Fatalf("key = %q, want %q", got, want)
+	}
+}
+
+func TestDestinationKeySkipsDotBeforeDotDotAfterAMissingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	sep := string(filepath.Separator)
+	if got, want := mustKey(t, dir+sep+"missing"+sep+"."+sep+".."+sep+"Movie.mkv"), mustKey(t, filepath.Join(dir, "Movie.mkv")); got != want {
+		t.Fatalf("key = %q, want %q", got, want)
+	}
+}

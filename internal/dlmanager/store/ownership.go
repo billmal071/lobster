@@ -31,8 +31,9 @@ func (e *DestinationOwnedError) Is(target error) bool { return target == ErrDest
 
 // DestinationKey returns the lower-cased key under which a download owns path.
 // filepath.EvalSymlinks resolves the longest existing prefix of path as
-// written, so ".." after a symlink leads where the OS goes; the missing rest is
-// cleaned onto it. A relative path is taken from the working directory.
+// written, so ".." after a symlink leads where the OS goes. A ".." in the
+// missing rest cancels the element before it and the result is resolved again,
+// element by element. A relative path is taken from the working directory.
 func DestinationKey(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", ErrNoDestination
@@ -56,11 +57,18 @@ func resolveExistingPrefix(path string) (string, error) {
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
-			joined := filepath.Join(resolved, rest)
-			if hasDotDot(rest) {
-				return resolveExistingPrefix(joined)
+			elems := pathElements(rest)
+			for i, elem := range elems {
+				if elem == ".." && i == 0 {
+					next := append([]string{filepath.Dir(resolved)}, elems[1:]...)
+					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)))
+				}
+				if elem == ".." {
+					next := append(append([]string{resolved}, elems[:i-1]...), elems[i+1:]...)
+					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)))
+				}
 			}
-			return joined, nil
+			return filepath.Join(resolved, rest), nil
 		}
 		if errors.Is(err, fs.ErrPermission) {
 			return "", fmt.Errorf("resolving output path: %w", err)
@@ -93,13 +101,14 @@ func splitLastElement(path string) (parent, base string, ok bool) {
 	return path[:i], path[i+1 : end], true
 }
 
-func hasDotDot(rest string) bool {
+func pathElements(rest string) []string {
+	var elems []string
 	for _, elem := range strings.Split(filepath.ToSlash(rest), "/") {
-		if elem == ".." {
-			return true
+		if elem != "" && elem != "." {
+			elems = append(elems, elem)
 		}
 	}
-	return false
+	return elems
 }
 
 var findDestinationOwner = (*Store).destinationOwner
