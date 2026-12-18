@@ -147,7 +147,8 @@ func (m *Manager) Queue(d *store.Download) (int, error) {
 	return id, nil
 }
 
-// Pause cancels the active download and sets status to paused.
+// Pause cancels the active download and sets status to paused. It returns
+// store.ErrNotActive for a download that already completed or failed.
 func (m *Manager) Pause(id int) error {
 	m.mu.Lock()
 	cancelFn, ok := m.cancels[id]
@@ -156,19 +157,21 @@ func (m *Manager) Pause(id int) error {
 	if ok {
 		cancelFn()
 	}
-	return m.store.UpdateStatus(id, "paused", "")
+	return m.store.PauseDownload(id)
 }
 
-// Resume sets a paused download back to queued and notifies workers.
+// Resume sets a paused download back to queued and notifies workers. It
+// returns store.ErrNotPaused for a download that is not paused.
 func (m *Manager) Resume(id int) error {
-	if err := m.store.UpdateStatus(id, "queued", ""); err != nil {
+	if err := m.store.ResumeDownload(id); err != nil {
 		return err
 	}
 	m.poke()
 	return nil
 }
 
-// Cancel aborts a download and marks it failed.
+// Cancel aborts a download and marks it failed. It returns store.ErrNotActive
+// for a download that already completed or failed, leaving it unchanged.
 func (m *Manager) Cancel(id int) error {
 	m.mu.Lock()
 	cancelFn, ok := m.cancels[id]
@@ -177,16 +180,14 @@ func (m *Manager) Cancel(id int) error {
 	if ok {
 		cancelFn()
 	}
-	return m.store.UpdateStatus(id, "failed", "cancelled by user")
+	return m.store.CancelDownload(id)
 }
 
-// Retry re-queues a failed download for another attempt.
+// Retry re-queues a failed download for another attempt, with its stream
+// cleared so it is resolved again. It returns a *store.DestinationOwnedError
+// while another unfinished download owns the output path.
 func (m *Manager) Retry(id int) error {
-	// Clear stream info so it gets re-resolved.
-	if err := m.store.UpdateStreamInfo(id, "", "", "", ""); err != nil {
-		return err
-	}
-	if err := m.store.UpdateStatus(id, "queued", ""); err != nil {
+	if err := m.store.RetryDownload(id); err != nil {
 		return err
 	}
 	m.poke()
