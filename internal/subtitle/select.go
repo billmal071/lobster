@@ -33,17 +33,20 @@ func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 	return out
 }
 
-// matchesLanguage reads the language from sub.Language, or from the label and
-// file name when Language is empty or undetermined. In Language and Label a
-// code counts only as the first word, so "English [HI]" is not Hindi, while a
-// full language name counts anywhere; in a file name every dot-separated part
-// counts. Within a word the first sub-word that names a language decides, so
+// matchesLanguage reads the language from sub.Language when it names the
+// preference or a language lobster knows, and otherwise from the label and file
+// name. In Language and Label a code counts only as the first word, so
+// "English [HI]" is not Hindi, while a full language name counts anywhere; in
+// a file name every dot-separated part counts. Within a word the first sub-word that names a language decides, so
 // "SDH-en" is English and "es-AR" is Spanish, not Arabic; a two-letter
 // uppercase sub-word after the first is a region, so "ro-AR" is not Arabic.
 func matchesLanguage(sub media.Subtitle, language string) bool {
 	want := wantedLanguage(language)
-	if languageTagged(sub.Language) {
-		return want.inFreeText(sub.Language)
+	if want.inFreeText(sub.Language) {
+		return true
+	}
+	if namesKnownLanguage(sub.Language) {
+		return false
 	}
 	return want.inFreeText(sub.Label) || want.inFileName(urlStem(sub.URL))
 }
@@ -116,11 +119,27 @@ func isLanguageWord(word string) bool {
 	return len(lang.Aliases(lang.Canonical(word))) > 1
 }
 
-var undeterminedLanguages = map[string]bool{"und": true, "unknown": true, "undefined": true, "undetermined": true}
+func namesKnownLanguage(text string) bool {
+	for i, tag := range languageTags(text) {
+		for _, word := range subWords(tag) {
+			if (i == 0 || len(word) > 3) && isKnownLanguage(word) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
-func languageTagged(s string) bool {
-	tags := languageTags(s)
-	return len(tags) > 0 && !undeterminedLanguages[strings.ToLower(tags[0])]
+func isKnownLanguage(word string) bool {
+	if isLanguageWord(word) || openSubtitlesCodes[word] != "" {
+		return true
+	}
+	for _, code := range openSubtitlesCodes {
+		if code == word {
+			return true
+		}
+	}
+	return false
 }
 
 func languageTags(s string) []string {

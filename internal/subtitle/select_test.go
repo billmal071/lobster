@@ -405,6 +405,34 @@ func TestUnrecognisedLanguageFallsBackToLabelAndFileName(t *testing.T) {
 	}
 }
 
+func TestLanguageNamingNoKnownLanguageFallsBackToLabelAndFileName(t *testing.T) {
+	for _, tc := range []struct {
+		sub  media.Subtitle
+		pref string
+		want bool
+	}{
+		{media.Subtitle{Language: "xyz", Label: "English"}, "english", true},
+		{media.Subtitle{Language: "xyz", URL: "https://x/subs/english.vtt"}, "english", true},
+		{media.Subtitle{Language: "Track 2", Label: "en"}, "en", true},
+		{media.Subtitle{Language: "xyz", Label: "Spanish"}, "english", false},
+		{media.Subtitle{Language: "Klingon", Label: "Subtitle"}, "klingon", true},
+		{media.Subtitle{Language: "eng-sdh", Label: "Spanish"}, "spanish", false},
+		{media.Subtitle{Language: "eng-sdh", Label: "Spanish"}, "english", true},
+		{media.Subtitle{Language: "Swedish", Label: "English"}, "english", false},
+		{media.Subtitle{Language: "sv", Label: "English"}, "english", false},
+		{media.Subtitle{Language: "Forced English", Label: "Spanish"}, "spanish", false},
+	} {
+		sub := tc.sub
+		if sub.URL == "" {
+			sub.URL = "https://x/a.vtt"
+		}
+		fp, f := keptBy([]media.Subtitle{sub}, tc.pref)
+		if fp != tc.want || f != tc.want {
+			t.Errorf("%+v with %q: ForPlayer kept=%v Filter kept=%v, want %v", tc.sub, tc.pref, fp, f, tc.want)
+		}
+	}
+}
+
 func TestFilterSkipsURLsTheDownloaderRefuses(t *testing.T) {
 	subs := []media.Subtitle{
 		{Language: "English", URL: "http://x/1.vtt"},

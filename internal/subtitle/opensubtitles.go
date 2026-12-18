@@ -535,40 +535,40 @@ func (o *OpenSubtitlesClient) doRequest(method, reqURL string, payload []byte, b
 	return io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 }
 
+var openSubtitlesCodes = map[string]string{
+	"english":    "en",
+	"spanish":    "es",
+	"french":     "fr",
+	"german":     "de",
+	"italian":    "it",
+	"portuguese": "pt",
+	"russian":    "ru",
+	"japanese":   "ja",
+	"korean":     "ko",
+	"chinese":    "zh",
+	"arabic":     "ar",
+	"turkish":    "tr",
+	"dutch":      "nl",
+	"polish":     "pl",
+	"swedish":    "sv",
+	"norwegian":  "no",
+	"danish":     "da",
+	"finnish":    "fi",
+	"greek":      "el",
+	"czech":      "cs",
+	"romanian":   "ro",
+	"hungarian":  "hu",
+	"hebrew":     "he",
+	"thai":       "th",
+	"indonesian": "id",
+	"vietnamese": "vi",
+	"hindi":      "hi",
+}
+
 // mapLanguageCode maps a language name or ISO 639 code to its ISO 639-1 code, defaulting to "en".
 func mapLanguageCode(pref string) string {
-	codes := map[string]string{
-		"english":    "en",
-		"spanish":    "es",
-		"french":     "fr",
-		"german":     "de",
-		"italian":    "it",
-		"portuguese": "pt",
-		"russian":    "ru",
-		"japanese":   "ja",
-		"korean":     "ko",
-		"chinese":    "zh",
-		"arabic":     "ar",
-		"turkish":    "tr",
-		"dutch":      "nl",
-		"polish":     "pl",
-		"swedish":    "sv",
-		"norwegian":  "no",
-		"danish":     "da",
-		"finnish":    "fi",
-		"greek":      "el",
-		"czech":      "cs",
-		"romanian":   "ro",
-		"hungarian":  "hu",
-		"hebrew":     "he",
-		"thai":       "th",
-		"indonesian": "id",
-		"vietnamese": "vi",
-		"hindi":      "hi",
-	}
-
 	name := lang.Canonical(pref)
-	if code, ok := codes[name]; ok {
+	if code, ok := openSubtitlesCodes[name]; ok {
 		return code
 	}
 	for _, a := range lang.Aliases(name) {
