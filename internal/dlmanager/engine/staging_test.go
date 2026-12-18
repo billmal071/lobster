@@ -80,17 +80,24 @@ func newHLSJob(t *testing.T, srvURL, out string, doneSegs ...int) hlsJob {
 	return hlsJob{store: s, id: id, out: out, url: srvURL + "/playlist.m3u8"}
 }
 
+func (j hlsJob) job() Job { return Job{Queue: j.store.InstanceID(), ID: j.id} }
+
+func testJob(id int) Job { return Job{Queue: "00112233aabbccdd", ID: id} }
+
 func countingClient(srv *httptest.Server, n *int32) *http.Client {
 	return &http.Client{Transport: &countingRoundTripper{inner: srv.Client().Transport, fetched: n}}
 }
 
 func TestStagingDirIsPerJobBesideTheOutput(t *testing.T) {
 	out := filepath.Join("lib", "Show", "Ep.mkv")
-	if got, want := StagingDir(out, 7), filepath.Join("lib", "Show", ".lobster-staging", "7"); got != want {
+	if got, want := StagingDir(out, testJob(7)), filepath.Join("lib", "Show", ".lobster-staging", "00112233aabbccdd-7"); got != want {
 		t.Fatalf("StagingDir = %q, want %q", got, want)
 	}
-	if StagingDir(out, 7) == StagingDir(out, 8) {
+	if StagingDir(out, testJob(7)) == StagingDir(out, testJob(8)) {
 		t.Fatal("two jobs share a staging dir")
+	}
+	if StagingDir(out, testJob(7)) == StagingDir(out, Job{Queue: "ffeeddccbbaa9988", ID: 7}) {
+		t.Fatal("the same id in two queues shares a staging dir")
 	}
 }
 
@@ -100,8 +107,14 @@ func TestRemoveStagingRefusesPathsOutsideJobStaging(t *testing.T) {
 		filepath.Join(dir, "Movie.mkv.parts"),
 		filepath.Join(dir, ".lobster-staging"),
 		filepath.Join(dir, ".lobster-staging", "0"),
+		filepath.Join(dir, ".lobster-staging", "7"),
 		filepath.Join(dir, ".lobster-staging", "x"),
-		filepath.Join(dir, "other", "7"),
+		filepath.Join(dir, ".lobster-staging", "00112233aabbccdd"),
+		filepath.Join(dir, ".lobster-staging", "00112233aabbccdd-0"),
+		filepath.Join(dir, ".lobster-staging", "00112233aabbccdd-07"),
+		filepath.Join(dir, ".lobster-staging", "00112233AABBCCDD-7"),
+		filepath.Join(dir, ".lobster-staging", "00112233aabbccd-7"),
+		filepath.Join(dir, "other", "00112233aabbccdd-7"),
 	} {
 		writeFile(t, filepath.Join(p, "keep"), "user")
 		if err := removeStaging(p); err == nil {
@@ -120,14 +133,14 @@ func TestHLSJobCleanupRemovesOnlyItsOwnStaging(t *testing.T) {
 
 	userParts := filepath.Join(out+".parts", "notes.txt")
 	writeFile(t, userParts, "user")
-	sibling := filepath.Join(StagingDir(filepath.Join(dir, "Other.mkv"), job.id+1), "seg_00000.ts")
+	sibling := filepath.Join(StagingDir(filepath.Join(dir, "Other.mkv"), Job{Queue: job.store.InstanceID(), ID: job.id + 1}), "seg_00000.ts")
 	writeFile(t, sibling, "other job")
 
 	e := &HLSEngine{Client: srv.Client(), Store: job.store, RetryDelay: time.Millisecond}
-	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), job.job(), job.url, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	requireMissing(t, StagingDir(out, job.id))
+	requireMissing(t, StagingDir(out, job.job()))
 	requireFile(t, userParts, "user")
 	requireFile(t, sibling, "other job")
 }
@@ -166,13 +179,13 @@ func TestHLSJobsWithDifferentOutputsStageIndependently(t *testing.T) {
 
 	e := &HLSEngine{Client: srv.Client(), Store: a.store, RetryDelay: time.Millisecond, SegmentWorkers: 1}
 	done := make(chan error, 1)
-	go func() { done <- e.ResumeWithID(context.Background(), a.id, srv.URL+"/a.m3u8", a.out, Headers{}, nil) }()
+	go func() { done <- e.ResumeWithID(context.Background(), a.job(), srv.URL+"/a.m3u8", a.out, Headers{}, nil) }()
 	<-blocked
 
-	if err := e.ResumeWithID(context.Background(), bID, srv.URL+"/b.m3u8", bOut, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), Job{Queue: a.store.InstanceID(), ID: bID}, srv.URL+"/b.m3u8", bOut, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	requireFile(t, filepath.Join(StagingDir(a.out, a.id), "seg_00000.ts"), "SEG")
+	requireFile(t, filepath.Join(StagingDir(a.out, a.job()), "seg_00000.ts"), "SEG")
 
 	unblock()
 	if err := <-done; err != nil {
@@ -180,8 +193,8 @@ func TestHLSJobsWithDifferentOutputsStageIndependently(t *testing.T) {
 	}
 	requireFile(t, a.out, "SEGSEG")
 	requireFile(t, bOut, "SEG")
-	requireMissing(t, StagingDir(a.out, a.id))
-	requireMissing(t, StagingDir(bOut, bID))
+	requireMissing(t, StagingDir(a.out, a.job()))
+	requireMissing(t, StagingDir(bOut, Job{Queue: a.store.InstanceID(), ID: bID}))
 }
 
 func TestHLSResumeOfTheSameJobReusesItsStaging(t *testing.T) {
@@ -189,12 +202,12 @@ func TestHLSResumeOfTheSameJobReusesItsStaging(t *testing.T) {
 	defer srv.Close()
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
 	job := newHLSJob(t, srv.URL, out, 0, 1)
-	writeFile(t, filepath.Join(StagingDir(out, job.id), "seg_00000.ts"), "FAKE_TS_SEGMENT_DATA_1234567890")
-	writeFile(t, filepath.Join(StagingDir(out, job.id), "seg_00001.ts"), "FAKE_TS_SEGMENT_DATA_1234567890")
+	writeFile(t, filepath.Join(StagingDir(out, job.job()), "seg_00000.ts"), "FAKE_TS_SEGMENT_DATA_1234567890")
+	writeFile(t, filepath.Join(StagingDir(out, job.job()), "seg_00001.ts"), "FAKE_TS_SEGMENT_DATA_1234567890")
 
 	var fetched int32
 	e := &HLSEngine{Client: countingClient(srv, &fetched), Store: job.store, RetryDelay: time.Millisecond}
-	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), job.job(), job.url, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&fetched); got != 4 {
@@ -210,7 +223,7 @@ func TestHLSRecordedSegmentMissingFromStagingIsFetchedAgain(t *testing.T) {
 
 	var fetched int32
 	e := &HLSEngine{Client: countingClient(srv, &fetched), Store: job.store, RetryDelay: time.Millisecond}
-	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), job.job(), job.url, out, Headers{}, nil); err != nil {
 		t.Fatalf("resume with segment files missing: %v", err)
 	}
 	if got := atomic.LoadInt32(&fetched); got != 6 {
@@ -228,7 +241,7 @@ func TestHLSStartedJobAdoptsItsLegacyPartsFolder(t *testing.T) {
 
 	var fetched int32
 	e := &HLSEngine{Client: countingClient(srv, &fetched), Store: job.store, RetryDelay: time.Millisecond}
-	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), job.job(), job.url, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&fetched); got != 4 {
@@ -246,7 +259,7 @@ func TestHLSNewJobLeavesALegacyPartsFolderAlone(t *testing.T) {
 	writeFile(t, legacy, "someone else's")
 
 	e := &HLSEngine{Client: srv.Client(), Store: job.store, RetryDelay: time.Millisecond}
-	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), job.job(), job.url, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	requireFile(t, legacy, "someone else's")
@@ -309,10 +322,10 @@ func TestHTTPJobResumesFromItsOwnStaging(t *testing.T) {
 	srv := rangeServer(t, data, &log)
 	defer srv.Close()
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
-	writeFile(t, filepath.Join(StagingDir(out, 3), "download.part"), string(data[:1000]))
+	writeFile(t, filepath.Join(StagingDir(out, testJob(3)), "download.part"), string(data[:1000]))
 
 	e := &HTTPEngine{Client: srv.Client()}
-	if err := e.ResumeWithID(context.Background(), 3, srv.URL, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), testJob(3), srv.URL, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if ranges := log.get(); len(ranges) != 1 || ranges[0] != "bytes=1000-" {
@@ -322,7 +335,7 @@ func TestHTTPJobResumesFromItsOwnStaging(t *testing.T) {
 	if !bytes.Equal(got, data) {
 		t.Fatal("output does not match the stream")
 	}
-	requireMissing(t, StagingDir(out, 3))
+	requireMissing(t, StagingDir(out, testJob(3)))
 }
 
 func TestHTTPJobLeavesOtherPartialsAlone(t *testing.T) {
@@ -332,13 +345,13 @@ func TestHTTPJobLeavesOtherPartialsAlone(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	out := filepath.Join(dir, "Movie.mkv")
-	otherJob := filepath.Join(StagingDir(out, 4), "download.part")
+	otherJob := filepath.Join(StagingDir(out, testJob(4)), "download.part")
 	writeFile(t, otherJob, "job 4 bytes")
 	legacy := out + ".part"
 	writeFile(t, legacy, "legacy bytes")
 
 	e := &HTTPEngine{Client: srv.Client()}
-	if err := e.DownloadWithID(context.Background(), 3, srv.URL, out, Headers{}, nil); err != nil {
+	if err := e.DownloadWithID(context.Background(), testJob(3), srv.URL, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if ranges := log.get(); len(ranges) != 1 || ranges[0] != "" {
@@ -346,7 +359,7 @@ func TestHTTPJobLeavesOtherPartialsAlone(t *testing.T) {
 	}
 	requireFile(t, otherJob, "job 4 bytes")
 	requireFile(t, legacy, "legacy bytes")
-	requireMissing(t, StagingDir(out, 3))
+	requireMissing(t, StagingDir(out, testJob(3)))
 }
 
 func TestHTTPJobAdoptsItsLegacyPartOnResume(t *testing.T) {
@@ -358,7 +371,7 @@ func TestHTTPJobAdoptsItsLegacyPartOnResume(t *testing.T) {
 	writeFile(t, out+".part", string(data[:2000]))
 
 	e := &HTTPEngine{Client: srv.Client()}
-	if err := e.ResumeWithID(context.Background(), 3, srv.URL, out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), testJob(3), srv.URL, out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if ranges := log.get(); len(ranges) != 1 || ranges[0] != "bytes=2000-" {
@@ -380,10 +393,10 @@ func TestHTTPJobFailureKeepsItsPartialForRetry(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
 
 	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
-	if err := e.DownloadWithID(context.Background(), 3, srv.URL, out, Headers{}, nil); err == nil {
+	if err := e.DownloadWithID(context.Background(), testJob(3), srv.URL, out, Headers{}, nil); err == nil {
 		t.Fatal("expected a short body to fail")
 	}
-	if _, err := os.Stat(filepath.Join(StagingDir(out, 3), "download.part")); err != nil {
+	if _, err := os.Stat(filepath.Join(StagingDir(out, testJob(3)), "download.part")); err != nil {
 		t.Fatalf("partial gone after failure: %v", err)
 	}
 	requireMissing(t, out)
@@ -391,7 +404,7 @@ func TestHTTPJobFailureKeepsItsPartialForRetry(t *testing.T) {
 
 func TestCleanupKeepsTheSharedStagingRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), ".lobster-staging")
-	job := filepath.Join(root, "3")
+	job := filepath.Join(root, "00112233aabbccdd-3")
 	writeFile(t, filepath.Join(job, "seg_00000.ts"), "x")
 	if err := removeStaging(job); err != nil {
 		t.Fatal(err)
@@ -402,16 +415,41 @@ func TestCleanupKeepsTheSharedStagingRoot(t *testing.T) {
 	}
 }
 
-func TestHTTPResumeWithAnInvalidIDLeavesTheLegacyPartial(t *testing.T) {
+var invalidJobs = []Job{
+	{Queue: "00112233aabbccdd", ID: 0},
+	{Queue: "00112233aabbccdd", ID: -1},
+	{Queue: "", ID: 3},
+	{Queue: "00112233AABBCCDD", ID: 3},
+	{Queue: "00112233aabbccd", ID: 3},
+	{Queue: "00112233aabbccddee", ID: 3},
+	{Queue: "../../../../tmpx", ID: 3},
+	{Queue: "0011223-aabbccdd", ID: 3},
+}
+
+func TestHTTPResumeWithAnInvalidJobLeavesTheLegacyPartial(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
 	writeFile(t, out+".part", "legacy")
 	e := &HTTPEngine{Client: http.DefaultClient}
-	for _, id := range []int{0, -1} {
-		if err := e.ResumeWithID(context.Background(), id, "http://127.0.0.1:0", out, Headers{}, nil); err == nil {
-			t.Fatalf("ResumeWithID(%d) succeeded", id)
+	for _, job := range invalidJobs {
+		if err := e.ResumeWithID(context.Background(), job, "http://127.0.0.1:0", out, Headers{}, nil); err == nil {
+			t.Fatalf("ResumeWithID(%+v) succeeded", job)
+		}
+		if err := e.DownloadWithID(context.Background(), job, "http://127.0.0.1:0", out, Headers{}, nil); err == nil {
+			t.Fatalf("DownloadWithID(%+v) succeeded", job)
 		}
 		requireFile(t, out+".part", "legacy")
 	}
+}
+
+func TestHLSResumeWithAnInvalidJobIsRefused(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	e := &HLSEngine{Client: http.DefaultClient}
+	for _, job := range invalidJobs {
+		if err := e.ResumeWithID(context.Background(), job, "http://127.0.0.1:0", out, Headers{}, nil); err == nil {
+			t.Fatalf("ResumeWithID(%+v) succeeded", job)
+		}
+	}
+	requireMissing(t, filepath.Join(filepath.Dir(out), ".lobster-staging"))
 }
 
 func TestHLSDownloadWithoutAJobRemovesItsStagingOnFailure(t *testing.T) {
@@ -436,7 +474,7 @@ func TestHTTPCompletedDownloadSucceedsWhenStagingCleanupFails(t *testing.T) {
 	srv := rangeServer(t, data, &log)
 	defer srv.Close()
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
-	locked := filepath.Join(StagingDir(out, 3), "locked")
+	locked := filepath.Join(StagingDir(out, testJob(3)), "locked")
 	writeFile(t, filepath.Join(locked, "f"), "x")
 	if err := os.Chmod(locked, 0555); err != nil {
 		t.Fatal(err)
@@ -444,7 +482,7 @@ func TestHTTPCompletedDownloadSucceedsWhenStagingCleanupFails(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(locked, 0755) })
 
 	e := &HTTPEngine{Client: srv.Client()}
-	if err := e.DownloadWithID(context.Background(), 3, srv.URL, out, Headers{}, nil); err != nil {
+	if err := e.DownloadWithID(context.Background(), testJob(3), srv.URL, out, Headers{}, nil); err != nil {
 		t.Fatalf("complete download reported as failed: %v", err)
 	}
 	got, _ := os.ReadFile(out)
@@ -468,10 +506,10 @@ func TestHLSFailedSegmentLeavesNoFileToTrustOnResume(t *testing.T) {
 	job := newHLSJob(t, srv.URL, out)
 
 	e := &HLSEngine{Client: srv.Client(), Store: job.store, RetryDelay: time.Millisecond, MaxRetries: 1}
-	if err := e.ResumeWithID(context.Background(), job.id, job.url, out, Headers{}, nil); err == nil {
+	if err := e.ResumeWithID(context.Background(), job.job(), job.url, out, Headers{}, nil); err == nil {
 		t.Fatal("expected the short segment to fail")
 	}
-	requireMissing(t, segmentPath(StagingDir(out, job.id), 0))
+	requireMissing(t, segmentPath(StagingDir(out, job.job()), 0))
 }
 
 func TestHLSFailedSegmentLookupLeavesTheLegacyPartsForTheNextResume(t *testing.T) {
@@ -512,15 +550,15 @@ func TestHLSFailedSegmentLookupLeavesTheLegacyPartsForTheNextResume(t *testing.T
 
 	var fetched int32
 	e := &HLSEngine{Client: countingClient(srv, &fetched), Store: s, RetryDelay: time.Millisecond}
-	if err := e.ResumeWithID(context.Background(), id, srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+	if err := e.ResumeWithID(context.Background(), Job{Queue: s.InstanceID(), ID: id}, srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
 		t.Fatal("resume succeeded while its segments could not be read")
 	}
-	requireMissing(t, StagingDir(out, id))
+	requireMissing(t, StagingDir(out, Job{Queue: s.InstanceID(), ID: id}))
 
 	if _, err := raw.Exec("ALTER TABLE segments_offline RENAME TO segments"); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ResumeWithID(context.Background(), id, srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+	if err := e.ResumeWithID(context.Background(), Job{Queue: s.InstanceID(), ID: id}, srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&fetched); got != 4 {
@@ -531,35 +569,73 @@ func TestHLSFailedSegmentLookupLeavesTheLegacyPartsForTheNextResume(t *testing.T
 
 func TestRemoveJobStagingDeletesOnlyThatJobsFolder(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
-	writeFile(t, filepath.Join(StagingDir(out, 4), "seg_00000.ts"), "mine")
-	sibling := filepath.Join(StagingDir(out, 5), "seg_00000.ts")
+	writeFile(t, filepath.Join(StagingDir(out, testJob(4)), "seg_00000.ts"), "mine")
+	sibling := filepath.Join(StagingDir(out, testJob(5)), "seg_00000.ts")
 	writeFile(t, sibling, "other job")
 	legacy := filepath.Join(out+".parts", "seg_00000.ts")
 	writeFile(t, legacy, "legacy")
 
-	if err := RemoveJobStaging(out, 4); err != nil {
+	if err := RemoveJobStaging(out, testJob(4)); err != nil {
 		t.Fatal(err)
 	}
-	requireMissing(t, StagingDir(out, 4))
+	requireMissing(t, StagingDir(out, testJob(4)))
 	requireFile(t, sibling, "other job")
 	requireFile(t, legacy, "legacy")
 }
 
 func TestRemoveJobStagingWithNoFolderSucceeds(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "Movie.mkv")
-	if err := RemoveJobStaging(out, 4); err != nil {
+	if err := RemoveJobStaging(out, testJob(4)); err != nil {
 		t.Fatalf("RemoveJobStaging with nothing staged = %v", err)
 	}
 }
 
-func TestRemoveJobStagingRefusesAnInvalidJobID(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "Movie.mkv")
-	for _, id := range []int{0, -1} {
-		keep := filepath.Join(StagingDir(out, id), "keep")
+func TestRemoveJobStagingRefusesAnInvalidJob(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "a", "b", "c", "d", "Movie.mkv")
+	for _, job := range invalidJobs {
+		keep := filepath.Join(StagingDir(out, job), "keep")
 		writeFile(t, keep, "user")
-		if err := RemoveJobStaging(out, id); err == nil {
-			t.Errorf("RemoveJobStaging(%d) succeeded", id)
+		if err := RemoveJobStaging(out, job); err == nil {
+			t.Errorf("RemoveJobStaging(%+v) succeeded", job)
 		}
 		requireFile(t, keep, "user")
 	}
+}
+
+func TestRemoveJobStagingLeavesTheSameIDFromAnotherQueue(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "Movie.mkv")
+	mine := Job{Queue: "00112233aabbccdd", ID: 4}
+	theirs := Job{Queue: "ffeeddccbbaa9988", ID: 4}
+	writeFile(t, filepath.Join(StagingDir(out, mine), "download.part"), "mine")
+	theirPart := filepath.Join(StagingDir(out, theirs), "download.part")
+	writeFile(t, theirPart, "theirs")
+
+	if err := RemoveJobStaging(out, mine); err != nil {
+		t.Fatal(err)
+	}
+	requireMissing(t, StagingDir(out, mine))
+	requireFile(t, theirPart, "theirs")
+}
+
+func TestHTTPJobIgnoresThePartialOfTheSameIDFromAnotherQueue(t *testing.T) {
+	data := randomBytes(4096)
+	var log rangeLog
+	srv := rangeServer(t, data, &log)
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "A.mkv")
+	theirs := filepath.Join(StagingDir(filepath.Join(filepath.Dir(out), "B.mkv"), Job{Queue: "ffeeddccbbaa9988", ID: 3}), "download.part")
+	writeFile(t, theirs, "BBBB")
+
+	e := &HTTPEngine{Client: srv.Client()}
+	if err := e.ResumeWithID(context.Background(), testJob(3), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ranges := log.get(); len(ranges) != 1 || ranges[0] != "" {
+		t.Fatalf("ranges = %q, want one full request", ranges)
+	}
+	got, _ := os.ReadFile(out)
+	if !bytes.Equal(got, data) {
+		t.Fatal("output does not match the stream")
+	}
+	requireFile(t, theirs, "BBBB")
 }

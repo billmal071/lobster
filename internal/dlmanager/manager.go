@@ -232,10 +232,14 @@ func (m *Manager) removeStopped(id int) error {
 	if err != nil {
 		return m.store.DeleteDownload(id)
 	}
-	if err := engine.RemoveJobStaging(dl.OutputPath, id); err != nil {
+	if err := engine.RemoveJobStaging(dl.OutputPath, m.job(id)); err != nil {
 		return fmt.Errorf("removing staged data: %w", err)
 	}
 	return m.store.DeleteDownload(id)
+}
+
+func (m *Manager) job(id int) engine.Job {
+	return engine.Job{Queue: m.store.InstanceID(), ID: id}
 }
 
 // Store returns the underlying store for direct queries.
@@ -368,9 +372,9 @@ func (m *Manager) downloadHTTP(ctx context.Context, dl *store.Download) error {
 	}
 
 	if dl.DoneBytes > 0 {
-		return m.httpEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+		return m.httpEngine.ResumeWithID(ctx, m.job(dl.ID), dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 	}
-	return m.httpEngine.DownloadWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+	return m.httpEngine.DownloadWithID(ctx, m.job(dl.ID), dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 }
 
 // downloadHLS downloads dl over the HLS engine, resuming from the recorded segments when some were already saved, and records segment progress and speed.
@@ -390,9 +394,9 @@ func (m *Manager) downloadHLS(ctx context.Context, dl *store.Download) error {
 	}
 
 	if dl.DoneSegments > 0 {
-		return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+		return m.hlsEngine.ResumeWithID(ctx, m.job(dl.ID), dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 	}
-	return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+	return m.hlsEngine.ResumeWithID(ctx, m.job(dl.ID), dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
 }
 
 func (m *Manager) sendProgress(p ProgressUpdate) {

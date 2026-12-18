@@ -189,7 +189,7 @@ func TestHLSResume(t *testing.T) {
 	countClient := &http.Client{Transport: countingTransport}
 
 	e := &HLSEngine{Client: countClient, Store: s, RetryDelay: 1 * time.Millisecond}
-	err = e.ResumeWithID(context.Background(), id, srv.URL+"/playlist.m3u8", out, Headers{}, nil)
+	err = e.ResumeWithID(context.Background(), Job{Queue: s.InstanceID(), ID: id}, srv.URL+"/playlist.m3u8", out, Headers{}, nil)
 	if err != nil {
 		t.Fatalf("resume: %v", err)
 	}
@@ -277,12 +277,12 @@ func TestHLSCancel(t *testing.T) {
 	// Use 1 worker so segments download sequentially (seg 0, 1 complete before seg 2 blocks).
 	job := newHLSJob(t, srv.URL, out)
 	e := &HLSEngine{Client: srv.Client(), Store: job.store, RetryDelay: 1 * time.Millisecond, SegmentWorkers: 1}
-	err := e.ResumeWithID(ctx, job.id, job.url, out, Headers{}, nil)
+	err := e.ResumeWithID(ctx, job.job(), job.url, out, Headers{}, nil)
 	if err == nil {
 		t.Fatal("expected error from cancellation")
 	}
 
-	entries, _ := os.ReadDir(StagingDir(out, job.id))
+	entries, _ := os.ReadDir(StagingDir(out, job.job()))
 	// Should have at least seg_00000.ts and seg_00001.ts.
 	tsCount := 0
 	for _, entry := range entries {

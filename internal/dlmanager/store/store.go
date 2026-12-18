@@ -3,7 +3,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -50,7 +52,8 @@ type Segment struct {
 
 // Store wraps a SQLite database for download persistence.
 type Store struct {
-	db *sql.DB
+	db         *sql.DB
+	instanceID string
 }
 
 const schema = `
@@ -89,6 +92,11 @@ CREATE TABLE IF NOT EXISTS segments (
     url         TEXT NOT NULL,
     completed   BOOLEAN DEFAULT 0,
     UNIQUE(download_id, idx)
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 `
 
@@ -132,7 +140,26 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db}, nil
+	instanceID, err := loadInstanceID(db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("reading queue instance id: %w", err)
+	}
+
+	return &Store{db: db, instanceID: instanceID}, nil
+}
+
+func loadInstanceID(db *sql.DB) (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('instance_id', ?)`, hex.EncodeToString(b)); err != nil {
+		return "", err
+	}
+	var id string
+	err := db.QueryRow(`SELECT value FROM meta WHERE key = 'instance_id'`).Scan(&id)
+	return id, err
 }
 
 // execWhileLocked runs a statement, retrying for up to five seconds while
@@ -206,6 +233,12 @@ func hasColumn(db *sql.DB, table, column string) (bool, error) {
 		}
 	}
 	return false, rows.Err()
+}
+
+// InstanceID returns the random id that tells this queue database apart from
+// any other, stored in the database so it is the same on every open.
+func (s *Store) InstanceID() string {
+	return s.instanceID
 }
 
 // Close closes the database connection.

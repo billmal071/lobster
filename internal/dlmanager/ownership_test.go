@@ -89,7 +89,7 @@ func TestRetriedHTTPDownloadResumesFromItsOwnStaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForStatus(t, mgr, id, "failed")
-	if _, err := os.Stat(filepath.Join(engine.StagingDir(out, id), "download.part")); err != nil {
+	if _, err := os.Stat(filepath.Join(engine.StagingDir(out, mgr.job(id)), "download.part")); err != nil {
 		t.Fatalf("failed download left no partial in its staging: %v", err)
 	}
 
@@ -107,7 +107,7 @@ func TestRetriedHTTPDownloadResumesFromItsOwnStaging(t *testing.T) {
 	if !bytes.Equal(got, data) {
 		t.Fatal("output does not match the stream")
 	}
-	if _, err := os.Stat(engine.StagingDir(out, id)); !os.IsNotExist(err) {
+	if _, err := os.Stat(engine.StagingDir(out, mgr.job(id))); !os.IsNotExist(err) {
 		t.Fatalf("staging left after completion: %v", err)
 	}
 }
@@ -123,8 +123,8 @@ func TestRemoveDeletesOnlyTheRemovedJobsStaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mine := filepath.Join(engine.StagingDir(out, id), "download.part")
-	sibling := filepath.Join(engine.StagingDir(out, other), "download.part")
+	mine := filepath.Join(engine.StagingDir(out, mgr.job(id)), "download.part")
+	sibling := filepath.Join(engine.StagingDir(out, mgr.job(other)), "download.part")
 	for _, p := range []string{mine, sibling} {
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 			t.Fatal(err)
@@ -137,7 +137,7 @@ func TestRemoveDeletesOnlyTheRemovedJobsStaging(t *testing.T) {
 	if err := mgr.Remove(id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(engine.StagingDir(out, id)); !os.IsNotExist(err) {
+	if _, err := os.Stat(engine.StagingDir(out, mgr.job(id))); !os.IsNotExist(err) {
 		t.Fatalf("removed job's staging still exists (err %v)", err)
 	}
 	if _, err := os.Stat(sibling); err != nil {
@@ -169,7 +169,7 @@ func TestRemoveKeepsTheDownloadWhenItsStagingCannotBeDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged := engine.StagingDir(out, id)
+	staged := engine.StagingDir(out, mgr.job(id))
 	if err := os.MkdirAll(staged, 0755); err != nil {
 		t.Fatal(err)
 	}
