@@ -105,9 +105,6 @@ type Stream struct {
 	// header (megaplay/ibyteimg) and must be served through the local
 	// de-obfuscating proxy; a plain player cannot demux them directly.
 	Deobfuscate bool
-	// HLS marks a stream the provider knows is an HLS playlist even when its
-	// URL carries no ".m3u8" or "hls" marker.
-	HLS bool
 	// LocalTorrent marks a stream served by the local torrent server, which
 	// blocks while the swarm catches up rather than failing.
 	LocalTorrent bool

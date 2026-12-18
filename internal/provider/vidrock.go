@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -24,7 +25,6 @@ import (
 	"time"
 
 	"lobster/internal/hlsvariant"
-	"lobster/internal/httputil"
 	"lobster/internal/lang"
 	"lobster/internal/media"
 )
@@ -171,14 +171,6 @@ type vidrockCandidate struct {
 // episodeID ("<tmdb>:<season>:<episode>") to the best server whose playlist
 // answers: preferred audio language first, then resolution against quality.
 func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stream, error) {
-	return v.WatchAccepting(mediaID, episodeID, server, quality, nil)
-}
-
-// WatchAccepting is Watch that offers the answering servers to accept in rank
-// order and returns the first one it takes. When accept refuses them all, the
-// best-ranked refused stream is returned so the caller can tell a refusal from
-// a failure.
-func (v *Vidrock) WatchAccepting(mediaID, episodeID, server, quality string, accept func(*media.Stream) error) (*media.Stream, error) {
 	path, err := tbcplStreamPath(mediaID, episodeID)
 	if err != nil {
 		return nil, err
@@ -201,39 +193,16 @@ func (v *Vidrock) WatchAccepting(mediaID, episodeID, server, quality string, acc
 	if probeErr != nil {
 		lastErr = probeErr
 	}
-	var refused *media.Stream
-	for _, p := range v.rank(probes, quality) {
-		stream := &media.Stream{
-			URL:         p.streamURL(quality),
-			Quality:     p.playingQuality(quality),
-			UserAgent:   vidrockUA,
-			Referer:     vidrockReferer,
-			Origin:      vidrockBase,
-			Deobfuscate: p.c.hls && vidrockWrapsSegments(p.c.name),
-			HLS:         p.c.hls,
-		}
-		if accept == nil || accept(stream) == nil {
-			v.log("vidrock: using server %s (%s) at %dp", p.c.name, p.c.language, p.height)
-			return stream, nil
-		}
-		v.log("vidrock: server %s refused by the caller", p.c.name)
-		if refused == nil {
-			refused = stream
-		}
-	}
-	if refused != nil {
-		return refused, nil
+	if len(probes) > 0 {
+		best := v.rank(probes, quality)
+		v.log("vidrock: using server %s (%s) at %dp", best.c.name, best.c.language, best.height)
+		return &media.Stream{URL: best.streamURL(quality), Quality: best.playingQuality(quality), UserAgent: vidrockUA, Referer: vidrockReferer, Origin: vidrockBase}, nil
 	}
 
 	if lastErr != nil {
 		return nil, fmt.Errorf("%w: %v", errVidrockNoStream, lastErr)
 	}
 	return nil, errVidrockNoStream
-}
-
-// Vidrock's Nova server wraps every HLS segment in a fake-PNG header.
-func vidrockWrapsSegments(server string) bool {
-	return strings.EqualFold(strings.TrimSpace(server), "Nova")
 }
 
 type vidrockVariant struct {
@@ -330,7 +299,7 @@ func (v *Vidrock) probeAll(ctx context.Context, cands []vidrockCandidate, qcap i
 	return out, lastErr
 }
 
-func (v *Vidrock) rank(probes []vidrockProbe, quality string) []vidrockProbe {
+func (v *Vidrock) rank(probes []vidrockProbe, quality string) vidrockProbe {
 	qcap := vidrockQualityCap(quality)
 	v.mu.RLock()
 	pref := v.audioLang
@@ -347,7 +316,7 @@ func (v *Vidrock) rank(probes []vidrockProbe, quality string) []vidrockProbe {
 	for _, p := range probes {
 		v.log("vidrock: server %s (%s, %s) offers %dp", p.c.name, p.c.language, vidrockKind(p.c), p.height)
 	}
-	return probes
+	return probes[0]
 }
 
 func vidrockKind(c vidrockCandidate) string {
@@ -469,6 +438,14 @@ func vidrockDecrypt(s string) (string, error) {
 	return string(plain), nil
 }
 
+var vidrockCGNAT = netip.MustParsePrefix("100.64.0.0/10")
+
+func vidrockBlockedAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsMulticast() ||
+		a.IsUnspecified() || vidrockCGNAT.Contains(a)
+}
+
 func (v *Vidrock) checkURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
@@ -477,11 +454,80 @@ func (v *Vidrock) checkURL(raw string) error {
 	if v.allowLocal {
 		return nil
 	}
-	return httputil.CheckPublicHost(u)
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("refusing local stream host %q", host)
+	}
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("refusing scoped stream host %q", host)
+	}
+	if a, err := netip.ParseAddr(host); err == nil && vidrockBlockedAddr(a) {
+		return fmt.Errorf("refusing local stream host %q", host)
+	}
+	return nil
+}
+
+func (v *Vidrock) dialPublic(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	lookup := v.lookup
+	if lookup == nil {
+		lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		}
+	}
+	addrs, err := lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	dial := v.dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	}
+	var lastErr error = fmt.Errorf("no address for %q", host)
+	for _, a := range addrs {
+		if a.Zone() != "" || vidrockBlockedAddr(a) {
+			lastErr = fmt.Errorf("refusing local stream host %q (%s)", host, a)
+			continue
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(a.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func (v *Vidrock) guardedTransport() http.RoundTripper {
-	return httputil.PublicGuard{Lookup: v.lookup, Dial: v.dial, Proxy: v.proxy, TLSRoots: v.tlsRoots}.Transport()
+	proxy := v.proxy
+	if proxy == nil {
+		proxy = http.ProxyFromEnvironment
+	}
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
+	direct.DialContext = v.dialPublic
+	proxied := http.DefaultTransport.(*http.Transport).Clone()
+	proxied.Proxy = proxy
+	if v.tlsRoots != nil {
+		direct.TLSClientConfig = &tls.Config{RootCAs: v.tlsRoots}
+		proxied.TLSClientConfig = &tls.Config{RootCAs: v.tlsRoots}
+	}
+	return vidrockRouter{direct: direct, proxied: proxied, proxy: proxy}
+}
+
+type vidrockRouter struct {
+	direct, proxied *http.Transport
+	proxy           func(*http.Request) (*url.URL, error)
+}
+
+func (r vidrockRouter) RoundTrip(req *http.Request) (*http.Response, error) {
+	if u, err := r.proxy(req); err == nil && u != nil {
+		return r.proxied.RoundTrip(req)
+	}
+	return r.direct.RoundTrip(req)
 }
 
 func (v *Vidrock) httpClient() *http.Client {

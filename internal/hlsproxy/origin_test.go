@@ -49,7 +49,7 @@ func TestForStreamSendsOriginRefererAndUserAgentUpstream(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := forStream(&media.Stream{Referer: "https://player.example/", UserAgent: "ua/1", Origin: "https://player.example"}, localClient())
+	p, err := forStream(&media.Stream{Referer: "https://player.example/", UserAgent: "ua/1", Origin: "https://player.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestProxyOmitsOriginWhenStreamHasNone(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := forStream(&media.Stream{Referer: "https://player.example/"}, localClient())
+	p, err := forStream(&media.Stream{Referer: "https://player.example/"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestProxyExtractsTSFromPNGDataChunks(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "", localClient())
+	p, err := New("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestProxySegmentURIsEndInTSForFFmpegExtensionCheck(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "", localClient())
+	p, err := New("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,35 +182,5 @@ func TestProxySegmentURIsEndInTSForFFmpegExtensionCheck(t *testing.T) {
 	resp.Body.Close()
 	if string(got) != "\x47ts" {
 		t.Errorf("segment through .ts URI = %q", got)
-	}
-}
-
-func TestWrapUnwrapsAnOriginGatedPNGSegment(t *testing.T) {
-	ts := []byte("\x47\x40\x00\x10nova-packet")
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != "https://vidrock.to" || r.Header.Get("Referer") != "https://vidrock.to/" {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		body := append([]byte(nil), pngSig...)
-		body = append(body, pngChunk("IHDR", make([]byte, 13))...)
-		body = append(body, pngChunk("IEND", nil)...)
-		_, _ = w.Write(append(body, ts...))
-	}))
-	defer upstream.Close()
-
-	wrapped, cleanup, err := Wrap(&media.Stream{URL: upstream.URL + "/seg0", Referer: "https://vidrock.to/", Origin: "https://vidrock.to", Deobfuscate: true}, localClient())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-	resp, err := http.Get(wrapped.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	got, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK || string(got) != string(ts) {
-		t.Fatalf("status %d body %q, want 200 and the bare TS packet", resp.StatusCode, got)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"lobster/internal/hlsproxy"
 	"lobster/internal/media"
 )
 
@@ -22,7 +21,7 @@ func TestWrapDeobfuscatedSendsStreamOriginUpstream(t *testing.T) {
 		Referer:     "https://player.example/",
 		Origin:      "https://player.example",
 		Deobfuscate: true,
-	}, hlsproxy.WithClient(&http.Client{}))
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

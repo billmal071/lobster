@@ -596,7 +596,7 @@ func queueAccepts(s *media.Stream) error {
 // streamToResult converts a media.Stream to a dlmanager.StreamResult.
 func streamToResult(s *media.Stream) *dlmanager.StreamResult {
 	streamType := "http"
-	if s.HLS || strings.Contains(s.URL, ".m3u8") || strings.Contains(s.URL, "hls") {
+	if strings.Contains(s.URL, ".m3u8") || strings.Contains(s.URL, "hls") {
 		streamType = "hls"
 	}
 	return &dlmanager.StreamResult{

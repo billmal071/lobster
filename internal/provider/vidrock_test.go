@@ -465,49 +465,6 @@ func TestVidrockWatchSendsRefererAndOriginOnMasterAndVariantPlaylists(t *testing
 	}
 }
 
-func TestVidrockWatchMarksANovaWinnerForDeobfuscation(t *testing.T) {
-	for _, name := range []string{"Nova", "nova", " NOVA "} {
-		h := vrNew(t, func(host string) string {
-			return vrJSON([]vrSrv{
-				{Name: name, Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
-				{Name: "Orion", Enc: vrSealURL(t, host, "orion"), Lang: "English", Type: "hls"},
-			})
-		}, "nova", "orion")
-		h.bodies["nova"] = vrMaster(1080)
-		h.bodies["orion"] = vrMaster(480)
-		stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
-		if err != nil || !strings.HasSuffix(stream.URL, "/p/nova.m3u8") {
-			t.Fatalf("server %q: stream %v err %v, want the 1080p Nova server", name, stream, err)
-		}
-		if !stream.Deobfuscate {
-			t.Fatalf("server %q: Deobfuscate = false; Nova's segments are fake-PNG wrapped and need the local proxy", name)
-		}
-		if stream.Origin != "https://vidrock.to" || stream.Referer != "https://vidrock.to/" {
-			t.Fatalf("server %q: Referer %q Origin %q, want the pair the proxy must send upstream", name, stream.Referer, stream.Origin)
-		}
-	}
-}
-
-func TestVidrockWatchLeavesANonNovaWinnerUndeobfuscated(t *testing.T) {
-	for _, name := range []string{"Orion", "Supernova", "Nova2"} {
-		h := vrNew(t, func(host string) string {
-			return vrJSON([]vrSrv{
-				{Name: "Nova", Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
-				{Name: name, Enc: vrSealURL(t, host, "other"), Lang: "English", Type: "hls"},
-			})
-		}, "nova", "other")
-		h.bodies["nova"] = vrMaster(480)
-		h.bodies["other"] = vrMaster(1080)
-		stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
-		if err != nil || !strings.HasSuffix(stream.URL, "/p/other.m3u8") {
-			t.Fatalf("server %q: stream %v err %v, want the 1080p server", name, stream, err)
-		}
-		if stream.Deobfuscate {
-			t.Fatalf("server %q: Deobfuscate = true; only Nova wraps its segments, and the download queue refuses a Deobfuscate stream", name)
-		}
-	}
-}
-
 func TestVidrockWatchRefusesAPlaylistRedirectedToPlainHTTP(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "#EXTM3U\n")
@@ -1053,68 +1010,6 @@ func TestVidrockWatchRejectsAnErrorBodyServedForAnMP4Entry(t *testing.T) {
 				t.Fatalf("an error body was accepted as video: %v", stream)
 			}
 		})
-	}
-}
-
-func vrNovaOrionAtlas(t *testing.T) *vrHarness {
-	h := vrNew(t, func(host string) string {
-		return vrJSON([]vrSrv{
-			{Name: "Atlas", Enc: vrSealURL(t, host, "atlas"), Lang: "English", Type: "hls"},
-			{Name: "Orion", Enc: vrSealURL(t, host, "orion"), Lang: "English", Type: "hls"},
-			{Name: "Nova", Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
-		})
-	}, "atlas", "orion", "nova")
-	h.bodies["nova"] = vrMaster(1080)
-	h.bodies["orion"] = vrMaster(720)
-	h.bodies["atlas"] = vrMaster(480)
-	return h
-}
-
-func refuseDeobfuscate(s *media.Stream) error {
-	if s.Deobfuscate {
-		return errors.New("disguised segments")
-	}
-	return nil
-}
-
-func TestVidrockWatchAcceptingSkipsARefusedNovaForTheNextRankedServer(t *testing.T) {
-	h := vrNovaOrionAtlas(t)
-	stream, err := h.v.WatchAccepting("tv/1", "1:1:1", "Default", "best", refuseDeobfuscate)
-	if err != nil || !strings.HasSuffix(stream.URL, "/p/orion.m3u8") || stream.Deobfuscate {
-		t.Fatalf("stream %+v err %v, want the 720p Orion server once Nova is refused", stream, err)
-	}
-}
-
-func TestVidrockWatchAcceptingWithNilAcceptTakesTheBestRankedServer(t *testing.T) {
-	h := vrNovaOrionAtlas(t)
-	stream, err := h.v.WatchAccepting("tv/1", "1:1:1", "Default", "best", nil)
-	if err != nil || !strings.HasSuffix(stream.URL, "/p/nova.m3u8") || !stream.Deobfuscate {
-		t.Fatalf("stream %+v err %v, want the 1080p Nova server", stream, err)
-	}
-}
-
-func TestVidrockWatchAcceptingReturnsTheBestRankedRefusedStreamWhenNoneIsAccepted(t *testing.T) {
-	h := vrNovaOrionAtlas(t)
-	var offered []string
-	stream, err := h.v.WatchAccepting("tv/1", "1:1:1", "Default", "best", func(s *media.Stream) error {
-		offered = append(offered, s.URL[strings.LastIndex(s.URL, "/")+1:])
-		return errors.New("refused")
-	})
-	if err != nil || !strings.HasSuffix(stream.URL, "/p/nova.m3u8") {
-		t.Fatalf("stream %+v err %v, want the refused 1080p Nova stream back", stream, err)
-	}
-	if strings.Join(offered, ",") != "nova.m3u8,orion.m3u8,atlas.m3u8" {
-		t.Fatalf("offered %v, want every server in rank order", offered)
-	}
-}
-
-func TestVidrockWatchAcceptingWithNoCandidatesSaysNoStream(t *testing.T) {
-	h := vrNew(t, func(string) string {
-		return vrJSON([]vrSrv{{Name: "Nova"}, {Name: "Atlas"}})
-	})
-	_, err := h.v.WatchAccepting("tv/1", "1:1:1", "Default", "1080", refuseDeobfuscate)
-	if err == nil || err.Error() != "vidrock has no stream for this title" {
-		t.Fatalf("err = %v, want exactly %q", err, "vidrock has no stream for this title")
 	}
 }
 

@@ -1334,7 +1334,9 @@ func initDownloadManager(c *config.Config) (*dlmanager.Manager, func(), error) {
 		return nil, nil, fmt.Errorf("opening downloads db: %w", err)
 	}
 
-	httpEng, hlsEng := newQueueEngines(c, s)
+	client := httputil.NewClient()
+	httpEng := &engine.HTTPEngine{Client: client, MaxRetries: c.MaxRetries}
+	hlsEng := &engine.HLSEngine{Client: client, Store: s, MaxRetries: c.MaxRetries}
 
 	workers := c.MaxConcurrentDownloads
 	if workers < 1 {
@@ -1353,11 +1355,6 @@ func initDownloadManager(c *config.Config) (*dlmanager.Manager, func(), error) {
 	}
 
 	return mgr, cleanup, nil
-}
-
-func newQueueEngines(c *config.Config, s *store.Store) (*engine.HTTPEngine, *engine.HLSEngine) {
-	return &engine.HTTPEngine{Client: httputil.NewClient(), MaxRetries: c.MaxRetries},
-		&engine.HLSEngine{Client: httputil.NewPublicClient(), Store: s, MaxRetries: c.MaxRetries}
 }
 
 func warnPartialSeason(p provider.Provider, season media.Season, title, reason string) {

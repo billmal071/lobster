@@ -28,7 +28,7 @@ func TestProxyStripsPNGPrefixFromSegment(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("https://ref.example/", "test-agent", localClient())
+	p, err := New("https://ref.example/", "test-agent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestProxyPassesThroughCleanSegment(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, _ := New("", "", localClient())
+	p, _ := New("", "")
 	defer p.Close()
 
 	resp, err := http.Get(p.PlaylistURL(upstream.URL + "/seg.ts"))
@@ -78,7 +78,7 @@ func TestProxyRewritesPlaylistURIs(t *testing.T) {
 	}))
 	defer mux.Close()
 
-	p, _ := New("", "", localClient())
+	p, _ := New("", "")
 	defer p.Close()
 
 	// Master playlist: variant URI rewritten to a proxied absolute URL.
@@ -140,7 +140,7 @@ func TestProxyServesByteRangeOverDeobfuscatedPayload(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("https://ref.example/", "test-agent", localClient())
+	p, err := New("https://ref.example/", "test-agent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestProxyAdvertisesRangeSupport(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "", localClient())
+	p, err := New("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestProxyRejectsOversizedUpstreamBody(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "", localClient())
+	p, err := New("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,40 +230,5 @@ func TestProxyRejectsOversizedUpstreamBody(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 for an oversized upstream body", resp.StatusCode)
-	}
-}
-
-func TestProxyResolvesRelativeURIsAgainstTheRedirectedPlaylistURL(t *testing.T) {
-	mux := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/watch/master.m3u8":
-			http.Redirect(w, r, "/cdn/hls/master.m3u8", http.StatusFound)
-		case "/cdn/hls/master.m3u8":
-			io.WriteString(w, "#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n")
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer mux.Close()
-
-	p, _ := New("", "", localClient())
-	defer p.Close()
-
-	resp, err := http.Get(p.PlaylistURL(mux.URL + "/watch/master.m3u8"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	var segUpstream string
-	for _, line := range strings.Split(string(body), "\n") {
-		if strings.HasPrefix(line, p.base) {
-			u, _ := url.Parse(line)
-			raw, _ := base64.RawURLEncoding.DecodeString(u.Query().Get("u"))
-			segUpstream = string(raw)
-		}
-	}
-	if segUpstream != mux.URL+"/cdn/hls/seg0.ts" {
-		t.Fatalf("segment upstream = %q, want it resolved against the redirect target %q", segUpstream, mux.URL+"/cdn/hls/seg0.ts")
 	}
 }

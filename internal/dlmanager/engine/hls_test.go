@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -474,101 +473,5 @@ func TestHTTPDownloadSendsNoOriginWhenTheStreamNamesNone(t *testing.T) {
 	}
 	if len(origin) != 0 {
 		t.Fatalf("Origin = %v, want no header", origin)
-	}
-}
-
-func makeOneSegmentHLSServer(t *testing.T, seg []byte, hits *atomic.Int32) *httptest.Server {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/playlist.m3u8", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nseg_00000.ts\n#EXT-X-ENDLIST\n"))
-	})
-	mux.HandleFunc("/seg_00000.ts", func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Write(seg)
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func TestHLSDownloadRefusesAPNGWrappedSegmentWithoutRetrying(t *testing.T) {
-	var hits atomic.Int32
-	srv := makeOneSegmentHLSServer(t, append([]byte("\x89PNG\r\n\x1a\nIHDRxxxxIENDcrc0"), "FAKE_TS"...), &hits)
-	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
-	err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", filepath.Join(t.TempDir(), "out.mkv"), Headers{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "disguised as PNG") {
-		t.Fatalf("err = %v, want a refusal naming the PNG-disguised segment", err)
-	}
-	if n := hits.Load(); n != 1 {
-		t.Fatalf("segment fetched %d times, want 1: a disguised segment does not change on retry", n)
-	}
-}
-
-func TestHLSDownloadKeepsASegmentShorterThanThePNGSignature(t *testing.T) {
-	var hits atomic.Int32
-	srv := makeOneSegmentHLSServer(t, []byte("\x89PN"), &hits)
-	out := filepath.Join(t.TempDir(), "out.mkv")
-	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
-	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
-		t.Fatalf("download: %v", err)
-	}
-	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
-		t.Fatalf("output %v err %v, want the 4-byte segment saved", info, err)
-	}
-}
-
-func TestHLSSegmentDownloadFailsOnABodyCutShortBeforeThePNGCheck(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, buf, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
-		_ = buf.Flush()
-		_ = conn.Close()
-	}))
-	defer srv.Close()
-
-	e := &HLSEngine{Client: srv.Client()}
-	segPath := filepath.Join(t.TempDir(), "seg_00000.ts")
-	if err := e.doSegmentDownload(context.Background(), srv.URL+"/seg0.ts", segPath, Headers{}); err == nil {
-		got, _ := os.ReadFile(segPath)
-		t.Fatalf("a body cut short at %d of 100 bytes was saved as a complete segment", len(got))
-	}
-}
-
-type errOnceBody struct {
-	data   []byte
-	failed bool
-}
-
-func (b *errOnceBody) Read(p []byte) (int, error) {
-	if len(b.data) > 0 {
-		n := copy(p, b.data)
-		b.data = b.data[n:]
-		return n, nil
-	}
-	if !b.failed {
-		b.failed = true
-		return 0, io.ErrUnexpectedEOF
-	}
-	return 0, io.EOF
-}
-
-func (*errOnceBody) Close() error { return nil }
-
-type errOnceTransport struct{}
-
-func (errOnceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: http.StatusOK, Body: &errOnceBody{data: []byte("abc")}, Request: r}, nil
-}
-
-func TestHLSSegmentDownloadFailsWhenTheBodyErrorSurfacesOnlyDuringThePNGCheck(t *testing.T) {
-	e := &HLSEngine{Client: &http.Client{Transport: errOnceTransport{}}}
-	segPath := filepath.Join(t.TempDir(), "seg_00000.ts")
-	if err := e.doSegmentDownload(context.Background(), "https://cdn.example/seg0.ts", segPath, Headers{}); err == nil {
-		t.Fatal("a read error seen only by the PNG check was dropped and the short segment saved")
 	}
 }
