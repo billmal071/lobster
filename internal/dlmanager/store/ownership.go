@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -30,10 +31,11 @@ func (e *DestinationOwnedError) Error() string {
 func (e *DestinationOwnedError) Is(target error) bool { return target == ErrDestinationOwned }
 
 // DestinationKey returns the lower-cased key under which a download owns path.
-// filepath.EvalSymlinks resolves the longest existing prefix of path as
-// written, so ".." after a symlink leads where the OS goes. A ".." in the
-// missing rest cancels the element before it and the result is resolved again,
-// element by element. A relative path is taken from the working directory.
+// It applies ".." where the OS does: Windows cleans the path before following
+// symlinks; elsewhere filepath.EvalSymlinks resolves the longest existing
+// prefix of the path as written, and a ".." in the missing rest cancels the
+// element before it before resolving again. A relative path is taken from the
+// working directory.
 func DestinationKey(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", ErrNoDestination
@@ -44,6 +46,9 @@ func DestinationKey(path string) (string, error) {
 			return "", fmt.Errorf("resolving output path: %w", err)
 		}
 		path = wd + string(filepath.Separator) + path
+	}
+	if runtime.GOOS == "windows" {
+		path = filepath.Clean(path)
 	}
 	resolved, err := resolveExistingPrefix(path)
 	if err != nil {
