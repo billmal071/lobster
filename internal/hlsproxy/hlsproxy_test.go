@@ -28,7 +28,7 @@ func TestProxyStripsPNGPrefixFromSegment(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("https://ref.example/", "test-agent")
+	p, err := New("https://ref.example/", "test-agent", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestProxyPassesThroughCleanSegment(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, _ := New("", "")
+	p, _ := New("", "", localClient())
 	defer p.Close()
 
 	resp, err := http.Get(p.PlaylistURL(upstream.URL + "/seg.ts"))
@@ -78,7 +78,7 @@ func TestProxyRewritesPlaylistURIs(t *testing.T) {
 	}))
 	defer mux.Close()
 
-	p, _ := New("", "")
+	p, _ := New("", "", localClient())
 	defer p.Close()
 
 	// Master playlist: variant URI rewritten to a proxied absolute URL.
@@ -140,7 +140,7 @@ func TestProxyServesByteRangeOverDeobfuscatedPayload(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("https://ref.example/", "test-agent")
+	p, err := New("https://ref.example/", "test-agent", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestProxyAdvertisesRangeSupport(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "")
+	p, err := New("", "", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestProxyRejectsOversizedUpstreamBody(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "")
+	p, err := New("", "", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestProxyResolvesRelativeURIsAgainstTheRedirectedPlaylistURL(t *testing.T) 
 	}))
 	defer mux.Close()
 
-	p, _ := New("", "")
+	p, _ := New("", "", localClient())
 	defer p.Close()
 
 	resp, err := http.Get(p.PlaylistURL(mux.URL + "/watch/master.m3u8"))
