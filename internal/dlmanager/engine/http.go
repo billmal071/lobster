@@ -113,8 +113,14 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 	}
 
 	body := bufio.NewReader(resp.Body)
-	if resp.StatusCode == http.StatusOK && startsWithPlaylist(body) {
-		return errPlaylistBody
+	if resp.StatusCode == http.StatusOK {
+		playlist, err := startsWithPlaylist(body)
+		if err != nil {
+			return fmt.Errorf("reading: %w", err)
+		}
+		if playlist {
+			return errPlaylistBody
+		}
 	}
 
 	var totalBytes int64
@@ -173,8 +179,11 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 
 var errPlaylistBody = errors.New("the server answered with an HLS playlist, not a video file; the stream needs the HLS engine")
 
-func startsWithPlaylist(body *bufio.Reader) bool {
-	head, _ := body.Peek(512)
+func startsWithPlaylist(body *bufio.Reader) (bool, error) {
+	head, err := body.Peek(512)
+	if err != nil && err != io.EOF {
+		return false, err
+	}
 	head = bytes.TrimLeft(bytes.TrimPrefix(head, []byte("\xef\xbb\xbf")), " \t\r\n")
-	return bytes.HasPrefix(head, []byte("#EXTM3U"))
+	return bytes.HasPrefix(head, []byte("#EXTM3U")), nil
 }

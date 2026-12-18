@@ -61,3 +61,12 @@ func TestHTTPDownloadKeepsABodyThatOnlyMentionsEXTM3ULater(t *testing.T) {
 		t.Fatalf("saved %q, want %q", got, body)
 	}
 }
+
+func TestHTTPDownloadFailsWhenTheBodyErrorSurfacesOnlyDuringThePlaylistCheck(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	e := &HTTPEngine{Client: &http.Client{Transport: errOnceTransport{}}, RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), "https://cdn.example/video.mp4", out, Headers{}, nil); err == nil {
+		got, _ := os.ReadFile(out)
+		t.Fatalf("a read error seen only by the playlist check was dropped and %d bytes saved as the video", len(got))
+	}
+}
