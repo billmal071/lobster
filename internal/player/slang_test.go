@@ -30,7 +30,7 @@ func fakeMPVArgv(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "argv")
-	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + logPath + "\nexit 0\n"
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > '" + logPath + "'\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "mpv"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
