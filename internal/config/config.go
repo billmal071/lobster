@@ -46,6 +46,7 @@ type Config struct {
 	SubsLanguage           string              `toml:"subs_language"`
 	AudioLanguage          string              `toml:"audio_language"`
 	Quality                string              `toml:"quality"`
+	QualitySet             bool                `toml:"-"`
 	History                bool                `toml:"history"`
 	AutoNext               bool                `toml:"auto_next"`
 	DownloadDir            string              `toml:"download_dir"`
@@ -284,6 +285,16 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// The decoder matches keys case-insensitively; meta.IsDefined does not.
+func definesTopLevelQuality(meta toml.MetaData) bool {
+	for _, key := range meta.Keys() {
+		if len(key) == 1 && strings.EqualFold(key[0], "quality") {
+			return true
+		}
+	}
+	return false
+}
+
 func loadFile() (*Config, error) {
 	cfg := Default()
 
@@ -300,9 +311,11 @@ func loadFile() (*Config, error) {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
 
-	if err := toml.Unmarshal(data, cfg); err != nil {
+	meta, err := toml.Decode(string(data), cfg)
+	if err != nil {
 		return nil, fmt.Errorf("parsing config %s: %w", path, err)
 	}
+	cfg.QualitySet = definesTopLevelQuality(meta)
 
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)

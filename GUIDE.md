@@ -74,6 +74,17 @@ Use `-q` to set your preferred video quality:
 
 Lobster parses the HLS master playlist and selects the variant closest to your preference. If your exact quality isn't available, it picks the closest one that doesn't exceed it.
 
+The quality lobster reports (in `--json` output and the warning below) is what plays, not what you asked for. Where lobster reads the source's HLS ladder (MegaCloud, Vidrock), it reports the height of the variant it chose; when Vidrock plays a master playlist whole, that is the tallest rendition the master lists, which is what mpv picks. Torrent sources report the release's quality label (`1080p`), and Byse, MovieBox, Consumet, AnimeOnsen and VidNest's download links report the height the source states. A source that returns a single media playlist or a bare URL with no resolution (Vidzee, VaPlayer, VidNest's other formats, Netu, VidWish, or a ladder that lists only `BANDWIDTH`) reports an empty quality: lobster does not download segments to measure it.
+
+When you ask for a specific quality with `-q` or `quality` in the config file, and the stream is lower or its height unknown, lobster prints one line on stderr and plays anyway:
+
+```
+lobster: requested 1080p, this source only has 480p
+lobster: requested 1080p, this source does not report its resolution
+```
+
+There is no warning for `best`, when the request is met, or when the quality comes only from the built-in default (1080).
+
 ## Subtitles
 
 Subtitles are enabled by default, matched to your configured language.
@@ -120,10 +131,13 @@ Output format:
 {
   "title": "Movie Title",
   "url": "https://...",
-  "quality": "1080",
+  "quality": "720",
+  "quality_warning": "requested 1080p, this source only has 720p",
   "subtitles": [...]
 }
 ```
+
+`quality` is the stream's height as described under [Quality Selection](#quality-selection), or `""` when the source does not report one. `quality_warning` is present only when a quality you requested is not met, and carries the same text as the stderr line.
 
 ## Scripting and Agents
 
@@ -619,6 +633,6 @@ tbcpl_include_untrusted = false
 
 **Subtitles not showing**: Check your player supports VTT subtitles. mpv handles this natively.
 
-**Quality not changing**: Run with `-x` to see debug output. The `-q` flag selects the closest available HLS variant — if only one quality is offered by the server, that's what you get.
+**Quality not changing**: Run with `-x` to see debug output. The `-q` flag selects the closest available HLS variant — if only one quality is offered by the server, that's what you get. When you asked for a specific height with `-q` or the config file and the stream is lower or reports none, lobster says so on stderr (see [Quality Selection](#quality-selection)).
 
 **libncursesw warnings with mpv**: Harmless library version mismatch. Does not affect playback.
