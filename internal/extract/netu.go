@@ -28,8 +28,8 @@ func NewNetu() *NetuExtractor {
 }
 
 var (
-	netuM3U8Re  = regexp.MustCompile(`https?://[^'"` + "`" + `\s]*\.m3u8[^'"` + "`" + `\s]*`)
-	netuSubRe   = regexp.MustCompile(`file2sub\("([^"]+)","([^"]+)","([^"]+)"`)
+	netuM3U8Re = regexp.MustCompile(`https?://[^'"` + "`" + `\s]*\.m3u8[^'"` + "`" + `\s]*`)
+	netuSubRe  = regexp.MustCompile(`file2sub\("([^"]+)","([^"]+)","([^"]+)"`)
 )
 
 // Extract resolves a strcdn.org or vidcdn.co embed URL into a stream.
@@ -104,7 +104,6 @@ func (n *NetuExtractor) Extract(embedURL string, preferredQuality string) (*medi
 	return &media.Stream{
 		URL:       m3u8Match,
 		Subtitles: subtitles,
-		Quality:   preferredQuality,
 	}, nil
 }
 

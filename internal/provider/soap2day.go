@@ -262,7 +262,6 @@ func (s *Soap2Day) Watch(mediaID, episodeID, server, quality string) (*media.Str
 
 		return &media.Stream{
 			URL:       m3u8URL,
-			Quality:   quality,
 			Subtitles: subs,
 			Referer:   attempt.base + "/",
 		}, nil

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"lobster/internal/hlsvariant"
 	"lobster/internal/httputil"
 	"lobster/internal/media"
 )
@@ -239,7 +240,7 @@ func (v *VidNest) Watch(mediaID, episodeID, server, quality string) (*media.Stre
 					vidnestAPIBase, backend.Path, tmdbID)
 			}
 
-			stream, err := v.resolveBackend(ctx, apiURL, backend, quality)
+			stream, err := v.resolveBackend(ctx, apiURL, backend)
 			ch <- result{stream, err}
 		}(b)
 	}
@@ -299,7 +300,7 @@ func (v *VidNest) verifyStream(ctx context.Context, stream *media.Stream) error 
 }
 
 // resolveBackend fetches and decrypts a stream from a single VidNest backend.
-func (v *VidNest) resolveBackend(ctx context.Context, apiURL string, backend vidnestBackend, quality string) (*media.Stream, error) {
+func (v *VidNest) resolveBackend(ctx context.Context, apiURL string, backend vidnestBackend) (*media.Stream, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
@@ -344,11 +345,11 @@ func (v *VidNest) resolveBackend(ctx context.Context, apiURL string, backend vid
 		return nil, fmt.Errorf("%s: decryption: %w", backend.Name, err)
 	}
 
-	return v.parseBackendResponse(decrypted, backend, quality)
+	return v.parseBackendResponse(decrypted, backend)
 }
 
 // parseBackendResponse extracts stream URLs from a decrypted backend response.
-func (v *VidNest) parseBackendResponse(data []byte, backend vidnestBackend, quality string) (*media.Stream, error) {
+func (v *VidNest) parseBackendResponse(data []byte, backend vidnestBackend) (*media.Stream, error) {
 	// Try sources-based format (moviesapi, hollymoviehd, vidlink, klikxxi).
 	var sourcesResp struct {
 		Sources []struct {
@@ -362,7 +363,6 @@ func (v *VidNest) parseBackendResponse(data []byte, backend vidnestBackend, qual
 			if src.URL != "" {
 				return &media.Stream{
 					URL:     src.URL,
-					Quality: quality,
 					Referer: vidnestReferer,
 				}, nil
 			}
@@ -381,7 +381,6 @@ func (v *VidNest) parseBackendResponse(data []byte, backend vidnestBackend, qual
 			if s.URL != "" {
 				return &media.Stream{
 					URL:     s.URL,
-					Quality: quality,
 					Referer: vidnestReferer,
 				}, nil
 			}
@@ -428,7 +427,7 @@ func (v *VidNest) parseBackendResponse(data []byte, backend vidnestBackend, qual
 			}
 			return &media.Stream{
 				URL:       best.URL,
-				Quality:   quality,
+				Quality:   hlsvariant.Label(best.Resolution),
 				Subtitles: subs,
 				Referer:   vidnestReferer,
 			}, nil

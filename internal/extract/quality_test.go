@@ -47,7 +47,7 @@ func TestSelectHLSVariantBestPicksHighest(t *testing.T) {
 	m := NewMegaCloud()
 	m.client = srv.Client()
 
-	got, err := m.selectHLSVariant(srv.URL+"/master.m3u8", "best", "")
+	got, _, err := m.selectHLSVariant(srv.URL+"/master.m3u8", "best", "")
 	if err != nil {
 		t.Fatalf("selectHLSVariant: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestSelectHLSVariantBestIgnoresPlaylistOrder(t *testing.T) {
 	m := NewMegaCloud()
 	m.client = srv.Client()
 
-	got, err := m.selectHLSVariant(srv.URL+"/master.m3u8", "best", "")
+	got, _, err := m.selectHLSVariant(srv.URL+"/master.m3u8", "best", "")
 	if err != nil {
 		t.Fatalf("selectHLSVariant: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestSelectHLSVariantNumericStillCaps(t *testing.T) {
 	m := NewMegaCloud()
 	m.client = srv.Client()
 
-	got, err := m.selectHLSVariant(srv.URL+"/master.m3u8", "1080", "")
+	got, _, err := m.selectHLSVariant(srv.URL+"/master.m3u8", "1080", "")
 	if err != nil {
 		t.Fatalf("selectHLSVariant: %v", err)
 	}

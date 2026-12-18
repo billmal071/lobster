@@ -164,8 +164,8 @@ func TestVidrockWatchResolvesATVEpisodeByTMDBID(t *testing.T) {
 	if len(h.apiPaths) != 1 || h.apiPaths[0] != "/api/tv/219/1/1" {
 		t.Fatalf("api paths = %v, want /api/tv/219/1/1", h.apiPaths)
 	}
-	if stream.Quality != "1080" {
-		t.Fatalf("quality = %q, want the requested one passed through", stream.Quality)
+	if stream.Quality != "" {
+		t.Fatalf("quality = %q, want empty: the playlist advertises no RESOLUTION, so the height is unknown", stream.Quality)
 	}
 }
 
@@ -996,5 +996,104 @@ func TestVidrockWatchRejectsAnErrorBodyServedForAnMP4Entry(t *testing.T) {
 				t.Fatalf("an error body was accepted as video: %v", stream)
 			}
 		})
+	}
+}
+
+func TestVidrockWatchReportsTheHeightThatPlays(t *testing.T) {
+	cases := []struct {
+		name, quality, body, want string
+		variant                   bool
+	}{
+		{"request met by the top of the ladder", "1080", vrMaster(1080, 720, 480), "1080", false},
+		{"request below the top plays its variant", "720", vrMaster(1080, 720, 480), "720", true},
+		{"ladder tops out under the request", "1080", vrMaster(720, 480), "720", false},
+		{"best plays the top", "best", vrMaster(1080, 720, 480), "1080", false},
+		{"master kept for separate audio plays its top", "720", vrSplitAudioMaster, "1080", false},
+		{"bandwidth-only ladder", "1080", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000\n720p/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n480p/index.m3u8\n", "", false},
+		{"media playlist with no ladder", "1080", "#EXTM3U\n#EXTINF:5,\nseg.ts\n", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := vrNew(t, func(host string) string { return vrEnglish(t, host, "m") }, "m", "720p/index", "480p/index")
+			h.bodies["m"] = tc.body
+			stream, err := h.v.Watch("tv/1", "1:1:1", "Default", tc.quality)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.HasSuffix(stream.URL, "p/index.m3u8"); got != tc.variant {
+				t.Fatalf("stream URL %q: variant chosen = %v, want %v", stream.URL, got, tc.variant)
+			}
+			if stream.Quality != tc.want {
+				t.Fatalf("Quality = %q, want %q", stream.Quality, tc.want)
+			}
+		})
+	}
+}
+
+func TestVidrockWatchReportsNoHeightForAMediaPlaylistRankedByItsPath(t *testing.T) {
+	h := vrNew(t, func(host string) string { return vrEnglish(t, host, "x/720/index") }, "x/720/index")
+	h.bodies["x/720/index"] = "#EXTM3U\n#EXTINF:5,\nseg.ts\n"
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stream.Quality != "" {
+		t.Fatalf("Quality = %q, want empty: a height read from the URL path is a guess, not the stream's resolution", stream.Quality)
+	}
+}
+
+func TestVidrockWatchReportsTheMastersAdvertisedTopWhenItPlaysTheMaster(t *testing.T) {
+	const httpTop = "#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080\nhttp://cdn.example/1080p/index.m3u8\n"
+	cases := []struct {
+		name, quality, body, want string
+	}{
+		{"http top above an https 720", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n", "1080"},
+		{"http top above an https 720, best", "best", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n", "1080"},
+		{"http top above an https variant with no RESOLUTION", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000\n720p/index.m3u8\n", "1080"},
+		{"bandwidth-only ladder with an http top", "1080", "#EXTM3U\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=9000000\nhttp://cdn.example/top.m3u8\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000\n720p/index.m3u8\n", ""},
+		{"every variant filtered", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nhttp://cdn.example/720p/index.m3u8\n", "1080"},
+		{"single https variant", "1080", vrMaster(720), "720"},
+		{"single http variant", "1080", "#EXTM3U\n" + httpTop, "1080"},
+		{"duplicate heights, one filtered", "1080", "#EXTM3U\n" + httpTop +
+			"#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\n1080p/index.m3u8\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n", "1080"},
+		{"duplicate heights at the top", "1080", vrMaster(1080, 1080, 720), "1080"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := vrNew(t, func(host string) string { return vrEnglish(t, host, "m") }, "m", "720p/index", "1080p/index")
+			h.bodies["m"] = tc.body
+			stream, err := h.v.Watch("tv/1", "1:1:1", "Default", tc.quality)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(stream.URL, "/p/m.m3u8") {
+				t.Fatalf("stream URL %q, want the master", stream.URL)
+			}
+			if stream.Quality != tc.want {
+				t.Fatalf("Quality = %q, want %q", stream.Quality, tc.want)
+			}
+		})
+	}
+}
+
+func TestVidrockWatchStillPlaysTheCappedHTTPSVariantUnderAnHTTPTop(t *testing.T) {
+	h := vrNew(t, func(host string) string { return vrEnglish(t, host, "m") }, "m", "720p/index", "480p/index")
+	h.bodies["m"] = "#EXTM3U\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080\nhttp://cdn.example/1080p/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720p/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480\n480p/index.m3u8\n"
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "480")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(stream.URL, "/p/480p/index.m3u8") || stream.Quality != "480" {
+		t.Fatalf("stream %q at %q, want the 480p variant at 480", stream.URL, stream.Quality)
 	}
 }

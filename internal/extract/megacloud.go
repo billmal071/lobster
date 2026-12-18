@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"lobster/internal/hlsvariant"
 	"lobster/internal/httputil"
 	"lobster/internal/media"
 )
@@ -136,24 +137,7 @@ func (m *MegaCloudExtractor) Extract(embedURL string, preferredQuality string) (
 		return nil, fmt.Errorf("no sources found")
 	}
 
-	// Step 6: Select best source URL
-	// First, check if any source URL directly contains the quality string
-	streamURL := sources[0].File
-	urls := make([]string, len(sources))
-	for i, s := range sources {
-		urls[i] = s.File
-	}
-	if match := pickSourceByQualityString(urls, preferredQuality); match != "" {
-		streamURL = match
-	}
-
-	// If the source is an HLS master playlist, try to select the variant
-	// matching the preferred quality (e.g., 1080p, 720p)
-	if strings.HasSuffix(streamURL, ".m3u8") || strings.Contains(streamURL, ".m3u8") {
-		if variantURL, err := m.selectHLSVariant(streamURL, preferredQuality, embedURL); err == nil && variantURL != "" {
-			streamURL = variantURL
-		}
-	}
+	streamURL, quality := m.selectStream(sources, preferredQuality, embedURL)
 
 	// Step 7: Map subtitle tracks
 	var subtitles []media.Subtitle
@@ -171,17 +155,37 @@ func (m *MegaCloudExtractor) Extract(embedURL string, preferredQuality string) (
 	return &media.Stream{
 		URL:       streamURL,
 		Subtitles: subtitles,
-		Quality:   preferredQuality,
+		Quality:   quality,
 	}, nil
+}
+
+// selectStream picks the source and HLS variant to play and returns the
+// variant's height, or "" when there is no RESOLUTION ladder to read it from.
+func (m *MegaCloudExtractor) selectStream(sources []source, preferredQuality, referer string) (string, string) {
+	streamURL := sources[0].File
+	urls := make([]string, len(sources))
+	for i, s := range sources {
+		urls[i] = s.File
+	}
+	if match := pickSourceByQualityString(urls, preferredQuality); match != "" {
+		streamURL = match
+	}
+
+	if strings.Contains(streamURL, ".m3u8") {
+		if variantURL, height, err := m.selectHLSVariant(streamURL, preferredQuality, referer); err == nil && variantURL != "" {
+			return variantURL, hlsvariant.Label(height)
+		}
+	}
+	return streamURL, ""
 }
 
 // selectHLSVariant fetches a master m3u8 playlist and returns the variant URL
 // that best matches the preferred quality (by resolution height).
 // Returns empty string if the playlist can't be parsed or no match is found.
-func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, referer string) (string, error) {
+func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, referer string) (string, int, error) {
 	req, err := http.NewRequest(http.MethodGet, masterURL, nil)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0")
 	if referer != "" {
@@ -190,23 +194,20 @@ func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, refer
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	content := string(body)
 	if !strings.Contains(content, "#EXTM3U") {
-		return "", fmt.Errorf("not an m3u8 playlist")
+		return "", 0, fmt.Errorf("not an m3u8 playlist")
 	}
 
-	// Parse RESOLUTION from EXT-X-STREAM-INF lines
-	// Format: #EXT-X-STREAM-INF:...,RESOLUTION=1920x1080,...
-	resolutionRe := regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
 	lines := strings.Split(content, "\n")
 
 	type variant struct {
@@ -219,12 +220,8 @@ func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, refer
 		if !strings.HasPrefix(line, "#EXT-X-STREAM-INF") {
 			continue
 		}
-		matches := resolutionRe.FindStringSubmatch(line)
-		if len(matches) < 2 {
-			continue
-		}
-		height, err := strconv.Atoi(matches[1])
-		if err != nil {
+		height := hlsvariant.Height(line)
+		if height == 0 {
 			continue
 		}
 		// Next non-empty, non-comment line is the variant URL
@@ -245,7 +242,7 @@ func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, refer
 	}
 
 	if len(variants) == 0 {
-		return "", fmt.Errorf("no variants found")
+		return "", 0, fmt.Errorf("no variants found")
 	}
 
 	// "best" means whatever the source actually offers, with no preset ceiling.
@@ -256,19 +253,19 @@ func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, refer
 				best = &variants[i]
 			}
 		}
-		return best.url, nil
+		return best.url, best.height, nil
 	}
 
 	// Find the variant matching preferred quality
 	targetHeight, err := strconv.Atoi(preferredQuality)
 	if err != nil {
-		return "", fmt.Errorf("invalid quality %q", preferredQuality)
+		return "", 0, fmt.Errorf("invalid quality %q", preferredQuality)
 	}
 
 	// Exact match first
 	for _, v := range variants {
 		if v.height == targetHeight {
-			return v.url, nil
+			return v.url, v.height, nil
 		}
 	}
 
@@ -283,7 +280,7 @@ func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, refer
 		}
 	}
 	if best != nil {
-		return best.url, nil
+		return best.url, best.height, nil
 	}
 
 	// If all variants exceed preferred quality, pick the lowest available
@@ -293,7 +290,7 @@ func (m *MegaCloudExtractor) selectHLSVariant(masterURL, preferredQuality, refer
 			lowest = &variants[i]
 		}
 	}
-	return lowest.url, nil
+	return lowest.url, lowest.height, nil
 }
 
 // parseEmbedURL extracts domain, embed prefix, and source ID from an embed URL.

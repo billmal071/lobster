@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"lobster/internal/hlsvariant"
 	"lobster/internal/httputil"
 	"lobster/internal/media"
 )
@@ -123,39 +124,7 @@ func (b *ByseExtractor) ExtractContext(ctx context.Context, embedURL string, pre
 		return nil, fmt.Errorf("no sources in decrypted playback")
 	}
 
-	// Step 4: Pick best quality
-	streamURL := decrypted.Sources[0].URL
-	targetHeight := 0
-	fmt.Sscanf(preferredQuality, "%d", &targetHeight)
-
-	if IsBestQuality(preferredQuality) {
-		best := &decrypted.Sources[0]
-		for i := range decrypted.Sources {
-			if decrypted.Sources[i].Height > best.Height {
-				best = &decrypted.Sources[i]
-			}
-		}
-		streamURL = best.URL
-	} else if targetHeight > 0 {
-		// Exact match first
-		for _, s := range decrypted.Sources {
-			if s.Height == targetHeight {
-				streamURL = s.URL
-				break
-			}
-		}
-		// If no exact match, find closest not exceeding target
-		if streamURL == decrypted.Sources[0].URL {
-			best := &decrypted.Sources[0]
-			for i := range decrypted.Sources {
-				s := &decrypted.Sources[i]
-				if s.Height <= targetHeight && s.Height > best.Height {
-					best = s
-				}
-			}
-			streamURL = best.URL
-		}
-	}
+	streamURL, quality := byseChooseSource(decrypted.Sources, preferredQuality)
 
 	// Step 5: Map subtitles
 	var subtitles []media.Subtitle
@@ -172,8 +141,41 @@ func (b *ByseExtractor) ExtractContext(ctx context.Context, embedURL string, pre
 	return &media.Stream{
 		URL:       streamURL,
 		Subtitles: subtitles,
-		Quality:   preferredQuality,
+		Quality:   quality,
 	}, nil
+}
+
+// byseChooseSource returns the source to play and its height, or "" when the
+// source carries none.
+func byseChooseSource(sources []byseSource, preferredQuality string) (string, string) {
+	chosen := &sources[0]
+	targetHeight := 0
+	fmt.Sscanf(preferredQuality, "%d", &targetHeight)
+
+	if IsBestQuality(preferredQuality) {
+		for i := range sources {
+			if sources[i].Height > chosen.Height {
+				chosen = &sources[i]
+			}
+		}
+	} else if targetHeight > 0 {
+		for i := range sources {
+			if sources[i].Height == targetHeight {
+				chosen = &sources[i]
+				break
+			}
+		}
+		if chosen.URL == sources[0].URL {
+			chosen = &sources[0]
+			for i := range sources {
+				s := &sources[i]
+				if s.Height <= targetHeight && s.Height > chosen.Height {
+					chosen = s
+				}
+			}
+		}
+	}
+	return chosen.URL, hlsvariant.Label(chosen.Height)
 }
 
 // resolveCode extracts the video code from an embed URL.
