@@ -1,0 +1,137 @@
+package httputil
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+)
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+func BlockedAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsMulticast() ||
+		a.IsUnspecified() || cgnat.Contains(a)
+}
+
+func CheckPublicHost(u *url.URL) error {
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return fmt.Errorf("refusing URL %q with no host", u.Redacted())
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("refusing local host %q", host)
+	}
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("refusing scoped host %q", host)
+	}
+	if a, err := netip.ParseAddr(host); err == nil && BlockedAddr(a) {
+		return fmt.Errorf("refusing local host %q", host)
+	}
+	return nil
+}
+
+func PublicRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	switch req.URL.Scheme {
+	case "http", "https":
+	default:
+		return fmt.Errorf("refusing redirect to scheme %q", req.URL.Scheme)
+	}
+	if req.URL.Scheme == "http" {
+		for _, prev := range via {
+			if prev.URL.Scheme == "https" {
+				return fmt.Errorf("refusing redirect from https to %s", req.URL.Redacted())
+			}
+		}
+	}
+	return CheckPublicHost(req.URL)
+}
+
+// A request sent through a proxy is not dial-checked: the proxy resolves the host.
+type PublicGuard struct {
+	Lookup   func(ctx context.Context, host string) ([]netip.Addr, error)
+	Dial     func(ctx context.Context, network, addr string) (net.Conn, error)
+	Proxy    func(*http.Request) (*url.URL, error)
+	TLSRoots *x509.CertPool
+}
+
+func (g PublicGuard) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	lookup := g.Lookup
+	if lookup == nil {
+		lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		}
+	}
+	addrs, err := lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	dial := g.Dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	}
+	var lastErr error = fmt.Errorf("no address for %q", host)
+	for _, a := range addrs {
+		if a.Zone() != "" || BlockedAddr(a) {
+			lastErr = fmt.Errorf("refusing local host %q (%s)", host, a)
+			continue
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(a.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func (g PublicGuard) Transport() http.RoundTripper {
+	proxy := g.Proxy
+	if proxy == nil {
+		proxy = http.ProxyFromEnvironment
+	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: g.TLSRoots}
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
+	direct.DialContext = g.DialContext
+	direct.TLSClientConfig = tlsConfig.Clone()
+	proxied := http.DefaultTransport.(*http.Transport).Clone()
+	proxied.Proxy = proxy
+	proxied.TLSClientConfig = tlsConfig.Clone()
+	return publicRouter{direct: direct, proxied: proxied, proxy: proxy}
+}
+
+type publicRouter struct {
+	direct, proxied *http.Transport
+	proxy           func(*http.Request) (*url.URL, error)
+}
+
+func (r publicRouter) RoundTrip(req *http.Request) (*http.Response, error) {
+	if u, err := r.proxy(req); err == nil && u != nil {
+		return r.proxied.RoundTrip(req)
+	}
+	return r.direct.RoundTrip(req)
+}
+
+func (g PublicGuard) Client() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second, Transport: g.Transport(), CheckRedirect: PublicRedirect}
+}
+
+func NewPublicClient() *http.Client {
+	return PublicGuard{}.Client()
+}
