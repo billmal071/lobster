@@ -627,12 +627,13 @@ func HealthPath() (string, error) {
 }
 
 // TBCPLCachePath returns the path to the cached TBCPL catalog JSON.
+// Older binaries trust tbcpl-cache.json and may open a local path listed in it, so this file must keep a different name.
 func TBCPLCachePath() (string, error) {
 	dir, err := configDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "tbcpl-cache.json"), nil
+	return filepath.Join(dir, "tbcpl-cache-v2.json"), nil
 }
 
 // RefKeyPath returns the path to the per-installation secret that keys live
