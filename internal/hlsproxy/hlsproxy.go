@@ -141,6 +141,10 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		http.Error(w, fmt.Sprintf("upstream status %d", resp.StatusCode), http.StatusBadGateway)
+		return
+	}
 	// Read one byte past the cap: io.ReadAll over a LimitReader stops at the
 	// limit with a nil error, so an oversized body would otherwise be served as
 	// a complete-looking but truncated segment.
