@@ -2,7 +2,9 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -216,8 +218,8 @@ func (e *HLSEngine) downloadSegment(ctx context.Context, segURL, segPath string,
 		}
 
 		lastErr = e.doSegmentDownload(ctx, segURL, segPath, hdr)
-		if lastErr == nil {
-			return nil
+		if lastErr == nil || errors.Is(lastErr, errDisguisedSegment) {
+			return lastErr
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -244,15 +246,24 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
+	body := bufio.NewReader(resp.Body)
+	if head, _ := body.Peek(len(pngSignature)); bytes.Equal(head, pngSignature) {
+		return errDisguisedSegment
+	}
+
 	f, err := os.Create(segPath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	_, err = io.Copy(f, resp.Body)
+	_, err = io.Copy(f, body)
 	return err
 }
+
+var pngSignature = []byte("\x89PNG\r\n\x1a\n")
+
+var errDisguisedSegment = errors.New("segment is disguised as PNG and needs lobster's de-obfuscating proxy, which the download queue does not run: play it instead, or download it with -d")
 
 // fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its last variant.
 func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr Headers) ([]string, error) {
