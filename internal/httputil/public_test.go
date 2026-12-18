@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -209,7 +212,7 @@ func TestPublicGuardSendsProxiedRequestsToTheProxyUndialled(t *testing.T) {
 	}))
 	defer proxy.Close()
 	f := &fakeNet{}
-	g := f.guard(t, nil, "127.0.0.1:1")
+	g := f.guard(t, map[string]string{"cdn.test": "93.184.216.34"}, "127.0.0.1:1")
 	g.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
 	resp, err := g.Client().Get("http://cdn.test/seg.ts")
 	if err != nil {
@@ -237,5 +240,136 @@ func TestPublicGuardFailsWhenProxySelectionFails(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.dialed) != 0 {
 		t.Fatalf("dialled %v", f.dialed)
+	}
+}
+
+func TestPublicGuardRefusesALocalTargetBeforeUsingTheProxy(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://inside.test/x", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "via proxy")
+	}))
+	defer proxy.Close()
+	f := &fakeNet{}
+	g := f.guard(t, map[string]string{
+		"cdn.test":    "93.184.216.34",
+		"inside.test": "10.0.0.5",
+		"meta.test":   "169.254.169.254",
+		"cgnat.test":  "100.64.0.9",
+		"v6.test":     "::1",
+		"mapped.test": "::ffff:127.0.0.1",
+		"zoned.test":  "2606:4700::1111%eth0",
+	}, "127.0.0.1:1")
+	resolve := g.Lookup
+	g.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if host == "empty.test" {
+			return nil, nil
+		}
+		return resolve(ctx, host)
+	}
+	g.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
+	client := g.Client()
+
+	for _, target := range []string{
+		"http://inside.test/x", "http://meta.test/latest", "http://cgnat.test/x", "http://v6.test/x",
+		"http://mapped.test/x", "http://zoned.test/x", "http://empty.test/x", "http://unresolvable.test/x", "http://10.0.0.5/x", "http://[::1]/x",
+		"http://localhost/x", "https://192.168.1.1/x",
+	} {
+		if resp, err := client.Get(target); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s was sent to the proxy", target)
+		}
+	}
+	if n := proxied.Load(); n != 0 {
+		t.Fatalf("proxy reached %d times for local targets", n)
+	}
+
+	resp, err := client.Get("http://cdn.test/ok")
+	if err != nil {
+		t.Fatalf("public target through the proxy: %v", err)
+	}
+	resp.Body.Close()
+	if resp, err := client.Get("http://cdn.test/redirect"); err == nil {
+		resp.Body.Close()
+		t.Error("a redirect to a private name was followed through the proxy")
+	}
+	if n := proxied.Load(); n != 2 {
+		t.Fatalf("proxy reached %d times, want 2 (the public fetch and the redirecting one)", n)
+	}
+}
+
+const publicProxyChildEnv = "LOBSTER_PUBLIC_PROXY_CHILD_TARGETS"
+
+func TestNewPublicClientRefusesPrivateTargetsBeforeTheEnvironmentProxy(t *testing.T) {
+	if os.Getenv(publicProxyChildEnv) != "" {
+		t.Skip("child process: see TestPublicProxyEnvChildFetch")
+	}
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		_, _ = io.WriteString(w, "via proxy")
+	}))
+	defer proxy.Close()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPublicProxyEnvChildFetch$", "-test.v")
+	cmd.Env = append(os.Environ(),
+		publicProxyChildEnv+"=http://10.0.0.5/x http://169.254.169.254/latest http://100.64.0.9/x https://192.168.1.1/x",
+		"HTTP_PROXY="+proxy.URL,
+		"HTTPS_PROXY="+proxy.URL,
+		"NO_PROXY=",
+		"no_proxy=",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if n := proxied.Load(); n != 0 {
+		t.Fatalf("the environment proxy was asked for a private target %d times", n)
+	}
+}
+
+func TestPublicProxyEnvChildFetch(t *testing.T) {
+	targets := os.Getenv(publicProxyChildEnv)
+	if targets == "" {
+		t.Skip("not the public-proxy child process")
+	}
+	client := NewPublicClient()
+	for _, target := range strings.Fields(targets) {
+		if resp, err := client.Get(target); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s was fetched", target)
+		}
+	}
+}
+
+type closeTracker struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (c *closeTracker) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+func TestPublicGuardClosesTheBodyOfARefusedRequest(t *testing.T) {
+	f := &fakeNet{}
+	g := f.guard(t, map[string]string{"inside.test": "10.0.0.5"}, "127.0.0.1:1")
+	g.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse("http://proxy.test:8080") }
+	failing := f.guard(t, nil, "127.0.0.1:1")
+	failing.Proxy = func(*http.Request) (*url.URL, error) { return nil, fmt.Errorf("invalid proxy configuration") }
+	for name, rt := range map[string]http.RoundTripper{"private target": g.Transport(), "proxy error": failing.Transport()} {
+		body := &closeTracker{Reader: strings.NewReader("x")}
+		req, _ := http.NewRequest(http.MethodPost, "http://inside.test/x", body)
+		if resp, err := rt.RoundTrip(req); err == nil {
+			resp.Body.Close()
+			t.Fatalf("%s: request was sent", name)
+		}
+		if !body.closed.Load() {
+			t.Errorf("%s: request body left open", name)
+		}
 	}
 }

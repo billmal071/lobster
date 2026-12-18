@@ -74,13 +74,7 @@ func (g PublicGuard) DialContext(ctx context.Context, network, addr string) (net
 	if err != nil {
 		return nil, err
 	}
-	lookup := g.Lookup
-	if lookup == nil {
-		lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
-		}
-	}
-	addrs, err := lookup(ctx, host)
+	addrs, err := g.lookup(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +95,36 @@ func (g PublicGuard) DialContext(ctx context.Context, network, addr string) (net
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+func (g PublicGuard) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	if g.Lookup != nil {
+		return g.Lookup(ctx, host)
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func (g PublicGuard) checkResolvesPublic(ctx context.Context, u *url.URL) error {
+	if err := CheckPublicHost(u); err != nil {
+		return err
+	}
+	host := u.Hostname()
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	addrs, err := g.lookup(ctx, host)
+	if err != nil {
+		return fmt.Errorf("resolving %q before using the proxy: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("no address for %q", host)
+	}
+	for _, a := range addrs {
+		if a.Zone() != "" || BlockedAddr(a) {
+			return fmt.Errorf("refusing local host %q (%s)", host, a)
+		}
+	}
+	return nil
 }
 
 func refuseBlocked(_, address string, _ syscall.RawConn) error {
@@ -127,23 +151,34 @@ func (g PublicGuard) Transport() http.RoundTripper {
 	proxied := http.DefaultTransport.(*http.Transport).Clone()
 	proxied.Proxy = proxy
 	proxied.TLSClientConfig = tlsConfig.Clone()
-	return publicRouter{direct: direct, proxied: proxied, proxy: proxy}
+	return publicRouter{direct: direct, proxied: proxied, proxy: proxy, guard: g}
 }
 
 type publicRouter struct {
 	direct, proxied *http.Transport
 	proxy           func(*http.Request) (*url.URL, error)
+	guard           PublicGuard
 }
 
 func (r publicRouter) RoundTrip(req *http.Request) (*http.Response, error) {
 	u, err := r.proxy(req)
 	if err != nil {
-		return nil, err
+		return nil, closeBody(req, err)
 	}
-	if u != nil {
-		return r.proxied.RoundTrip(req)
+	if u == nil {
+		return r.direct.RoundTrip(req)
 	}
-	return r.direct.RoundTrip(req)
+	if err := r.guard.checkResolvesPublic(req.Context(), req.URL); err != nil {
+		return nil, closeBody(req, err)
+	}
+	return r.proxied.RoundTrip(req)
+}
+
+func closeBody(req *http.Request, err error) error {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return err
 }
 
 func (g PublicGuard) Client() *http.Client {
