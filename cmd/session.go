@@ -414,7 +414,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 			debugf("torrent error: %v (server %s excluded)", err, serverName)
 			continue
 		}
-		result, playErr := p.Play(stream, title, startPos, subFiles)
+		result, playErr := p.Play(subtitlesForPlayer(p, stream), title, startPos, subFiles)
 		closeTorrent()
 		cleanupSubs()
 		if playErr == nil {

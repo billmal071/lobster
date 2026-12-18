@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"lobster/internal/httputil"
@@ -164,22 +162,14 @@ func namesEpisode(text string, season, episode int) bool {
 	return false
 }
 
-// Filter returns subtitles matching the preferred language (case-insensitive).
+// Filter returns the subtitles with a URL the downloader accepts, in the preferred language; an empty preference keeps every language.
 func Filter(subtitles []media.Subtitle, language string) []media.Subtitle {
-	if language == "" {
-		return subtitles
-	}
-
-	lang := strings.ToLower(language)
 	var matched []media.Subtitle
-
 	for _, sub := range subtitles {
-		if strings.Contains(strings.ToLower(sub.Language), lang) ||
-			strings.Contains(strings.ToLower(sub.Label), lang) {
+		if usableURL(sub.URL) && (language == "" || matchesLanguage(sub, language)) {
 			matched = append(matched, sub)
 		}
 	}
-
 	return matched
 }
 
@@ -237,6 +227,8 @@ func (t *TempDir) Cleanup() {
 	removeStagingDir(t.path, t.stopAlive)
 }
 
+var newDownloadClient = httputil.NewClient
+
 // Download fetches a subtitle file to the temp directory and returns the local path.
 func (t *TempDir) Download(sub media.Subtitle) (string, error) {
 	if err := httputil.ValidateURL(sub.URL); err != nil {
@@ -255,9 +247,7 @@ func (t *TempDir) Download(sub media.Subtitle) (string, error) {
 		}
 	}
 
-	localPath := filepath.Join(t.path, filename)
-
-	client := httputil.NewClient()
+	client := newDownloadClient()
 	resp, err := client.Get(sub.URL)
 	if err != nil {
 		return "", fmt.Errorf("downloading subtitle: %w", err)
@@ -268,7 +258,7 @@ func (t *TempDir) Download(sub media.Subtitle) (string, error) {
 		return "", fmt.Errorf("subtitle download returned status %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(localPath)
+	f, err := createStagedFile(t.path, filename)
 	if err != nil {
 		return "", fmt.Errorf("creating subtitle file: %w", err)
 	}
@@ -279,5 +269,5 @@ func (t *TempDir) Download(sub media.Subtitle) (string, error) {
 		return "", fmt.Errorf("writing subtitle file: %w", err)
 	}
 
-	return localPath, nil
+	return f.Name(), nil
 }
