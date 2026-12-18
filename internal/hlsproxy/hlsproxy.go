@@ -45,9 +45,15 @@ var pngSig = []byte("\x89PNG\r\n\x1a\n")
 // (EXT-X-KEY, EXT-X-MEDIA, EXT-X-I-FRAME-STREAM-INF, EXT-X-MAP).
 var uriAttrRe = regexp.MustCompile(`URI="([^"]*)"`)
 
+type Option func(*Proxy)
+
+func WithClient(c *http.Client) Option {
+	return func(p *Proxy) { p.client = c }
+}
+
 // New starts a proxy listening on a random loopback port. Referer and
 // userAgent (either may be empty) are sent on every upstream request.
-func New(referer, userAgent string) (*Proxy, error) {
+func New(referer, userAgent string, opts ...Option) (*Proxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -57,7 +63,10 @@ func New(referer, userAgent string) (*Proxy, error) {
 		userAgent: userAgent,
 		base:      fmt.Sprintf("http://%s/p", ln.Addr().String()),
 		ln:        ln,
-		client:    httputil.NewClient(),
+		client:    httputil.NewPublicClient(),
+	}
+	for _, opt := range opts {
+		opt(p)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/p", p.handle)
@@ -71,11 +80,11 @@ func New(referer, userAgent string) (*Proxy, error) {
 // the stream's Referer, User-Agent and Origin upstream, so a player or ffmpeg
 // receives clean MPEG-TS. Any other stream is returned as is. The cleanup func
 // shuts the proxy down and is always safe to call.
-func Wrap(stream *media.Stream) (*media.Stream, func(), error) {
+func Wrap(stream *media.Stream, opts ...Option) (*media.Stream, func(), error) {
 	if stream == nil || !stream.Deobfuscate {
 		return stream, func() {}, nil
 	}
-	p, err := forStream(stream)
+	p, err := forStream(stream, opts...)
 	if err != nil {
 		return stream, func() {}, err
 	}
@@ -84,8 +93,8 @@ func Wrap(stream *media.Stream) (*media.Stream, func(), error) {
 	return &clone, func() { _ = p.Close() }, nil
 }
 
-func forStream(s *media.Stream) (*Proxy, error) {
-	p, err := New(s.Referer, s.UserAgent)
+func forStream(s *media.Stream, opts ...Option) (*Proxy, error) {
+	p, err := New(s.Referer, s.UserAgent, opts...)
 	if err != nil {
 		return nil, err
 	}

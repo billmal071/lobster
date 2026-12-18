@@ -35,7 +35,7 @@ func TestProxyAnswersBadGatewayForANon2xxUpstream(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "")
+	p, err := New("", "", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
