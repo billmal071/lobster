@@ -80,7 +80,7 @@ func TestForPlayerLanguageOutsideAliasTableMatchesByName(t *testing.T) {
 }
 
 func TestForPlayerPassesNoneWithoutAMatch(t *testing.T) {
-	for _, pref := range []string{"", "   ", "japanese", "klingon"} {
+	for _, pref := range []string{"   ", "japanese", "klingon"} {
 		if got := ForPlayer(loadVidzee127(t), pref); len(got) != 0 {
 			t.Errorf("ForPlayer(127 tracks, %q) = %v, want none", pref, urls(got))
 		}
@@ -200,5 +200,102 @@ func TestFilterCodeDoesNotMatchInsideAnotherName(t *testing.T) {
 	got := Filter(subs, "en")
 	if len(got) != 1 || got[0].Language != "English" {
 		t.Errorf("Filter(en) = %+v, want only English", got)
+	}
+}
+
+func TestRegionSubtagIsNotALanguage(t *testing.T) {
+	for _, s := range []media.Subtitle{
+		{Language: "es-AR", URL: "https://x/a.vtt"},
+		{Language: "es_AR", URL: "https://x/a.vtt"},
+		{Label: "es-AR", URL: "https://x/a.vtt"},
+		{URL: "https://x/subs/es-AR.vtt"},
+	} {
+		for _, pref := range []string{"arabic", "ar", "ara"} {
+			if got := ForPlayer([]media.Subtitle{s}, pref); len(got) != 0 {
+				t.Errorf("ForPlayer(%+v, %s) kept it", s, pref)
+			}
+			if got := Filter([]media.Subtitle{s}, pref); len(got) != 0 {
+				t.Errorf("Filter(%+v, %s) kept it", s, pref)
+			}
+		}
+		for _, pref := range []string{"spanish", "es", "spa"} {
+			if got := ForPlayer([]media.Subtitle{s}, pref); len(got) != 1 {
+				t.Errorf("ForPlayer(%+v, %s) dropped it", s, pref)
+			}
+			if got := Filter([]media.Subtitle{s}, pref); len(got) != 1 {
+				t.Errorf("Filter(%+v, %s) dropped it", s, pref)
+			}
+		}
+	}
+}
+
+func TestRegionalTagMatchesItsOwnSpelling(t *testing.T) {
+	subs := []media.Subtitle{{Language: "Portuguese-br", URL: "https://x/a.vtt"}}
+	for _, pref := range []string{"portuguese-br", "Portuguese-BR", "portuguese", "pt"} {
+		if got := ForPlayer(subs, pref); len(got) != 1 {
+			t.Errorf("ForPlayer(Portuguese-br, %s) dropped it", pref)
+		}
+		if got := Filter(subs, pref); len(got) != 1 {
+			t.Errorf("Filter(Portuguese-br, %s) dropped it", pref)
+		}
+	}
+	if got := ForPlayer([]media.Subtitle{{Language: "Portuguese", URL: "https://x/a.vtt"}}, "portuguese-br"); len(got) != 0 {
+		t.Errorf("ForPlayer(Portuguese, portuguese-br) kept a track not tagged Brazilian")
+	}
+}
+
+func TestLanguageNameAfterAHyphenStillMatches(t *testing.T) {
+	for _, s := range []media.Subtitle{
+		{Label: "SDH-English", URL: "https://x/a.vtt"},
+		{URL: "https://x/subs/movie-english.vtt"},
+		{Language: "English (SDH)", URL: "https://x/a.vtt"},
+	} {
+		if got := ForPlayer([]media.Subtitle{s}, "english"); len(got) != 1 {
+			t.Errorf("ForPlayer(%+v, english) dropped it", s)
+		}
+	}
+}
+
+func TestForPlayerWithoutPreferenceKeepsFirstUsableTracks(t *testing.T) {
+	got := urls(ForPlayer(loadVidzee127(t), ""))
+	want := []string{rezeBase + "arabic.vtt", rezeBase + "arabic_1.vtt", rezeBase + "arabic_2.vtt"}
+	if !equalStrings(got, want) {
+		t.Errorf("ForPlayer(127 tracks, \"\") = %v, want %v", got, want)
+	}
+	subs := []media.Subtitle{
+		{Language: "English", URL: "http://x/a.vtt"},
+		{Language: "English", URL: "https://x/a.vtt"},
+		{Language: "English", URL: "https://x/a.vtt"},
+		{Language: "German", URL: "https://x/b.vtt"},
+	}
+	if got := urls(ForPlayer(subs, "")); !equalStrings(got, []string{"https://x/a.vtt", "https://x/b.vtt"}) {
+		t.Errorf("ForPlayer(no preference) = %v, want the usable, distinct tracks", got)
+	}
+}
+
+func TestForPlayerKeepsOnlyURLsTheDownloaderAccepts(t *testing.T) {
+	subs := []media.Subtitle{
+		{Language: "English", URL: "http://x/plain.vtt"},
+		{Language: "English", URL: "ftp://x/a.vtt"},
+		{Language: "English", URL: "/subs/relative.vtt"},
+		{Language: "English", URL: "https:///nohost.vtt"},
+		{Language: "English", URL: "file:///etc/passwd"},
+		{Language: "English", URL: "https://x/ok.vtt"},
+	}
+	got := urls(ForPlayer(subs, "english"))
+	if !equalStrings(got, []string{"https://x/ok.vtt"}) {
+		t.Errorf("ForPlayer kept URLs the downloader refuses: %q", got)
+	}
+}
+
+func TestMapLanguageCodeAcceptsISOCodes(t *testing.T) {
+	for in, want := range map[string]string{
+		"english": "en", "English": "en", "en": "en", "eng": "en",
+		"fra": "fr", "fre": "fr", "FR": "fr", "spa": "es", "deu": "de", "ger": "de",
+		"tam": "ta", "ta": "ta", "swedish": "sv", "xx": "xx", "klingon": "en", "": "en",
+	} {
+		if got := mapLanguageCode(in); got != want {
+			t.Errorf("mapLanguageCode(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

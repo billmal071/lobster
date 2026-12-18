@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode"
 
+	"lobster/internal/httputil"
 	"lobster/internal/lang"
 	"lobster/internal/media"
 )
@@ -12,7 +13,7 @@ import (
 // MaxPlayerSubtitles bounds the URLs a player is given: mpv fetches each one before the first frame.
 const MaxPlayerSubtitles = 3
 
-// ForPlayer returns the subtitles in the preferred language that a player should load.
+// ForPlayer returns the subtitles in the preferred language that a player should load; an empty preference keeps every language.
 func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 	var out []media.Subtitle
 	seen := make(map[string]bool)
@@ -20,7 +21,10 @@ func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 		if len(out) == MaxPlayerSubtitles {
 			break
 		}
-		if !usableURL(sub.URL) || seen[sub.URL] || !matchesLanguage(sub, language) {
+		if !usableURL(sub.URL) || seen[sub.URL] {
+			continue
+		}
+		if language != "" && !matchesLanguage(sub, language) {
 			continue
 		}
 		seen[sub.URL] = true
@@ -30,26 +34,33 @@ func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 }
 
 func matchesLanguage(sub media.Subtitle, language string) bool {
-	if words := languageWords(sub.Language); len(words) > 0 {
-		return anyWordMatches(words, language)
+	if strings.TrimSpace(sub.Language) != "" {
+		return textNamesLanguage(sub.Language, language)
 	}
-	return anyWordMatches(languageWords(sub.Label), language) ||
-		anyWordMatches(languageWords(urlStem(sub.URL)), language)
+	return textNamesLanguage(sub.Label, language) || textNamesLanguage(urlStem(sub.URL), language)
 }
 
-func anyWordMatches(words []string, language string) bool {
-	language = lang.Canonical(language)
-	for _, w := range words {
-		if lang.Matches(w, language) {
+func textNamesLanguage(text, language string) bool {
+	pref := strings.ToLower(strings.TrimSpace(language))
+	name := lang.Canonical(language)
+	for _, tag := range languageTags(text) {
+		if strings.ToLower(tag) == pref || lang.Matches(tag, name) {
 			return true
+		}
+		for _, word := range strings.FieldsFunc(tag, isSubtagSeparator) {
+			if strings.ToLower(word) == name {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func languageWords(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
+func languageTags(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !isSubtagSeparator(r) })
 }
+
+func isSubtagSeparator(r rune) bool { return r == '-' || r == '_' }
 
 func urlStem(rawURL string) string {
 	if i := strings.IndexAny(rawURL, "?#"); i >= 0 {
@@ -60,8 +71,8 @@ func urlStem(rawURL string) string {
 }
 
 func usableURL(u string) bool {
-	if u == "" {
+	if strings.ContainsFunc(u, unicode.IsControl) {
 		return false
 	}
-	return !strings.ContainsFunc(u, unicode.IsControl)
+	return httputil.ValidateURL(u) == nil
 }

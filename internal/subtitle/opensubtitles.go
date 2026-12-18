@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"lobster/internal/httputil"
+	"lobster/internal/lang"
 	"lobster/internal/media"
 )
 
@@ -534,8 +535,8 @@ func (o *OpenSubtitlesClient) doRequest(method, reqURL string, payload []byte, b
 	return io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 }
 
-// mapLanguageCode maps common language names to ISO 639-1 codes.
-func mapLanguageCode(lang string) string {
+// mapLanguageCode maps a language name or ISO 639 code to its ISO 639-1 code, defaulting to "en".
+func mapLanguageCode(pref string) string {
 	codes := map[string]string{
 		"english":    "en",
 		"spanish":    "es",
@@ -566,11 +567,14 @@ func mapLanguageCode(lang string) string {
 		"hindi":      "hi",
 	}
 
-	if code, ok := codes[strings.ToLower(lang)]; ok {
+	name := lang.Canonical(pref)
+	if code, ok := codes[name]; ok {
 		return code
 	}
-	if len(lang) == 2 {
-		return strings.ToLower(lang)
+	for _, a := range lang.Aliases(name) {
+		if len(a) == 2 {
+			return a
+		}
 	}
 	return "en"
 }
