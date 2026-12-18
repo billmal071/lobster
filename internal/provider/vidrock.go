@@ -377,7 +377,7 @@ func (v *Vidrock) candidates(servers map[string]vidrockEntry) ([]vidrockCandidat
 	var out []vidrockCandidate
 	for _, name := range names {
 		e := servers[name]
-		if strings.TrimSpace(e.URL) == "" {
+		if isVidrockNova(name) || strings.TrimSpace(e.URL) == "" {
 			continue
 		}
 		plain, err := vidrockDecrypt(e.URL)
@@ -408,6 +408,11 @@ func (v *Vidrock) candidates(servers map[string]vidrockEntry) ([]vidrockCandidat
 		return out[i].hls && !out[j].hls
 	})
 	return out, lastErr
+}
+
+// Nova wraps every HLS segment in a fake-PNG header that players cannot read.
+func isVidrockNova(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "Nova")
 }
 
 func vidrockDecrypt(s string) (string, error) {

@@ -68,6 +68,6 @@ func TestOnlyVidrockAndTBCPLPeakSetAStreamOrigin(t *testing.T) {
 		t.Fatalf("media.Stream.Origin is set at %v; every other provider must leave it empty so no Origin header is sent", stray)
 	}
 	if len(found["vidrock.go"]) == 0 {
-		t.Fatal("vidrock.go no longer sets a stream Origin; Nova's CDN 403s without it")
+		t.Fatal("vidrock.go no longer sets a stream Origin, so players and downloads stop sending the one its probes send")
 	}
 }

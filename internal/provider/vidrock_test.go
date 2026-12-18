@@ -1111,3 +1111,49 @@ func TestVidrockWatchStillPlaysTheCappedHTTPSVariantUnderAnHTTPTop(t *testing.T)
 		t.Fatalf("stream %q at %q, want the 480p variant at 480", stream.URL, stream.Quality)
 	}
 }
+
+func TestVidrockWatchNeverSelectsNovaEvenWhenItAnswers(t *testing.T) {
+	for _, name := range []string{"Nova", "nova", "NOVA", " Nova\t"} {
+		t.Run(name, func(t *testing.T) {
+			h := vrNew(t, func(host string) string {
+				return vrJSON([]vrSrv{
+					{Name: name, Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
+					{Name: "Orion", Enc: vrSealURL(t, host, "orion"), Lang: "English", Type: "hls"},
+				})
+			}, "nova", "orion")
+			h.bodies["nova"] = vrMaster(1080)
+			h.bodies["orion"] = vrMaster(480)
+			stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+			if err != nil {
+				t.Fatalf("Watch: %v", err)
+			}
+			if !strings.HasSuffix(stream.URL, "/p/orion.m3u8") {
+				t.Fatalf("stream URL = %q, want Orion's playlist: Nova must not be chosen even at a higher resolution", stream.URL)
+			}
+		})
+	}
+}
+
+func TestVidrockWatchWithOnlyNovaAnsweringSaysNoStream(t *testing.T) {
+	h := vrNew(t, func(host string) string {
+		return vrJSON([]vrSrv{{Name: "Nova", Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"}})
+	}, "nova")
+	h.bodies["nova"] = vrMaster(1080)
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+	if err == nil {
+		t.Fatalf("Watch returned %q, want no stream: Nova is the only server and it is excluded", stream.URL)
+	}
+	if !strings.Contains(err.Error(), "vidrock has no stream for this title") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestVidrockWatchKeepsAServerWhoseNameOnlyContainsNova(t *testing.T) {
+	h := vrNew(t, func(host string) string {
+		return vrJSON([]vrSrv{{Name: "Supernova", Enc: vrSealURL(t, host, "sn"), Lang: "English", Type: "hls"}})
+	}, "sn")
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+	if err != nil || !strings.HasSuffix(stream.URL, "/p/sn.m3u8") {
+		t.Fatalf("Watch = %v, %v; want Supernova's playlist", stream, err)
+	}
+}
