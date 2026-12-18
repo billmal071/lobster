@@ -33,22 +33,53 @@ func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 	return out
 }
 
+// matchesLanguage reads the language from sub.Language, or from the label and
+// file name when Language is empty or undetermined. In Language and Label a
+// code counts only as the first word, so "English [HI]" is not Hindi, while a
+// full language name counts anywhere; in a file name every dot-separated part
+// counts. Within a word the first sub-word that names a language decides, so
+// "SDH-en" is English and "es-AR" is Spanish, not Arabic.
 func matchesLanguage(sub media.Subtitle, language string) bool {
-	if strings.TrimSpace(sub.Language) != "" {
-		return textNamesLanguage(sub.Language, language)
+	want := wantedLanguage(language)
+	if languageTagged(sub.Language) {
+		return want.inFreeText(sub.Language)
 	}
-	return textNamesLanguage(sub.Label, language) || textNamesLanguage(urlStem(sub.URL), language)
+	return want.inFreeText(sub.Label) || want.inFileName(urlStem(sub.URL))
 }
 
-func textNamesLanguage(text, language string) bool {
-	pref := strings.ToLower(strings.TrimSpace(language))
-	name := lang.Canonical(language)
-	for _, tag := range languageTags(text) {
-		if strings.ToLower(tag) == pref || lang.Matches(tag, name) {
+type preference struct {
+	whole   string
+	aliases map[string]bool
+	names   map[string]bool
+}
+
+func wantedLanguage(language string) preference {
+	p := preference{
+		whole:   strings.ToLower(strings.TrimSpace(language)),
+		aliases: make(map[string]bool),
+		names:   make(map[string]bool),
+	}
+	for _, a := range lang.Aliases(lang.Canonical(language)) {
+		p.aliases[a] = true
+		if len(a) > 3 {
+			p.names[a] = true
+		}
+	}
+	return p
+}
+
+func (p preference) inFreeText(text string) bool {
+	tags := languageTags(text)
+	if len(tags) > 0 && p.namesTag(tags[0]) {
+		return true
+	}
+	for _, tag := range tags {
+		lower := strings.ToLower(tag)
+		if lower == p.whole && strings.ContainsFunc(lower, isSubtagSeparator) {
 			return true
 		}
-		for _, word := range strings.FieldsFunc(tag, isSubtagSeparator) {
-			if strings.ToLower(word) == name {
+		for _, word := range subWords(tag) {
+			if p.names[word] {
 				return true
 			}
 		}
@@ -56,8 +87,65 @@ func textNamesLanguage(text, language string) bool {
 	return false
 }
 
+func (p preference) inFileName(stem string) bool {
+	for _, tag := range languageTags(stem) {
+		if p.namesTag(tag) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p preference) namesTag(tag string) bool {
+	if strings.ToLower(tag) == p.whole {
+		return true
+	}
+	for _, word := range subWords(tag) {
+		if p.aliases[word] {
+			return true
+		}
+		if isLanguageWord(word) {
+			return false
+		}
+	}
+	return false
+}
+
+func isLanguageWord(word string) bool {
+	return len(lang.Aliases(lang.Canonical(word))) > 1
+}
+
+var undeterminedLanguages = map[string]bool{"und": true, "unknown": true, "undefined": true, "undetermined": true}
+
+func languageTagged(s string) bool {
+	tags := languageTags(s)
+	return len(tags) > 0 && !undeterminedLanguages[strings.ToLower(tags[0])]
+}
+
 func languageTags(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !isSubtagSeparator(r) })
+	var out []string
+	for _, tag := range strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !isSubtagSeparator(r) }) {
+		if strings.ContainsFunc(tag, unicode.IsLetter) {
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+func subWords(tag string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(tag, isSubtagSeparator) {
+		start := 0
+		runes := []rune(part)
+		for i := 1; i < len(runes); i++ {
+			if unicode.IsLower(runes[i-1]) && unicode.IsUpper(runes[i]) {
+				out = append(out, strings.ToLower(string(runes[start:i])))
+				start = i
+			}
+		}
+		out = append(out, strings.ToLower(string(runes[start:])))
+	}
+	return out
 }
 
 func isSubtagSeparator(r rune) bool { return r == '-' || r == '_' }

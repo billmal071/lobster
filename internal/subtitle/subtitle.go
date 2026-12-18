@@ -164,15 +164,11 @@ func namesEpisode(text string, season, episode int) bool {
 	return false
 }
 
-// Filter returns subtitles in the preferred language; an empty preference returns them all.
+// Filter returns the subtitles with a URL the downloader accepts, in the preferred language; an empty preference keeps every language.
 func Filter(subtitles []media.Subtitle, language string) []media.Subtitle {
-	if language == "" {
-		return subtitles
-	}
-
 	var matched []media.Subtitle
 	for _, sub := range subtitles {
-		if matchesLanguage(sub, language) {
+		if usableURL(sub.URL) && (language == "" || matchesLanguage(sub, language)) {
 			matched = append(matched, sub)
 		}
 	}

@@ -193,9 +193,9 @@ func TestForPlayerDoesNotModifyInput(t *testing.T) {
 
 func TestFilterCodeDoesNotMatchInsideAnotherName(t *testing.T) {
 	subs := []media.Subtitle{
-		{Language: "French", Label: "French"},
-		{Language: "Bengali", Label: "Bengali"},
-		{Language: "English", Label: "English"},
+		{Language: "French", Label: "French", URL: "https://x/fr.vtt"},
+		{Language: "Bengali", Label: "Bengali", URL: "https://x/bn.vtt"},
+		{Language: "English", Label: "English", URL: "https://x/en.vtt"},
 	}
 	got := Filter(subs, "en")
 	if len(got) != 1 || got[0].Language != "English" {
@@ -296,6 +296,106 @@ func TestMapLanguageCodeAcceptsISOCodes(t *testing.T) {
 	} {
 		if got := mapLanguageCode(in); got != want {
 			t.Errorf("mapLanguageCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func keptBy(subs []media.Subtitle, pref string) (forPlayer, filter bool) {
+	return len(ForPlayer(subs, pref)) == 1, len(Filter(subs, pref)) == 1
+}
+
+func TestLabelOrFileNameSubWordMatchesEveryAlias(t *testing.T) {
+	for _, tc := range []struct {
+		sub  media.Subtitle
+		pref string
+	}{
+		{media.Subtitle{Label: "SDH-en", URL: "https://x/a.vtt"}, "en"},
+		{media.Subtitle{Label: "SDH-en", URL: "https://x/a.vtt"}, "english"},
+		{media.Subtitle{Label: "EnglishSDH", URL: "https://x/a.vtt"}, "english"},
+		{media.Subtitle{Label: "EnglishSDH", URL: "https://x/a.vtt"}, "eng"},
+		{media.Subtitle{URL: "https://x/subs/movie.SDH-en.vtt"}, "english"},
+		{media.Subtitle{URL: "https://x/subs/EnglishSDH.vtt"}, "en"},
+	} {
+		fp, f := keptBy([]media.Subtitle{tc.sub}, tc.pref)
+		if !fp || !f {
+			t.Errorf("%+v with %q: ForPlayer kept=%v Filter kept=%v, want both kept", tc.sub, tc.pref, fp, f)
+		}
+	}
+}
+
+func TestLabelReadsACodeOnlyAsItsFirstWord(t *testing.T) {
+	for _, tc := range []struct {
+		sub  media.Subtitle
+		pref string
+		want bool
+	}{
+		{media.Subtitle{Label: "English [HI]"}, "hindi", false},
+		{media.Subtitle{Label: "English TR"}, "turkish", false},
+		{media.Subtitle{Label: "Spanish (AR)"}, "arabic", false},
+		{media.Subtitle{Label: "Spanish (AR)"}, "ar", false},
+		{media.Subtitle{Label: "English TR"}, "tr", false},
+		{media.Subtitle{Label: "Portuguese Portuguese-br"}, "portuguese-br", true},
+		{media.Subtitle{Label: "Use it"}, "italian", false},
+		{media.Subtitle{Language: "Spanish (AR)"}, "arabic", false},
+		{media.Subtitle{Label: "Subtitle en"}, "english", false},
+		{media.Subtitle{Label: ""}, "english", false},
+		{media.Subtitle{Label: "English"}, "english", true},
+		{media.Subtitle{Label: "English - SDH"}, "english", true},
+		{media.Subtitle{Label: "en"}, "english", true},
+		{media.Subtitle{Label: "eng"}, "english", true},
+		{media.Subtitle{Label: "1 - en"}, "english", true},
+		{media.Subtitle{Label: "TR English"}, "turkish", true},
+		{media.Subtitle{Label: "Forced (English)"}, "english", true},
+		{media.Subtitle{URL: "https://x/subs/english_1.vtt"}, "english", true},
+	} {
+		sub := tc.sub
+		if sub.URL == "" {
+			sub.URL = "https://x/a.vtt"
+		}
+		fp, f := keptBy([]media.Subtitle{sub}, tc.pref)
+		if fp != tc.want || f != tc.want {
+			t.Errorf("%+v with %q: ForPlayer kept=%v Filter kept=%v, want %v", tc.sub, tc.pref, fp, f, tc.want)
+		}
+	}
+}
+
+func TestUnrecognisedLanguageFallsBackToLabelAndFileName(t *testing.T) {
+	for _, tc := range []struct {
+		sub  media.Subtitle
+		want bool
+	}{
+		{media.Subtitle{Language: "und", Label: "English", URL: "https://x/a.vtt"}, true},
+		{media.Subtitle{Language: "Unknown", Label: "English", URL: "https://x/a.vtt"}, true},
+		{media.Subtitle{Language: "1", Label: "English", URL: "https://x/a.vtt"}, true},
+		{media.Subtitle{Language: "UND", Label: "Subtitle", URL: "https://x/subs/english.vtt"}, true},
+		{media.Subtitle{Language: "und", Label: "Spanish", URL: "https://x/subs/spanish.vtt"}, false},
+		{media.Subtitle{Language: "Romanian", Label: "English", URL: "https://x/a.vtt"}, false},
+	} {
+		fp, f := keptBy([]media.Subtitle{tc.sub}, "english")
+		if fp != tc.want || f != tc.want {
+			t.Errorf("%+v with english: ForPlayer kept=%v Filter kept=%v, want %v", tc.sub, fp, f, tc.want)
+		}
+	}
+}
+
+func TestFilterSkipsURLsTheDownloaderRefuses(t *testing.T) {
+	subs := []media.Subtitle{
+		{Language: "English", URL: "http://x/1.vtt"},
+		{Language: "English", URL: "http://x/2.vtt"},
+		{Language: "English", URL: "http://x/3.vtt"},
+		{Language: "English", URL: "https://x/ok.vtt"},
+	}
+	for _, pref := range []string{"english", ""} {
+		if got := urls(Filter(subs, pref)); !equalStrings(got, []string{"https://x/ok.vtt"}) {
+			t.Errorf("Filter(%q) = %v, want only the https track", pref, got)
+		}
+	}
+}
+
+func TestMapLanguageCodeKeepsTwoLetterCodesOutsideTheTable(t *testing.T) {
+	for _, code := range []string{"ro", "sv", "hu", "ta"} {
+		if got := mapLanguageCode(code); got != code {
+			t.Errorf("mapLanguageCode(%q) = %q, want it unchanged", code, got)
 		}
 	}
 }
