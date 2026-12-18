@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -371,17 +372,21 @@ func TestDestinationKeyResolvesDotDotAfterASymlinkTheWayTheOSDoes(t *testing.T) 
 	if err := os.WriteFile(viaLink, []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "b", "Movie.mkv")); err != nil {
-		t.Fatalf("the OS did not write through the link: %v", err)
+	written, other := filepath.Join(root, "b", "Movie.mkv"), filepath.Join(a, "Movie.mkv")
+	if _, err := os.Stat(written); err != nil {
+		written, other = other, written
 	}
-	os.Remove(viaLink)
+	if _, err := os.Stat(written); err != nil {
+		t.Fatalf("cannot find the file the OS wrote for %q: %v", viaLink, err)
+	}
+	os.Remove(written)
 
 	got := mustKey(t, viaLink)
-	if want := mustKey(t, filepath.Join(root, "b", "Movie.mkv")); got != want {
+	if want := mustKey(t, written); got != want {
 		t.Fatalf("key(%q) = %q, want %q (the file the OS writes)", viaLink, got, want)
 	}
-	if lexical := mustKey(t, filepath.Join(a, "Movie.mkv")); got == lexical {
-		t.Fatalf("key(%q) = %q, the lexically cleaned path the OS never writes", viaLink, got)
+	if never := mustKey(t, other); got == never {
+		t.Fatalf("key(%q) = %q, a path the OS never writes", viaLink, got)
 	}
 }
 
@@ -479,8 +484,12 @@ func TestDestinationKeyFollowsASymlinkBeforeItsDotDotAfterAMissingDirectory(t *t
 	symlinkOrSkip(t, otherSub, filepath.Join(root, "link"))
 	sep := string(filepath.Separator)
 	got := mustKey(t, root+sep+"missing"+sep+".."+sep+"link"+sep+".."+sep+"Movie.mkv")
-	if want := mustKey(t, filepath.Join(filepath.Dir(otherSub), "Movie.mkv")); got != want {
-		t.Fatalf("key = %q, want %q (through the link's target)", got, want)
+	want := mustKey(t, filepath.Join(filepath.Dir(otherSub), "Movie.mkv"))
+	if runtime.GOOS == "windows" {
+		want = mustKey(t, filepath.Join(root, "Movie.mkv"))
+	}
+	if got != want {
+		t.Fatalf("key = %q, want %q", got, want)
 	}
 }
 
