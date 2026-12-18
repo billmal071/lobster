@@ -401,6 +401,11 @@ func TestFirstLanguageWithinATagDecides(t *testing.T) {
 		{media.Subtitle{Label: "SDH-English"}, "english", true},
 		{media.Subtitle{Language: "Forced English"}, "english", true},
 		{media.Subtitle{Label: "Forced English"}, "english", true},
+		{media.Subtitle{Language: "Swedish-English"}, "en", false},
+		{media.Subtitle{Label: "Swedish-English"}, "en", false},
+		{media.Subtitle{Language: "Swedish-English"}, "swedish", true},
+		{media.Subtitle{Language: "English-Swedish"}, "en", true},
+		{media.Subtitle{Language: "sv-English"}, "en", false},
 	} {
 		sub := tc.sub
 		sub.URL = "https://x/a.vtt"

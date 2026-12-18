@@ -86,7 +86,7 @@ func (p preference) inFreeText(text string) bool {
 			if p.names[word] {
 				return true
 			}
-			if isLanguageWord(word) {
+			if isKnownLanguage(word) {
 				break
 			}
 		}
@@ -111,7 +111,7 @@ func (p preference) namesTag(tag string) bool {
 		if p.aliases[word] {
 			return true
 		}
-		if isLanguageWord(word) {
+		if isKnownLanguage(word) {
 			return false
 		}
 	}
