@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -67,6 +68,9 @@ type PublicGuard struct {
 }
 
 func (g PublicGuard) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if g.Lookup == nil && g.Dial == nil {
+		return (&net.Dialer{Timeout: 10 * time.Second, Control: refuseBlocked}).DialContext(ctx, network, addr)
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -98,6 +102,17 @@ func (g PublicGuard) DialContext(ctx context.Context, network, addr string) (net
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+func refuseBlocked(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	if a := ap.Addr(); a.Zone() != "" || BlockedAddr(a) {
+		return fmt.Errorf("refusing local address %s", a)
+	}
+	return nil
 }
 
 func (g PublicGuard) Transport() http.RoundTripper {

@@ -169,9 +169,12 @@ func TestNewPublicClientRefusesLoopback(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
 	defer srv.Close()
-	if resp, err := NewPublicClient().Get(srv.URL); err == nil {
-		resp.Body.Close()
-		t.Fatal("a loopback server was fetched")
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	for _, target := range []string{srv.URL, "http://localhost:" + port} {
+		if resp, err := NewPublicClient().Get(target); err == nil {
+			resp.Body.Close()
+			t.Fatalf("%s was fetched", target)
+		}
 	}
 	if hits.Load() != 0 {
 		t.Fatal("loopback server reached")
