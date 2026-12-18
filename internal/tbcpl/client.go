@@ -186,6 +186,8 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, e
 		}
 		path = fmt.Sprintf(regionPathFmt, region)
 	}
+	ctx, cancel := context.WithTimeout(ctx, cl.http.Timeout)
+	defer cancel()
 	var failures []string
 	for _, base := range bases {
 		url := base + path

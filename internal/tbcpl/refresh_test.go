@@ -281,3 +281,39 @@ func TestLoadWarningNamesHTMLBodyAsTheReason(t *testing.T) {
 		t.Fatalf("warnings = %q", warn.lines)
 	}
 }
+
+func stalling(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestLoadSpendsAtMostOneTimeoutAcrossStallingBases(t *testing.T) {
+	useBases(t, stalling(t), stalling(t))
+	cl := NewClient(filepath.Join(t.TempDir(), "none.json"), time.Hour, nil, nil)
+	const timeout = 400 * time.Millisecond
+	cl.http.Timeout = timeout
+	start := time.Now()
+	cat := cl.Load(context.Background(), "")
+	if elapsed := time.Since(start); elapsed > timeout+timeout/2 {
+		t.Fatalf("Load took %v with two stalling bases, want at most about one %v timeout", elapsed, timeout)
+	}
+	if len(cat.Sites) == 0 {
+		t.Fatal("embedded snapshot not used after the timeout")
+	}
+}
+
+func TestLoadStopsWhenTheCallerCancels(t *testing.T) {
+	useBases(t, stalling(t), stalling(t))
+	cl := NewClient(filepath.Join(t.TempDir(), "none.json"), time.Hour, nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	cl.Load(ctx, "")
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Load took %v after the caller's 200ms deadline", elapsed)
+	}
+}
