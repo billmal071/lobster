@@ -101,10 +101,14 @@ func TestRefusedDownloadActionShowsItsErrorInTheStatusLine(t *testing.T) {
 
 func TestSuccessfulDownloadActionClearsTheActionError(t *testing.T) {
 	mgr := newIdleManager(t)
-	a := queueDownload(t, mgr, "A")
+	queueDownload(t, mgr, "A")
 	queueDownload(t, mgr, "B")
 	m := downloadsTab(t, mgr)
-	want := vanish(t, mgr, a)
+	shown, err := mgr.Store().ListDownloads()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := vanish(t, mgr, shown[0].ID)
 
 	m = press(m, "backspace")
 	if !strings.Contains(m.View(), want) {
@@ -195,5 +199,20 @@ func TestDownloadDirErrorAfterASuccessfulQueueShowsTheError(t *testing.T) {
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
 	if view := m.View(); !strings.Contains(view, "expanding home dir") {
 		t.Fatalf("view after the download dir failed does not show it:\n%s", view)
+	}
+}
+
+func TestDownloadActionErrorAfterLeavingTheTabKeepsTheBrowseToast(t *testing.T) {
+	mgr := newIdleManager(t)
+	a := queueDownload(t, mgr, "A")
+	m := downloadsTab(t, mgr)
+	vanish(t, mgr, a)
+	m, remove := m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m, _ = m.Update(downloadQueuedMsg{downloadID: 2, title: "Movie"})
+	m, _ = m.Update(remove())
+	if view := m.View(); !strings.Contains(view, "Queued: Movie") {
+		t.Fatalf("a download action failing in the background cleared the browse toast:\n%s", view)
 	}
 }

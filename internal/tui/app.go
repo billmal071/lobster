@@ -444,7 +444,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case downloads.ActionResult:
 		m.dlActionErr = msg.Err
-		if msg.Err != nil {
+		if msg.Err != nil && m.activeTab == tabDownloads {
 			m.toast = ""
 		}
 
