@@ -386,6 +386,31 @@ func TestLabelReadsACodeOnlyAsItsFirstWord(t *testing.T) {
 	}
 }
 
+func TestFirstLanguageWithinATagDecides(t *testing.T) {
+	for _, tc := range []struct {
+		sub  media.Subtitle
+		pref string
+		want bool
+	}{
+		{media.Subtitle{Language: "eng-Spanish"}, "spanish", false},
+		{media.Subtitle{Language: "en-Spanish"}, "spanish", false},
+		{media.Subtitle{Label: "eng-Spanish"}, "spanish", false},
+		{media.Subtitle{Label: "en-Spanish"}, "spanish", false},
+		{media.Subtitle{Language: "eng-Spanish"}, "english", true},
+		{media.Subtitle{Language: "SDH-English"}, "english", true},
+		{media.Subtitle{Label: "SDH-English"}, "english", true},
+		{media.Subtitle{Language: "Forced English"}, "english", true},
+		{media.Subtitle{Label: "Forced English"}, "english", true},
+	} {
+		sub := tc.sub
+		sub.URL = "https://x/a.vtt"
+		fp, f := keptBy([]media.Subtitle{sub}, tc.pref)
+		if fp != tc.want || f != tc.want {
+			t.Errorf("%+v with %q: ForPlayer kept=%v Filter kept=%v, want %v", tc.sub, tc.pref, fp, f, tc.want)
+		}
+	}
+}
+
 func TestUnrecognisedLanguageFallsBackToLabelAndFileName(t *testing.T) {
 	for _, tc := range []struct {
 		sub  media.Subtitle

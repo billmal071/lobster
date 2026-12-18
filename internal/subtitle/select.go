@@ -38,7 +38,7 @@ func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 // name. In Language and Label a code counts only as the first word, so
 // "English [HI]" is not Hindi, while a full language name counts anywhere; in
 // a file name every dot-separated part counts. Within a word the first sub-word that names a language decides, so
-// "SDH-en" is English and "es-AR" is Spanish, not Arabic; a two-letter
+// "SDH-en" is English, "eng-Spanish" is English and "es-AR" is Spanish, not Arabic; a two-letter
 // uppercase sub-word after the first is a region, so "ro-AR" is not Arabic.
 func matchesLanguage(sub media.Subtitle, language string) bool {
 	want := wantedLanguage(language)
@@ -85,6 +85,9 @@ func (p preference) inFreeText(text string) bool {
 		for _, word := range subWords(tag) {
 			if p.names[word] {
 				return true
+			}
+			if isLanguageWord(word) {
+				break
 			}
 		}
 	}
