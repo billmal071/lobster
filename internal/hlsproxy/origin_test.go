@@ -184,3 +184,33 @@ func TestProxySegmentURIsEndInTSForFFmpegExtensionCheck(t *testing.T) {
 		t.Errorf("segment through .ts URI = %q", got)
 	}
 }
+
+func TestWrapUnwrapsAnOriginGatedPNGSegment(t *testing.T) {
+	ts := []byte("\x47\x40\x00\x10nova-packet")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "https://vidrock.to" || r.Header.Get("Referer") != "https://vidrock.to/" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		body := append([]byte(nil), pngSig...)
+		body = append(body, pngChunk("IHDR", make([]byte, 13))...)
+		body = append(body, pngChunk("IEND", nil)...)
+		_, _ = w.Write(append(body, ts...))
+	}))
+	defer upstream.Close()
+
+	wrapped, cleanup, err := Wrap(&media.Stream{URL: upstream.URL + "/seg0", Referer: "https://vidrock.to/", Origin: "https://vidrock.to", Deobfuscate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	resp, err := http.Get(wrapped.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(got) != string(ts) {
+		t.Fatalf("status %d body %q, want 200 and the bare TS packet", resp.StatusCode, got)
+	}
+}

@@ -196,13 +196,25 @@ func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stre
 	if len(probes) > 0 {
 		best := v.rank(probes, quality)
 		v.log("vidrock: using server %s (%s) at %dp", best.c.name, best.c.language, best.height)
-		return &media.Stream{URL: best.streamURL(quality), Quality: quality, UserAgent: vidrockUA, Referer: vidrockReferer, Origin: vidrockBase}, nil
+		return &media.Stream{
+			URL:         best.streamURL(quality),
+			Quality:     quality,
+			UserAgent:   vidrockUA,
+			Referer:     vidrockReferer,
+			Origin:      vidrockBase,
+			Deobfuscate: vidrockWrapsSegments(best.c.name),
+		}, nil
 	}
 
 	if lastErr != nil {
 		return nil, fmt.Errorf("%w: %v", errVidrockNoStream, lastErr)
 	}
 	return nil, errVidrockNoStream
+}
+
+// Vidrock's Nova server wraps every HLS segment in a fake-PNG header.
+func vidrockWrapsSegments(server string) bool {
+	return strings.EqualFold(strings.TrimSpace(server), "Nova")
 }
 
 type vidrockVariant struct {

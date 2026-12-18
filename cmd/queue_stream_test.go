@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -157,5 +158,24 @@ func TestMakeStreamResolverNeverDownloadsASameTitledFallbackForAYearlessRowItsTM
 		if err == nil {
 			t.Fatalf("fallback row dated %q: downloaded %+v for a yearless catalogue row", year, res)
 		}
+	}
+}
+
+func TestMakeStreamResolverRefusesAVidrockNovaStreamWithTheProxyReason(t *testing.T) {
+	prev := cfg
+	cfg = &config.Config{Base: "vidrock", Quality: "1080"}
+	t.Cleanup(func() { cfg = prev })
+
+	results := []media.SearchResult{{ID: "tv/1396", Title: "Show", Year: "2008", Type: media.TV}}
+	nova := &media.Stream{URL: "https://cdn.example.com/nova/master.m3u8", Referer: "https://vidrock.to/", Origin: "https://vidrock.to", Deobfuscate: true}
+	primary := &magnetProvider{stubStreamProvider: stubStreamProvider{stream: nova}, results: results}
+	withRecordingFallbackChain(t, &stubProvider{searchErr: errors.New("scraper down")})
+
+	res, err := makeStreamResolver(primary)(dlmanager.ResolveRequest{MediaID: "tv/1396", Title: "Show", Year: "2008", MediaType: "tv", Season: 1, Episode: 2})
+	if err == nil {
+		t.Fatalf("result = %+v, want a refusal: the queue would save Nova's PNG-wrapped segments", res)
+	}
+	if !strings.Contains(err.Error(), "de-obfuscating proxy") {
+		t.Fatalf("err = %v, want the reason the queue refuses it", err)
 	}
 }

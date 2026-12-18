@@ -465,6 +465,49 @@ func TestVidrockWatchSendsRefererAndOriginOnMasterAndVariantPlaylists(t *testing
 	}
 }
 
+func TestVidrockWatchMarksANovaWinnerForDeobfuscation(t *testing.T) {
+	for _, name := range []string{"Nova", "nova", " NOVA "} {
+		h := vrNew(t, func(host string) string {
+			return vrJSON([]vrSrv{
+				{Name: name, Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
+				{Name: "Orion", Enc: vrSealURL(t, host, "orion"), Lang: "English", Type: "hls"},
+			})
+		}, "nova", "orion")
+		h.bodies["nova"] = vrMaster(1080)
+		h.bodies["orion"] = vrMaster(480)
+		stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+		if err != nil || !strings.HasSuffix(stream.URL, "/p/nova.m3u8") {
+			t.Fatalf("server %q: stream %v err %v, want the 1080p Nova server", name, stream, err)
+		}
+		if !stream.Deobfuscate {
+			t.Fatalf("server %q: Deobfuscate = false; Nova's segments are fake-PNG wrapped and need the local proxy", name)
+		}
+		if stream.Origin != "https://vidrock.to" || stream.Referer != "https://vidrock.to/" {
+			t.Fatalf("server %q: Referer %q Origin %q, want the pair the proxy must send upstream", name, stream.Referer, stream.Origin)
+		}
+	}
+}
+
+func TestVidrockWatchLeavesANonNovaWinnerUndeobfuscated(t *testing.T) {
+	for _, name := range []string{"Orion", "Supernova", "Nova2"} {
+		h := vrNew(t, func(host string) string {
+			return vrJSON([]vrSrv{
+				{Name: "Nova", Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
+				{Name: name, Enc: vrSealURL(t, host, "other"), Lang: "English", Type: "hls"},
+			})
+		}, "nova", "other")
+		h.bodies["nova"] = vrMaster(480)
+		h.bodies["other"] = vrMaster(1080)
+		stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+		if err != nil || !strings.HasSuffix(stream.URL, "/p/other.m3u8") {
+			t.Fatalf("server %q: stream %v err %v, want the 1080p server", name, stream, err)
+		}
+		if stream.Deobfuscate {
+			t.Fatalf("server %q: Deobfuscate = true; only Nova wraps its segments, and the download queue refuses a Deobfuscate stream", name)
+		}
+	}
+}
+
 func TestVidrockWatchRefusesAPlaylistRedirectedToPlainHTTP(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "#EXTM3U\n")
