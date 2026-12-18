@@ -50,7 +50,7 @@ func searchRun(cmd *cobra.Command, args []string) error {
 		}
 
 		for {
-			selected, lineup, startIdx, selectedProvider, err := tui.StartApp(p, cfg, liveTVSources(), mgr, fallbackSearchProviders(p)...)
+			selected, lineup, startIdx, selectedProvider, err := tui.StartApp(p, cfg, newLiveTV(liveTVSources()), mgr, fallbackSearchProviders(p)...)
 			if err != nil {
 				return err
 			}

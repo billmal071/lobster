@@ -91,7 +91,7 @@ func MirrorDomains(sites []Site) map[string][]string {
 	return out
 }
 
-// LivePlaylists returns m3u playlist URLs from the livetv category.
+// LivePlaylists returns the http(s) m3u playlist URLs from the livetv category.
 func (c *Catalog) LivePlaylists(includeUntrusted bool) []string {
 	var out []string
 	for _, s := range c.ByCategory("livetv") {
@@ -101,11 +101,26 @@ func (c *Catalog) LivePlaylists(includeUntrusted bool) []string {
 		if !includeUntrusted && s.Status != "trusted" {
 			continue
 		}
-		if isPlaylistURL(s.URL) {
-			out = append(out, s.URL)
+		if u, ok := remotePlaylistURL(s.URL); ok {
+			out = append(out, u)
 		}
 	}
 	return out
+}
+
+// The catalog is remote data, so it must never name a local file or a non-http(s) source.
+func remotePlaylistURL(raw string) (string, bool) {
+	if strings.IndexFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Hostname() == "" {
+		return "", false
+	}
+	if !isPlaylistURL(raw) {
+		return "", false
+	}
+	return u.Scheme + raw[len(u.Scheme):], true
 }
 
 func isPlaylistURL(rawURL string) bool {
