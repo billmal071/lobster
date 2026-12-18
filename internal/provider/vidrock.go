@@ -171,6 +171,14 @@ type vidrockCandidate struct {
 // episodeID ("<tmdb>:<season>:<episode>") to the best server whose playlist
 // answers: preferred audio language first, then resolution against quality.
 func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stream, error) {
+	return v.WatchAccepting(mediaID, episodeID, server, quality, nil)
+}
+
+// WatchAccepting is Watch that offers the answering servers to accept in rank
+// order and returns the first one it takes. When accept refuses them all, the
+// best-ranked refused stream is returned so the caller can tell a refusal from
+// a failure.
+func (v *Vidrock) WatchAccepting(mediaID, episodeID, server, quality string, accept func(*media.Stream) error) (*media.Stream, error) {
 	path, err := tbcplStreamPath(mediaID, episodeID)
 	if err != nil {
 		return nil, err
@@ -193,17 +201,27 @@ func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stre
 	if probeErr != nil {
 		lastErr = probeErr
 	}
-	if len(probes) > 0 {
-		best := v.rank(probes, quality)
-		v.log("vidrock: using server %s (%s) at %dp", best.c.name, best.c.language, best.height)
-		return &media.Stream{
-			URL:         best.streamURL(quality),
+	var refused *media.Stream
+	for _, p := range v.rank(probes, quality) {
+		stream := &media.Stream{
+			URL:         p.streamURL(quality),
 			Quality:     quality,
 			UserAgent:   vidrockUA,
 			Referer:     vidrockReferer,
 			Origin:      vidrockBase,
-			Deobfuscate: vidrockWrapsSegments(best.c.name),
-		}, nil
+			Deobfuscate: vidrockWrapsSegments(p.c.name),
+		}
+		if accept == nil || accept(stream) == nil {
+			v.log("vidrock: using server %s (%s) at %dp", p.c.name, p.c.language, p.height)
+			return stream, nil
+		}
+		v.log("vidrock: server %s refused by the caller", p.c.name)
+		if refused == nil {
+			refused = stream
+		}
+	}
+	if refused != nil {
+		return refused, nil
 	}
 
 	if lastErr != nil {
@@ -302,7 +320,7 @@ func (v *Vidrock) probeAll(ctx context.Context, cands []vidrockCandidate, qcap i
 	return out, lastErr
 }
 
-func (v *Vidrock) rank(probes []vidrockProbe, quality string) vidrockProbe {
+func (v *Vidrock) rank(probes []vidrockProbe, quality string) []vidrockProbe {
 	qcap := vidrockQualityCap(quality)
 	v.mu.RLock()
 	pref := v.audioLang
@@ -319,7 +337,7 @@ func (v *Vidrock) rank(probes []vidrockProbe, quality string) vidrockProbe {
 	for _, p := range probes {
 		v.log("vidrock: server %s (%s, %s) offers %dp", p.c.name, p.c.language, vidrockKind(p.c), p.height)
 	}
-	return probes[0]
+	return probes
 }
 
 func vidrockKind(c vidrockCandidate) string {

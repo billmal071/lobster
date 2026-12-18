@@ -209,3 +209,10 @@ func TestResolveWithProviderPassesAcceptToAnAcceptingStreamProvider(t *testing.T
 		t.Fatalf("got %v / %v, want the provider's second server's HLS stream", got, err)
 	}
 }
+
+func TestVidrockOffersWatchAcceptingToTheResolver(t *testing.T) {
+	var sp provider.StreamProvider = provider.NewVidrock()
+	if _, ok := sp.(acceptingStreamProvider); !ok {
+		t.Fatal("Vidrock does not implement WatchAccepting, so the queue's accept never reaches its servers")
+	}
+}
