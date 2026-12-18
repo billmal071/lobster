@@ -321,6 +321,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 		if torrentstream.IsMagnet(stream.URL) {
 			return jsonMagnetRefusal(title, sess.Content.Type, sess.CurrentSeason().Number, sess.Current().Number)
 		}
+		warnQuality(stream)
 		return outputJSON(stream, title)
 	}
 
@@ -330,6 +331,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 		if err != nil {
 			return err
 		}
+		warnQuality(stream)
 		stream, closeTorrent, err := serveTorrent(stream)
 		if err != nil {
 			return err
@@ -387,6 +389,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 			}
 			return err
 		}
+		warnQuality(stream)
 
 		subFiles, cleanupSubs := resolveSubtitles(stream, sess.Content.Title, sess.CurrentSeason().Number, sess.Current().Number)
 
@@ -575,6 +578,9 @@ func streamJSON(stream *media.Stream, title string) map[string]interface{} {
 	}
 	if o := stream.OriginHeader(); o != "" {
 		out["origin"] = o
+	}
+	if w := qualityWarning(requestedQuality(), stream.Quality); w != "" {
+		out["quality_warning"] = w
 	}
 	return out
 }

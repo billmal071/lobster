@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -944,11 +943,10 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 		if torrentstream.IsMagnet(stream.URL) {
 			return jsonMagnetRefusal(title, selected.Type, season, episode)
 		}
-		out := streamJSON(stream, title)
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(out)
+		warnQuality(stream)
+		return outputJSON(stream, title)
 	}
+	warnQuality(stream)
 
 	// Download multiple tracks so the user can cycle with 'j' in mpv.
 	var subFiles []string

@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"lobster/internal/hlsvariant"
 	"lobster/internal/lang"
 	"lobster/internal/media"
 )
@@ -50,7 +51,6 @@ var vidrockAPITimeout = 8 * time.Second
 var vidrockProbeTimeout = 6 * time.Second
 
 var (
-	vidrockResolutionRe = regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
 	vidrockBandwidthRe  = regexp.MustCompile(`(?:^|[:,])BANDWIDTH=(\d+)`)
 	vidrockPathHeightRe = regexp.MustCompile(`/(\d{3,4})p?/`)
 	vidrockAudioAttrRe  = regexp.MustCompile(`(?:^|[:,])AUDIO="([^"]*)"`)
@@ -205,7 +205,7 @@ func (v *Vidrock) WatchAccepting(mediaID, episodeID, server, quality string, acc
 	for _, p := range v.rank(probes, quality) {
 		stream := &media.Stream{
 			URL:         p.streamURL(quality),
-			Quality:     quality,
+			Quality:     p.playingQuality(quality),
 			UserAgent:   vidrockUA,
 			Referer:     vidrockReferer,
 			Origin:      vidrockBase,
@@ -246,6 +246,7 @@ type vidrockProbe struct {
 	variants []vidrockVariant
 	height   int
 	maxH     int
+	masterH  int
 	bw       int
 	pick     *vidrockVariant
 }
@@ -255,6 +256,14 @@ func (p vidrockProbe) streamURL(quality string) string {
 		return p.pick.url
 	}
 	return p.c.url
+}
+
+// For a master, the tallest rendition it advertises: mpv's default hls-bitrate=max plays it.
+func (p vidrockProbe) playingQuality(quality string) string {
+	if p.pick != nil && p.streamURL(quality) == p.pick.url {
+		return hlsvariant.Label(p.pick.height)
+	}
+	return hlsvariant.Label(p.masterH)
 }
 
 func vidrockQualityCap(quality string) int {
@@ -363,9 +372,7 @@ func parseVidrockPlaylist(body string, base *url.URL) []vidrockVariant {
 			continue
 		}
 		var v vidrockVariant
-		if m := vidrockResolutionRe.FindStringSubmatch(line); m != nil {
-			v.height, _ = strconv.Atoi(m[1])
-		}
+		v.height = hlsvariant.Height(line)
 		if m := vidrockBandwidthRe.FindStringSubmatch(line); m != nil {
 			v.bandwidth, _ = strconv.Atoi(m[1])
 		}
@@ -620,6 +627,7 @@ func (v *Vidrock) probe(ctx context.Context, c vidrockCandidate, qcap int) (vidr
 	}
 
 	for _, vr := range parseVidrockPlaylist(text, final) {
+		p.masterH = max(p.masterH, vr.height)
 		if v.checkURL(vr.url) == nil {
 			p.variants = append(p.variants, vr)
 		}

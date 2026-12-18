@@ -56,7 +56,6 @@ func (v *VidWishExtractor) Extract(embedURL string, preferredQuality string) (*m
 	}
 
 	return &media.Stream{
-		URL:     match[1],
-		Quality: preferredQuality,
+		URL: match[1],
 	}, nil
 }

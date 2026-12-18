@@ -278,7 +278,6 @@ func (vp *VaPlayer) Watch(mediaID, episodeID, server, quality string) (*media.St
 
 	return &media.Stream{
 		URL:       resp.Data.StreamURLs[vaplayerSourceIndex(server, len(resp.Data.StreamURLs))],
-		Quality:   quality,
 		Subtitles: subs,
 		Referer:   vaplayerReferer,
 	}, nil
