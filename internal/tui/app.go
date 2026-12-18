@@ -441,6 +441,12 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, listenProgressCmd(m.dlManager))
 		}
 
+	case downloads.ActionResult:
+		m.err = msg.Err
+		if msg.Err != nil {
+			m.toast = ""
+		}
+
 	case downloadQueuedMsg:
 		m.toast = fmt.Sprintf("Queued: %s", msg.title)
 		cmds = append(cmds, m.downloadsModel.Init())
