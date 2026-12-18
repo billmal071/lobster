@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 
 	"lobster/internal/httputil"
@@ -259,7 +258,7 @@ func (t *TempDir) Download(sub media.Subtitle) (string, error) {
 		return "", fmt.Errorf("subtitle download returned status %d", resp.StatusCode)
 	}
 
-	f, err := os.CreateTemp(t.path, "*-"+filename)
+	f, err := createStagedFile(t.path, filename)
 	if err != nil {
 		return "", fmt.Errorf("creating subtitle file: %w", err)
 	}
