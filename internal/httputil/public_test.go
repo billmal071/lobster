@@ -269,6 +269,9 @@ func TestPublicGuardRefusesALocalTargetBeforeUsingTheProxy(t *testing.T) {
 		if host == "empty.test" {
 			return nil, nil
 		}
+		if host == "mixed.test" {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("10.0.0.7")}, nil
+		}
 		return resolve(ctx, host)
 	}
 	g.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
@@ -276,7 +279,7 @@ func TestPublicGuardRefusesALocalTargetBeforeUsingTheProxy(t *testing.T) {
 
 	for _, target := range []string{
 		"http://inside.test/x", "http://meta.test/latest", "http://cgnat.test/x", "http://v6.test/x",
-		"http://mapped.test/x", "http://zoned.test/x", "http://empty.test/x", "http://unresolvable.test/x", "http://10.0.0.5/x", "http://[::1]/x",
+		"http://mapped.test/x", "http://zoned.test/x", "http://empty.test/x", "http://mixed.test/x", "http://unresolvable.test/x", "http://10.0.0.5/x", "http://[::1]/x",
 		"http://localhost/x", "https://192.168.1.1/x",
 	} {
 		if resp, err := client.Get(target); err == nil {
