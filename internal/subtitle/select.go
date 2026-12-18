@@ -38,7 +38,8 @@ func ForPlayer(subtitles []media.Subtitle, language string) []media.Subtitle {
 // code counts only as the first word, so "English [HI]" is not Hindi, while a
 // full language name counts anywhere; in a file name every dot-separated part
 // counts. Within a word the first sub-word that names a language decides, so
-// "SDH-en" is English and "es-AR" is Spanish, not Arabic.
+// "SDH-en" is English and "es-AR" is Spanish, not Arabic; a two-letter
+// uppercase sub-word after the first is a region, so "ro-AR" is not Arabic.
 func matchesLanguage(sub media.Subtitle, language string) bool {
 	want := wantedLanguage(language)
 	if languageTagged(sub.Language) {
@@ -143,9 +144,16 @@ func subWords(tag string) []string {
 				start = i
 			}
 		}
+		if len(out) > 0 && isRegionSubtag(runes[start:]) {
+			continue
+		}
 		out = append(out, strings.ToLower(string(runes[start:])))
 	}
 	return out
+}
+
+func isRegionSubtag(r []rune) bool {
+	return len(r) == 2 && unicode.IsUpper(r[0]) && unicode.IsUpper(r[1])
 }
 
 func isSubtagSeparator(r rune) bool { return r == '-' || r == '_' }

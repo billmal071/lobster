@@ -229,6 +229,33 @@ func TestRegionSubtagIsNotALanguage(t *testing.T) {
 	}
 }
 
+func TestUppercaseRegionAfterAnUnknownLanguageIsNotALanguage(t *testing.T) {
+	for _, tc := range []struct {
+		tag  string
+		pref string
+		want bool
+	}{
+		{"ro-AR", "arabic", false},
+		{"ro-AR", "ar", false},
+		{"ro_TR", "turkish", false},
+		{"es-AR", "spanish", true},
+		{"pt-BR", "portuguese", true},
+		{"SDH-en", "en", true},
+		{"SDH-en", "english", true},
+	} {
+		for _, sub := range []media.Subtitle{
+			{Language: tc.tag, URL: "https://x/a.vtt"},
+			{Label: tc.tag, URL: "https://x/a.vtt"},
+			{URL: "https://x/subs/movie." + tc.tag + ".vtt"},
+		} {
+			fp, f := keptBy([]media.Subtitle{sub}, tc.pref)
+			if fp != tc.want || f != tc.want {
+				t.Errorf("%+v with %q: ForPlayer kept=%v Filter kept=%v, want %v", sub, tc.pref, fp, f, tc.want)
+			}
+		}
+	}
+}
+
 func TestRegionalTagMatchesItsOwnSpelling(t *testing.T) {
 	subs := []media.Subtitle{{Language: "Portuguese-br", URL: "https://x/a.vtt"}}
 	for _, pref := range []string{"portuguese-br", "Portuguese-BR", "portuguese", "pt"} {
