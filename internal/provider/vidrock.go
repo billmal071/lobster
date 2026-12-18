@@ -209,7 +209,8 @@ func (v *Vidrock) WatchAccepting(mediaID, episodeID, server, quality string, acc
 			UserAgent:   vidrockUA,
 			Referer:     vidrockReferer,
 			Origin:      vidrockBase,
-			Deobfuscate: vidrockWrapsSegments(p.c.name),
+			Deobfuscate: p.c.hls && vidrockWrapsSegments(p.c.name),
+			HLS:         p.c.hls,
 		}
 		if accept == nil || accept(stream) == nil {
 			v.log("vidrock: using server %s (%s) at %dp", p.c.name, p.c.language, p.height)

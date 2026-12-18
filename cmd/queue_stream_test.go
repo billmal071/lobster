@@ -179,3 +179,16 @@ func TestMakeStreamResolverRefusesAVidrockNovaStreamWithTheProxyReason(t *testin
 		t.Fatalf("err = %v, want the reason the queue refuses it", err)
 	}
 }
+
+func TestStreamToResultUsesTheHLSEngineForAMarkerlessHLSStream(t *testing.T) {
+	res, err := streamToResultChecked(&media.Stream{URL: "https://cdn.example.com/stream/abc", HLS: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StreamType != "hls" {
+		t.Fatalf("StreamType = %q, want hls for a stream the provider marked HLS", res.StreamType)
+	}
+	if res, _ := streamToResultChecked(&media.Stream{URL: "https://cdn.example.com/video/abc.mp4"}); res.StreamType != "http" {
+		t.Fatalf("StreamType = %q, want http for an unmarked direct file", res.StreamType)
+	}
+}
