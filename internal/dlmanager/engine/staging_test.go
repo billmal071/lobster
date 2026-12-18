@@ -179,7 +179,9 @@ func TestHLSJobsWithDifferentOutputsStageIndependently(t *testing.T) {
 
 	e := &HLSEngine{Client: srv.Client(), Store: a.store, RetryDelay: time.Millisecond, SegmentWorkers: 1}
 	done := make(chan error, 1)
-	go func() { done <- e.ResumeWithID(context.Background(), a.job(), srv.URL+"/a.m3u8", a.out, Headers{}, nil) }()
+	go func() {
+		done <- e.ResumeWithID(context.Background(), a.job(), srv.URL+"/a.m3u8", a.out, Headers{}, nil)
+	}()
 	<-blocked
 
 	if err := e.ResumeWithID(context.Background(), Job{Queue: a.store.InstanceID(), ID: bID}, srv.URL+"/b.m3u8", bOut, Headers{}, nil); err != nil {
