@@ -164,22 +164,18 @@ func namesEpisode(text string, season, episode int) bool {
 	return false
 }
 
-// Filter returns subtitles matching the preferred language (case-insensitive).
+// Filter returns subtitles in the preferred language; an empty preference returns them all.
 func Filter(subtitles []media.Subtitle, language string) []media.Subtitle {
 	if language == "" {
 		return subtitles
 	}
 
-	lang := strings.ToLower(language)
 	var matched []media.Subtitle
-
 	for _, sub := range subtitles {
-		if strings.Contains(strings.ToLower(sub.Language), lang) ||
-			strings.Contains(strings.ToLower(sub.Label), lang) {
+		if matchesLanguage(sub, language) {
 			matched = append(matched, sub)
 		}
 	}
-
 	return matched
 }
 
