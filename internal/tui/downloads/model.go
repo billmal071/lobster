@@ -67,14 +67,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m.handleKey(msg)
 
 	case refreshedMsg:
-		m.downloads = msg
-		if m.selected >= len(m.downloads) {
-			m.selected = max(0, len(m.downloads)-1)
-		}
+		m.setDownloads(msg)
+		return m, nil
+
+	case ActionResult:
+		m.setDownloads(msg.Downloads)
 		return m, nil
 	}
 
 	return m, nil
+}
+
+func (m *Model) setDownloads(list []store.Download) {
+	m.downloads = list
+	if m.selected >= len(m.downloads) {
+		m.selected = max(0, len(m.downloads)-1)
+	}
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -108,15 +116,15 @@ func (m *Model) togglePause() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
-	return func() tea.Msg {
+	return m.act(func() error {
 		switch dl.Status {
 		case "downloading", "queued":
-			m.manager.Pause(dl.ID)
+			return m.manager.Pause(dl.ID)
 		case "paused":
-			m.manager.Resume(dl.ID)
+			return m.manager.Resume(dl.ID)
 		}
-		return refreshedMsg(m.loadDownloads())
-	}
+		return nil
+	})
 }
 
 func (m *Model) cancelSelected() tea.Cmd {
@@ -124,10 +132,7 @@ func (m *Model) cancelSelected() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
-	return func() tea.Msg {
-		m.manager.Cancel(dl.ID)
-		return refreshedMsg(m.loadDownloads())
-	}
+	return m.act(func() error { return m.manager.Cancel(dl.ID) })
 }
 
 func (m *Model) retrySelected() tea.Cmd {
@@ -138,10 +143,7 @@ func (m *Model) retrySelected() tea.Cmd {
 	if dl.Status != "failed" {
 		return nil
 	}
-	return func() tea.Msg {
-		m.manager.Retry(dl.ID)
-		return refreshedMsg(m.loadDownloads())
-	}
+	return m.act(func() error { return m.manager.Retry(dl.ID) })
 }
 
 func (m *Model) removeSelected() tea.Cmd {
@@ -149,9 +151,13 @@ func (m *Model) removeSelected() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
+	return m.act(func() error { return m.manager.Remove(dl.ID) })
+}
+
+func (m *Model) act(action func() error) tea.Cmd {
 	return func() tea.Msg {
-		m.manager.Remove(dl.ID)
-		return refreshedMsg(m.loadDownloads())
+		err := action()
+		return ActionResult{Downloads: m.loadDownloads(), Err: err}
 	}
 }
 
@@ -174,6 +180,13 @@ func (m *Model) loadDownloads() []store.Download {
 		return nil
 	}
 	return list
+}
+
+// ActionResult carries the download list after a pause, resume, cancel, retry
+// or remove, and the error the manager returned for that action, if any.
+type ActionResult struct {
+	Downloads []store.Download
+	Err       error
 }
 
 // refreshedMsg carries an updated download list.
