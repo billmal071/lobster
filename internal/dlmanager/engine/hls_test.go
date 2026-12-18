@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -514,5 +515,60 @@ func TestHLSDownloadKeepsASegmentShorterThanThePNGSignature(t *testing.T) {
 	}
 	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
 		t.Fatalf("output %v err %v, want the 4-byte segment saved", info, err)
+	}
+}
+
+func TestHLSSegmentDownloadFailsOnABodyCutShortBeforeThePNGCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+
+	e := &HLSEngine{Client: srv.Client()}
+	segPath := filepath.Join(t.TempDir(), "seg_00000.ts")
+	if err := e.doSegmentDownload(context.Background(), srv.URL+"/seg0.ts", segPath, Headers{}); err == nil {
+		got, _ := os.ReadFile(segPath)
+		t.Fatalf("a body cut short at %d of 100 bytes was saved as a complete segment", len(got))
+	}
+}
+
+type errOnceBody struct {
+	data   []byte
+	failed bool
+}
+
+func (b *errOnceBody) Read(p []byte) (int, error) {
+	if len(b.data) > 0 {
+		n := copy(p, b.data)
+		b.data = b.data[n:]
+		return n, nil
+	}
+	if !b.failed {
+		b.failed = true
+		return 0, io.ErrUnexpectedEOF
+	}
+	return 0, io.EOF
+}
+
+func (*errOnceBody) Close() error { return nil }
+
+type errOnceTransport struct{}
+
+func (errOnceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: &errOnceBody{data: []byte("abc")}, Request: r}, nil
+}
+
+func TestHLSSegmentDownloadFailsWhenTheBodyErrorSurfacesOnlyDuringThePNGCheck(t *testing.T) {
+	e := &HLSEngine{Client: &http.Client{Transport: errOnceTransport{}}}
+	segPath := filepath.Join(t.TempDir(), "seg_00000.ts")
+	if err := e.doSegmentDownload(context.Background(), "https://cdn.example/seg0.ts", segPath, Headers{}); err == nil {
+		t.Fatal("a read error seen only by the PNG check was dropped and the short segment saved")
 	}
 }

@@ -247,7 +247,11 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 	}
 
 	body := bufio.NewReader(resp.Body)
-	if head, _ := body.Peek(len(pngSignature)); bytes.Equal(head, pngSignature) {
+	head, err := body.Peek(len(pngSignature))
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if bytes.Equal(head, pngSignature) {
 		return errDisguisedSegment
 	}
 
