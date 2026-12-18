@@ -3,6 +3,7 @@ package dlmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -66,9 +67,19 @@ type Manager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	cancels map[int]context.CancelFunc // per-download cancel funcs
+	mu     sync.Mutex
+	active map[int]*activeDownload
+
+	removeWait time.Duration // how long Remove waits for a running download to stop
 }
+
+type activeDownload struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// ErrStillStopping is returned by Remove when a download's worker has not stopped in time.
+var ErrStillStopping = errors.New("download is still stopping")
 
 // New creates a Manager. Call Start to begin processing.
 // stallTimeout controls how long before a stalled download is recovered; 0 defaults to 60s.
@@ -85,7 +96,8 @@ func New(s *store.Store, httpEng *engine.HTTPEngine, hlsEng *engine.HLSEngine, w
 		pollRate:     500 * time.Millisecond,
 		progress:     make(chan ProgressUpdate, 100),
 		notify:       make(chan struct{}, 1),
-		cancels:      make(map[int]context.CancelFunc),
+		active:       make(map[int]*activeDownload),
+		removeWait:   30 * time.Second,
 	}
 }
 
@@ -150,13 +162,7 @@ func (m *Manager) Queue(d *store.Download) (int, error) {
 // Pause cancels the active download and sets status to paused. It returns
 // store.ErrNotActive for a download that already completed or failed.
 func (m *Manager) Pause(id int) error {
-	m.mu.Lock()
-	cancelFn, ok := m.cancels[id]
-	m.mu.Unlock()
-
-	if ok {
-		cancelFn()
-	}
+	m.stop(id)
 	return m.store.PauseDownload(id)
 }
 
@@ -173,14 +179,17 @@ func (m *Manager) Resume(id int) error {
 // Cancel aborts a download and marks it failed. It returns store.ErrNotActive
 // for a download that already completed or failed, leaving it unchanged.
 func (m *Manager) Cancel(id int) error {
-	m.mu.Lock()
-	cancelFn, ok := m.cancels[id]
-	m.mu.Unlock()
-
-	if ok {
-		cancelFn()
-	}
+	m.stop(id)
 	return m.store.CancelDownload(id)
+}
+
+func (m *Manager) stop(id int) {
+	m.mu.Lock()
+	job, ok := m.active[id]
+	m.mu.Unlock()
+	if ok {
+		job.cancel()
+	}
 }
 
 // Retry re-queues a failed download for another attempt, with its stream
@@ -194,15 +203,31 @@ func (m *Manager) Retry(id int) error {
 	return nil
 }
 
-// Remove cancels a download, deletes its staging folder and then deletes it from the store.
+// Remove cancels a download and waits for its worker to stop, then deletes its
+// staging folder and its row. When the worker has not stopped within the
+// manager's wait it returns ErrStillStopping and keeps the row, so the output
+// path stays owned until Remove is tried again.
 func (m *Manager) Remove(id int) error {
-	m.mu.Lock()
-	cancelFn, ok := m.cancels[id]
-	m.mu.Unlock()
+	for {
+		m.mu.Lock()
+		job, running := m.active[id]
+		if !running {
+			err := m.removeStopped(id)
+			m.mu.Unlock()
+			return err
+		}
+		m.mu.Unlock()
 
-	if ok {
-		cancelFn()
+		job.cancel()
+		select {
+		case <-job.done:
+		case <-time.After(m.removeWait):
+			return fmt.Errorf("download %d: %w; try removing it again", id, ErrStillStopping)
+		}
 	}
+}
+
+func (m *Manager) removeStopped(id int) error {
 	dl, err := m.store.GetDownload(id)
 	if err != nil {
 		return m.store.DeleteDownload(id)
@@ -245,18 +270,25 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
+// processDownload runs one claimed download to a final state, or skips it when Remove deleted its row after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancel(m.ctx)
+	job := &activeDownload{cancel: dlCancel, done: make(chan struct{})}
 	m.mu.Lock()
-	m.cancels[dl.ID] = dlCancel
+	if _, err := m.store.GetDownload(dl.ID); errors.Is(err, store.ErrNotFound) {
+		m.mu.Unlock()
+		dlCancel()
+		return
+	}
+	m.active[dl.ID] = job
 	m.mu.Unlock()
 
 	defer func() {
 		dlCancel()
 		m.mu.Lock()
-		delete(m.cancels, dl.ID)
+		delete(m.active, dl.ID)
 		m.mu.Unlock()
+		close(job.done)
 	}()
 
 	// Already claimed as "downloading" by ClaimNextQueued.
