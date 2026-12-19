@@ -28,9 +28,9 @@ const maxDownloadRetries = 3
 // already downloaded (detected via ffprobe) using ffmpeg's -ss flag. If every
 // attempt with subFile fails, one more attempt runs without it from an empty
 // file, since a partial holding a subtitle stream cannot be joined to one without;
-// that attempt writes to a sibling temp file and is moved onto the output path
-// only when it succeeds. It is skipped when the partial or a stale temp file
-// cannot be removed.
+// that attempt writes to a new sibling temp file and is moved onto the output
+// path only when it succeeds. It is skipped when the partial cannot be removed
+// or the temp file cannot be created.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -88,11 +88,11 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 	attempts := maxDownloadRetries
 
 	if subFile != "" {
-		tempPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".nosub.part.mkv"
-		if err := removeIfExists(outputPath); err != nil {
+		if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: cannot remove the subtitled partial: %v\n", err)
-		} else if err := removeIfExists(tempPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: cannot remove an earlier attempt's file: %v\n", err)
+		} else if tempPath, err := createSiblingTemp(outputPath); err != nil {
+			lastErr = err
+			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: %v\n", err)
 		} else {
 			fmt.Fprintf(os.Stderr, "Skipping the subtitle %s and downloading the video without it\n", subFile)
 			attempts++
@@ -111,11 +111,14 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", attempts, lastErr)
 }
 
-func removeIfExists(path string) error {
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
+func createSiblingTemp(outputPath string) (string, error) {
+	base := strings.TrimSuffix(filepath.Base(outputPath), filepath.Ext(outputPath))
+	f, err := os.CreateTemp(filepath.Dir(outputPath), base+".*.nosub.part.mkv")
+	if err != nil {
+		return "", fmt.Errorf("creating a temp file for it: %w", err)
 	}
-	return nil
+	f.Close()
+	return f.Name(), nil
 }
 
 // probeDuration returns the duration (in seconds) of a media file using ffprobe.
