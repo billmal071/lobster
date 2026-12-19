@@ -23,16 +23,17 @@ const liveTVUA = "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firef
 // loaded lazily and cached for the session. It implements StreamProvider; the
 // TUI also calls Categories/Channels for two-level browsing.
 type LiveTV struct {
-	client   httpDoer // primary fetch client (TLS 1.3 capable)
-	fallback httpDoer // retried when the primary errors (TLS 1.2-capped; nil in tests)
-	sources  []string
-	channels []Channel
-	byID     map[string]Channel
-	byCat    map[string][]Channel
-	cats     []string
-	once     sync.Once
-	loadErr  error
-	failed   []string
+	client     httpDoer // primary fetch client (TLS 1.3 capable)
+	fallback   httpDoer // retried when the primary errors (TLS 1.2-capped; nil in tests)
+	sources    []string
+	channels   []Channel
+	byID       map[string]Channel
+	byCat      map[string][]Channel
+	cats       []string
+	once       sync.Once
+	loadErr    error
+	failed     []string
+	localFiles map[string]bool
 }
 
 func NewLiveTV(sources []string) *LiveTV {
@@ -41,6 +42,15 @@ func NewLiveTV(sources []string) *LiveTV {
 		fallback: liveTVHTTPClient(tls.VersionTLS12),
 		sources:  sources,
 	}
+}
+
+func NewLiveTVWithLocal(sources, localFiles []string) *LiveTV {
+	p := NewLiveTV(sources)
+	p.localFiles = make(map[string]bool, len(localFiles))
+	for _, f := range localFiles {
+		p.localFiles[f] = true
+	}
+	return p
 }
 
 // liveTVHTTPClient builds a playlist-fetch client. A short TLSHandshakeTimeout
@@ -62,7 +72,8 @@ func liveTVHTTPClient(maxVer uint16) *http.Client {
 	}
 }
 
-// fetch reads a source: http(s) via the client, anything else via os.ReadFile.
+// fetch reads a source: http(s) via the client, anything else from disk when
+// localFiles allows it.
 // On an http error it retries once with the TLS 1.2-capped fallback client.
 func (p *LiveTV) fetch(ctx context.Context, src string) ([]byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
@@ -80,6 +91,9 @@ func (p *LiveTV) fetch(ctx context.Context, src string) ([]byte, error) {
 			}
 		}
 		return data, err
+	}
+	if p.localFiles != nil && !p.localFiles[src] {
+		return nil, fmt.Errorf("livetv: %s is not an http(s) URL or a configured playlist file", src)
 	}
 	return readFileContext(ctx, src)
 }

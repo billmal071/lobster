@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // providerMatch pairs a host substring with the lobster provider name key.
@@ -91,7 +93,7 @@ func MirrorDomains(sites []Site) map[string][]string {
 	return out
 }
 
-// LivePlaylists returns m3u playlist URLs from the livetv category.
+// LivePlaylists returns the http(s) m3u playlist URLs from the livetv category.
 func (c *Catalog) LivePlaylists(includeUntrusted bool) []string {
 	var out []string
 	for _, s := range c.ByCategory("livetv") {
@@ -101,11 +103,29 @@ func (c *Catalog) LivePlaylists(includeUntrusted bool) []string {
 		if !includeUntrusted && s.Status != "trusted" {
 			continue
 		}
-		if isPlaylistURL(s.URL) {
-			out = append(out, s.URL)
+		if u, ok := remotePlaylistURL(s.URL); ok {
+			out = append(out, u)
 		}
 	}
 	return out
+}
+
+func remotePlaylistURL(raw string) (string, bool) {
+	if strings.IndexFunc(raw, isHiddenOrInvalidRune) >= 0 {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Hostname() == "" {
+		return "", false
+	}
+	if !isPlaylistURL(raw) {
+		return "", false
+	}
+	return u.Scheme + raw[len(u.Scheme):], true
+}
+
+func isHiddenOrInvalidRune(r rune) bool {
+	return r == utf8.RuneError || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func isPlaylistURL(rawURL string) bool {
