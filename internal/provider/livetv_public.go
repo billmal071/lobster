@@ -2,58 +2,72 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 )
+
+const publicDialTimeout = 30 * time.Second
 
 type publicOnlyDialer struct {
 	resolver interface {
 		LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
 	}
-	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
-	proxyFor func(*http.Request) (*url.URL, error)
-	proxies  sync.Map
+	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
+	proxyFor    func(*http.Request) (*url.URL, error)
+	dialTimeout time.Duration
 }
 
 func newPublicOnlyDialer() *publicOnlyDialer {
-	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return &publicOnlyDialer{resolver: net.DefaultResolver, dial: d.DialContext, proxyFor: http.ProxyFromEnvironment}
+	d := &net.Dialer{KeepAlive: 30 * time.Second}
+	return &publicOnlyDialer{
+		resolver:    net.DefaultResolver,
+		dial:        d.DialContext,
+		proxyFor:    http.ProxyFromEnvironment,
+		dialTimeout: publicDialTimeout,
+	}
 }
 
-func (g *publicOnlyDialer) proxy(req *http.Request) (*url.URL, error) {
-	pu, err := g.proxyFor(req)
-	if err != nil || pu == nil {
-		return pu, err
-	}
-	if _, err := g.publicIPs(req.Context(), req.URL.Hostname()); err != nil {
+type publicOnlyTransport struct {
+	guard   *publicOnlyDialer
+	direct  *http.Transport
+	proxied *http.Transport
+}
+
+func (t *publicOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	pu, err := t.guard.proxyFor(req)
+	if err != nil {
 		return nil, err
 	}
-	g.proxies.Store(proxyDialAddr(pu), true)
-	return pu, nil
+	if pu == nil {
+		return t.direct.RoundTrip(req)
+	}
+	if _, err := t.guard.publicIPs(req.Context(), req.URL.Hostname()); err != nil {
+		return nil, err
+	}
+	return t.proxied.RoundTrip(req)
 }
 
-func proxyDialAddr(pu *url.URL) string {
-	if pu.Port() != "" {
-		return pu.Host
+func (g *publicOnlyDialer) transport(newTransport func() *http.Transport) *publicOnlyTransport {
+	direct := newTransport()
+	direct.Proxy = nil
+	direct.DialContext = g.dialContext
+	proxied := newTransport()
+	proxied.Proxy = func(req *http.Request) (*url.URL, error) {
+		pu, err := g.proxyFor(req)
+		if err == nil && pu == nil {
+			err = errors.New("livetv: no proxy for a request routed to the proxy transport")
+		}
+		return pu, err
 	}
-	port := "80"
-	switch pu.Scheme {
-	case "https":
-		port = "443"
-	case "socks5", "socks5h":
-		port = "1080"
-	}
-	return net.JoinHostPort(pu.Hostname(), port)
+	proxied.DialContext = g.dial
+	return &publicOnlyTransport{guard: g, direct: direct, proxied: proxied}
 }
 
 func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if _, ok := g.proxies.Load(addr); ok {
-		return g.dial(ctx, network, addr)
-	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -62,13 +76,22 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	if err != nil {
 		return nil, err
 	}
+	deadline := time.Now().Add(g.dialTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
 	var lastErr error
-	for _, ip := range ips {
-		conn, err := g.dial(ctx, network, net.JoinHostPort(ip.String(), port))
+	for i, ip := range ips {
+		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(ips)-i))
+		conn, err := g.dial(attempt, network, net.JoinHostPort(ip.String(), port))
+		cancel()
 		if err == nil {
 			return conn, nil
 		}
 		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
 	}
 	return nil, lastErr
 }

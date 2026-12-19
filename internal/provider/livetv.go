@@ -64,16 +64,18 @@ func NewLiveTVWithConfigured(sources, configured []string) *LiveTV {
 // phone hotspots / middleboxes) break TLS 1.3 handshakes to CDNs like GitHub
 // Pages, so we retry capped at TLS 1.2.
 func liveTVHTTPClient(maxVer uint16, guard *publicOnlyDialer) *http.Client {
-	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		TLSHandshakeTimeout: 12 * time.Second,
-		ForceAttemptHTTP2:   true,
-		IdleConnTimeout:     30 * time.Second,
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: maxVer},
+	newTransport := func() *http.Transport {
+		return &http.Transport{
+			Proxy:               http.ProxyFromEnvironment,
+			TLSHandshakeTimeout: 12 * time.Second,
+			ForceAttemptHTTP2:   true,
+			IdleConnTimeout:     30 * time.Second,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: maxVer},
+		}
 	}
+	var tr http.RoundTripper = newTransport()
 	if guard != nil {
-		tr.Proxy = guard.proxy
-		tr.DialContext = guard.dialContext
+		tr = guard.transport(newTransport)
 	}
 	return &http.Client{
 		Timeout:       60 * time.Second, // a slow CDN serving a ~3 MB playlist

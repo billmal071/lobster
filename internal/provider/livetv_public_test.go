@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const publicTestPlaylist = "#EXTM3U\n#EXTINF:-1,Public\nhttp://example.invalid/1.m3u8\n"
@@ -92,7 +93,7 @@ func newGuardedTestClient(t *testing.T, h http.Handler, res fakeResolver, proxy 
 	if proxy == nil {
 		proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 	}
-	g := &publicOnlyDialer{resolver: res, dial: d.dial, proxyFor: proxy}
+	g := &publicOnlyDialer{resolver: res, dial: d.dial, proxyFor: proxy, dialTimeout: publicDialTimeout}
 	return liveTVHTTPClient(tls.VersionTLS13, g), d
 }
 
@@ -209,4 +210,59 @@ func TestLiveTVPublicOnlyClientChecksTargetBehindEnvProxy(t *testing.T) {
 	if got := d.dialed(); len(got) != 0 {
 		t.Fatalf("dialed %v, want no dial", got)
 	}
+}
+
+func TestLiveTVPublicOnlyClientRefusesDirectRequestToAProxyItUsedBefore(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(r *http.Request) (*url.URL, error) {
+		if r.URL.Hostname() == "proxy.example" {
+			return nil, nil
+		}
+		return proxyURL, nil
+	}
+	c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}), guardTestResolver, proxy)
+	resp, err := c.Get("http://pub.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET via proxy: %v", err)
+	}
+	resp.Body.Close()
+
+	resp, err = c.Get("http://proxy.example:3128/list.m3u")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("direct GET to the loopback proxy address succeeded, want it refused")
+	}
+	if got := d.dialed(); len(got) != 1 {
+		t.Fatalf("dialed %v, want only the proxied request's dial", got)
+	}
+}
+
+func TestLiveTVPublicOnlyClientMovesPastAStalledAddress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	t.Cleanup(srv.Close)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var nd net.Dialer
+		return nd.DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: 400 * time.Millisecond,
+	}
+	c := liveTVHTTPClient(tls.VersionTLS13, g)
+	c.Timeout = 2 * time.Second
+	resp, err := c.Get("http://two.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET with a stalled first address: %v", err)
+	}
+	resp.Body.Close()
 }
