@@ -18,6 +18,7 @@ type Model struct {
 	width     int
 	height    int
 	focused   bool
+	visit     int
 }
 
 // New creates a new Downloads tab model.
@@ -40,9 +41,17 @@ func (m *Model) SetSize(w, h int) {
 	m.height = h
 }
 
-// SetFocused sets whether this tab is active.
+// SetFocused sets whether this tab is active. Focusing it starts a new visit.
 func (m *Model) SetFocused(focused bool) {
+	if focused {
+		m.visit++
+	}
 	m.focused = focused
+}
+
+// Visit identifies the current visit to the tab, as carried in ActionResult.
+func (m Model) Visit() int {
+	return m.visit
 }
 
 // UpdateProgress applies a progress update from the download manager.
@@ -67,14 +76,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m.handleKey(msg)
 
 	case refreshedMsg:
-		m.downloads = msg
-		if m.selected >= len(m.downloads) {
-			m.selected = max(0, len(m.downloads)-1)
-		}
+		m.setDownloads(msg)
+		return m, nil
+
+	case ActionResult:
+		m.setDownloads(msg.Downloads)
 		return m, nil
 	}
 
 	return m, nil
+}
+
+func (m *Model) setDownloads(list []store.Download) {
+	m.downloads = list
+	if m.selected >= len(m.downloads) {
+		m.selected = max(0, len(m.downloads)-1)
+	}
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -108,15 +125,13 @@ func (m *Model) togglePause() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
-	return func() tea.Msg {
-		switch dl.Status {
-		case "downloading", "queued":
-			m.manager.Pause(dl.ID)
-		case "paused":
-			m.manager.Resume(dl.ID)
-		}
-		return refreshedMsg(m.loadDownloads())
+	switch dl.Status {
+	case "downloading", "queued":
+		return m.act(func() error { return m.manager.Pause(dl.ID) })
+	case "paused":
+		return m.act(func() error { return m.manager.Resume(dl.ID) })
 	}
+	return nil
 }
 
 func (m *Model) cancelSelected() tea.Cmd {
@@ -124,10 +139,7 @@ func (m *Model) cancelSelected() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
-	return func() tea.Msg {
-		m.manager.Cancel(dl.ID)
-		return refreshedMsg(m.loadDownloads())
-	}
+	return m.act(func() error { return m.manager.Cancel(dl.ID) })
 }
 
 func (m *Model) retrySelected() tea.Cmd {
@@ -138,10 +150,7 @@ func (m *Model) retrySelected() tea.Cmd {
 	if dl.Status != "failed" {
 		return nil
 	}
-	return func() tea.Msg {
-		m.manager.Retry(dl.ID)
-		return refreshedMsg(m.loadDownloads())
-	}
+	return m.act(func() error { return m.manager.Retry(dl.ID) })
 }
 
 func (m *Model) removeSelected() tea.Cmd {
@@ -149,9 +158,14 @@ func (m *Model) removeSelected() tea.Cmd {
 		return nil
 	}
 	dl := m.downloads[m.selected]
+	return m.act(func() error { return m.manager.Remove(dl.ID) })
+}
+
+func (m *Model) act(action func() error) tea.Cmd {
+	visit := m.visit
 	return func() tea.Msg {
-		m.manager.Remove(dl.ID)
-		return refreshedMsg(m.loadDownloads())
+		err := action()
+		return ActionResult{Downloads: m.loadDownloads(), Err: err, Visit: visit}
 	}
 }
 
@@ -174,6 +188,15 @@ func (m *Model) loadDownloads() []store.Download {
 		return nil
 	}
 	return list
+}
+
+// ActionResult carries the download list after a pause, resume, cancel, retry
+// or remove, the error the manager returned for that action, if any, and the
+// tab visit the action was issued in.
+type ActionResult struct {
+	Downloads []store.Download
+	Err       error
+	Visit     int
 }
 
 // refreshedMsg carries an updated download list.

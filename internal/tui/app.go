@@ -75,6 +75,7 @@ type AppModel struct {
 	activeTab      tab
 	downloadsModel downloads.Model
 	dlManager      *dlmanager.Manager
+	dlActionErr    error
 	toast          string // transient notification
 
 	// Live TV state
@@ -343,6 +344,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					outputDir, err := m.config.ExpandDownloadDir()
 					if err != nil {
 						m.err = err
+						m.toast = ""
 						return m, nil
 					}
 					cmd := m.dlDialog.start(*m.currentItem, m.providerForActiveTab(), m.dlManager, outputDir)
@@ -365,6 +367,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case errMsg:
 		m.err = msg.err
+		m.toast = ""
 		m.list.StopSpinner()
 
 	case resultsFetchedMsg:
@@ -437,6 +440,15 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Re-subscribe to progress.
 		if m.dlManager != nil {
 			cmds = append(cmds, listenProgressCmd(m.dlManager))
+		}
+
+	case downloads.ActionResult:
+		if msg.Visit != m.downloadsModel.Visit() {
+			break
+		}
+		m.dlActionErr = msg.Err
+		if msg.Err != nil && m.activeTab == tabDownloads {
+			m.toast = ""
 		}
 
 	case downloadQueuedMsg:
@@ -596,7 +608,9 @@ func (m AppModel) View() string {
 		Padding(0, 2)
 
 	var footer string
-	if m.toast != "" {
+	if m.activeTab == tabDownloads && m.dlActionErr != nil {
+		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.dlActionErr))
+	} else if m.toast != "" {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
 	} else if m.err != nil {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
@@ -722,6 +736,7 @@ func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.currentItem = nil
 	m.currentDetail = nil
 	m.err = nil
+	m.dlActionErr = nil
 
 	if next == tabDownloads {
 		m.downloadsModel.SetFocused(true)
