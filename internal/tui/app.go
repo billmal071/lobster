@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -65,6 +66,7 @@ type AppModel struct {
 	posterImgH    int
 
 	err              error
+	errIsRefusal     bool
 	isSearching      bool
 	selectedResult   *media.SearchResult
 	selectedProvider provider.Provider
@@ -75,6 +77,7 @@ type AppModel struct {
 	activeTab      tab
 	downloadsModel downloads.Model
 	dlManager      *dlmanager.Manager
+	dlActionErr    error
 	toast          string // transient notification
 
 	// Live TV state
@@ -232,6 +235,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.list.Title = "Search: " + m.searchInput.Value()
+				m.errIsRefusal = false
 				m.results = nil // Clear current results to show loader
 				m.currentItem = nil
 				cmds = append(cmds, m.list.StartSpinner())
@@ -343,6 +347,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					outputDir, err := m.config.ExpandDownloadDir()
 					if err != nil {
 						m.err = err
+						m.toast = ""
 						return m, nil
 					}
 					cmd := m.dlDialog.start(*m.currentItem, m.providerForActiveTab(), m.dlManager, outputDir)
@@ -365,11 +370,12 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case errMsg:
 		m.err = msg.err
+		m.errIsRefusal = errors.Is(msg.err, store.ErrDestinationOwned)
 		m.toast = ""
 		m.list.StopSpinner()
 
 	case resultsFetchedMsg:
-		m.err = nil
+		m.clearFetchError()
 		m.results = msg
 		// Clear all selection-derived state so the previous title's metadata and
 		// poster don't show under the new result until the fresh fetches land.
@@ -410,7 +416,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case detailFetchedMsg:
-		m.err = nil
+		m.clearFetchError()
 		if m.currentItem != nil && m.currentItem.ID == msg.id {
 			m.currentDetail = msg.detail
 		}
@@ -440,11 +446,22 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, listenProgressCmd(m.dlManager))
 		}
 
+	case downloads.ActionResult:
+		if msg.Visit != m.downloadsModel.Visit() {
+			break
+		}
+		m.dlActionErr = msg.Err
+		if msg.Err != nil && m.activeTab == tabDownloads {
+			m.toast = ""
+		}
+
 	case downloadQueuedMsg:
+		m.err, m.errIsRefusal = nil, false
 		m.toast = fmt.Sprintf("Queued: %s", msg.title)
 		cmds = append(cmds, m.downloadsModel.Init())
 
 	case downloadBatchQueuedMsg:
+		m.err, m.errIsRefusal = nil, false
 		m.toast = fmt.Sprintf("Queued %d episodes: %s", msg.count, msg.title)
 		if len(msg.skipped) > 0 {
 			m.toast += fmt.Sprintf("; skipped %d: %v", len(msg.skipped), msg.skipped[0])
@@ -470,7 +487,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.currentPoster = ""
 			m.posterReady = false
 			m.posterB64 = ""
-			m.err = nil
+			m.err, m.errIsRefusal = nil, false
 			cmds = append(cmds, fetchDetailCmd(m.providerForActiveTab(), m.currentItem.ID))
 			pw, ph := poster.BoxDims(m.width, 0, 0)
 			cmds = append(cmds, fetchPosterForItemCmd(*m.currentItem, pw, ph, m.posterLookup()))
@@ -600,7 +617,9 @@ func (m AppModel) View() string {
 		Padding(0, 2)
 
 	var footer string
-	if m.toast != "" {
+	if m.activeTab == tabDownloads && m.dlActionErr != nil {
+		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.dlActionErr))
+	} else if m.toast != "" {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
 	} else if m.err != nil {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
@@ -712,6 +731,12 @@ func (m AppModel) nextTab() tab {
 	}
 }
 
+func (m *AppModel) clearFetchError() {
+	if !m.errIsRefusal {
+		m.err = nil
+	}
+}
+
 func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.drawnPosterKey = ""
 	m.posterReady = false
@@ -725,7 +750,8 @@ func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.searchInput.Blur()
 	m.currentItem = nil
 	m.currentDetail = nil
-	m.err = nil
+	m.err, m.errIsRefusal = nil, false
+	m.dlActionErr = nil
 
 	if next == tabDownloads {
 		m.downloadsModel.SetFocused(true)

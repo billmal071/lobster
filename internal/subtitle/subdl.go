@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -407,8 +406,7 @@ func (s *SubDLClient) DownloadAndExtract(zipURL string, tmpDir *TempDir, season,
 	}
 	defer rc.Close()
 
-	localPath := filepath.Join(tmpDir.path, httputil.SanitizeFilename(filepath.Base(best.Name)))
-	out, err := os.Create(localPath)
+	out, err := createStagedFile(tmpDir.path, httputil.SanitizeFilename(filepath.Base(best.Name)))
 	if err != nil {
 		return "", fmt.Errorf("creating subtitle file: %w", err)
 	}
@@ -418,5 +416,5 @@ func (s *SubDLClient) DownloadAndExtract(zipURL string, tmpDir *TempDir, season,
 		return "", fmt.Errorf("extracting subtitle: %w", err)
 	}
 
-	return localPath, nil
+	return out.Name(), nil
 }
