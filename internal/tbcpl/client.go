@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
@@ -41,6 +42,7 @@ var (
 // Client loads the TBCPL catalog with a disk cache and embedded fallback.
 type Client struct {
 	cachePath string
+	openCache func(string) (fs.File, error)
 	ttl       time.Duration
 	http      *http.Client
 	log       func(string, ...any)
@@ -57,6 +59,7 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 	}
 	return &Client{
 		cachePath: cachePath,
+		openCache: func(name string) (fs.File, error) { return os.Open(name) },
 		ttl:       ttl,
 		http:      &http.Client{Timeout: 8 * time.Second},
 		log:       log,
@@ -143,31 +146,58 @@ func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 }
 
 func (cl *Client) readCacheIfFresh() ([]byte, bool) {
-	fi, err := os.Stat(cl.cachePath)
-	if err != nil || time.Since(fi.ModTime()) > cl.ttl {
-		return nil, false
-	}
-	data, err := os.ReadFile(cl.cachePath)
-	if err != nil {
+	data, modTime, ok := cl.readCache()
+	if !ok || time.Since(modTime) > cl.ttl {
 		return nil, false
 	}
 	return data, true
 }
 
 func (cl *Client) readStaleCache() (*Catalog, time.Duration, bool) {
-	fi, err := os.Stat(cl.cachePath)
-	if err != nil {
-		return nil, 0, false
-	}
-	data, err := os.ReadFile(cl.cachePath)
-	if err != nil {
+	data, modTime, ok := cl.readCache()
+	if !ok {
 		return nil, 0, false
 	}
 	c, err := parseList(data)
 	if err != nil {
 		return nil, 0, false
 	}
-	return c, time.Since(fi.ModTime()), true
+	return c, time.Since(modTime), true
+}
+
+func (cl *Client) readCache() ([]byte, time.Time, bool) {
+	for range 2 {
+		data, modTime, consistent, err := cl.readCacheOnce()
+		if err != nil {
+			return nil, time.Time{}, false
+		}
+		if consistent {
+			return data, modTime, true
+		}
+	}
+	return nil, time.Time{}, false
+}
+
+func (cl *Client) readCacheOnce() (data []byte, modTime time.Time, consistent bool, err error) {
+	f, err := cl.openCache(cl.cachePath)
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	consistent = before.ModTime().Equal(after.ModTime()) && before.Size() == after.Size()
+	return data, after.ModTime(), consistent, nil
 }
 
 // writeCache stores data at the cache path, creating its directory; a failure is logged and otherwise ignored.

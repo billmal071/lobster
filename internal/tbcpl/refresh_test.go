@@ -3,6 +3,7 @@ package tbcpl
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -388,5 +389,79 @@ func TestLoadMergedKeepsTheDroppedCacheRecord(t *testing.T) {
 	}
 	if cat.DroppedCache == nil || cat.DroppedCache.AgeDays != 31 {
 		t.Fatalf("DroppedCache = %+v, want the 31-day record carried through the merge", cat.DroppedCache)
+	}
+}
+
+type rewriteOnRead struct {
+	fs.File
+	rewrite func()
+}
+
+func (f *rewriteOnRead) Read(p []byte) (int, error) {
+	if f.rewrite != nil {
+		f.rewrite()
+	}
+	return f.File.Read(p)
+}
+
+func rewriteCacheOnRead(t *testing.T, cl *Client, armed func() bool, rewrites int, age func(n int) time.Duration) {
+	t.Helper()
+	n := 0
+	cl.openCache = func(name string) (fs.File, error) {
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		once := false
+		return &rewriteOnRead{File: f, rewrite: func() {
+			if once || !armed() || n >= rewrites {
+				return
+			}
+			once = true
+			n++
+			if err := os.WriteFile(name, []byte(altJSON), 0o644); err != nil {
+				t.Error(err)
+			}
+			when := time.Now().Add(-age(n))
+			if err := os.Chtimes(name, when, when); err != nil {
+				t.Error(err)
+			}
+		}}, nil
+	}
+}
+
+func TestLoadAgesTheCacheFromTheBytesItRead(t *testing.T) {
+	useBases(t, notFound(t), notFound(t))
+	cache := writeAgedCache(t, sampleJSON, 40*24*time.Hour)
+	var warn recorder
+	fetchFailed := false
+	logf := func(format string, _ ...any) {
+		if strings.HasPrefix(format, "tbcpl: fetch failed") {
+			fetchFailed = true
+		}
+	}
+	cl := NewClient(cache, time.Hour, logf, warn.printf)
+	rewriteCacheOnRead(t, cl, func() bool { return fetchFailed }, 1, func(int) time.Duration { return 2 * time.Hour })
+	cat := cl.Load(context.Background(), "")
+	if !hasSite(cat, "https://alt.example/") || cat.DroppedCache != nil {
+		t.Fatalf("a cache rewritten during the read was aged by the old file: alt site %v, dropped %+v", hasSite(cat, "https://alt.example/"), cat.DroppedCache)
+	}
+	if len(warn.lines) != 0 {
+		t.Fatalf("unexpected warning: %q", warn.lines)
+	}
+}
+
+func TestLoadRefusesACacheThatKeepsChangingWhileRead(t *testing.T) {
+	useBases(t, notFound(t), notFound(t))
+	cache := writeAgedCache(t, sampleJSON, 40*24*time.Hour)
+	var warn recorder
+	cl := NewClient(cache, time.Hour, nil, warn.printf)
+	rewriteCacheOnRead(t, cl, func() bool { return true }, 1000, func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour })
+	cat := cl.Load(context.Background(), "")
+	if hasSite(cat, "https://alt.example/") || cat.DroppedCache != nil || len(cat.Sites) == 0 {
+		t.Fatalf("want the snapshot for a cache that never reads consistently: alt site %v, %d sites, dropped %+v", hasSite(cat, "https://alt.example/"), len(cat.Sites), cat.DroppedCache)
+	}
+	if len(warn.lines) != 0 {
+		t.Fatalf("unexpected warning: %q", warn.lines)
 	}
 }
