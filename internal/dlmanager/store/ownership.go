@@ -34,8 +34,9 @@ func (e *DestinationOwnedError) Is(target error) bool { return target == ErrDest
 // It applies ".." where the OS does: Windows cleans the path before following
 // symlinks; elsewhere filepath.EvalSymlinks resolves the longest existing
 // prefix of the path as written, and a ".." in the missing rest cancels the
-// element before it before resolving again. A relative path is taken from the
-// working directory.
+// element before it before resolving again. A symlink whose target is missing
+// is followed by its text, since the OS creates the target. A relative path is
+// taken from the working directory.
 func DestinationKey(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", ErrNoDestination
@@ -47,17 +48,19 @@ func DestinationKey(path string) (string, error) {
 		}
 		path = wd + string(filepath.Separator) + path
 	}
-	if runtime.GOOS == "windows" {
-		path = filepath.Clean(path)
-	}
-	resolved, err := resolveExistingPrefix(path)
+	resolved, err := resolveExistingPrefix(path, 0)
 	if err != nil {
 		return "", err
 	}
 	return strings.ToLower(resolved), nil
 }
 
-func resolveExistingPrefix(path string) (string, error) {
+const maxSymlinkHops = 40
+
+func resolveExistingPrefix(path string, hops int) (string, error) {
+	if runtime.GOOS == "windows" {
+		path = filepath.Clean(path)
+	}
 	prefix, rest := path, ""
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
@@ -66,11 +69,11 @@ func resolveExistingPrefix(path string) (string, error) {
 			for i, elem := range elems {
 				if elem == ".." && i == 0 {
 					next := append([]string{filepath.Dir(resolved)}, elems[1:]...)
-					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)))
+					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)), hops)
 				}
 				if elem == ".." {
 					next := append(append([]string{resolved}, elems[:i-1]...), elems[i+1:]...)
-					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)))
+					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)), hops)
 				}
 			}
 			return filepath.Join(resolved, rest), nil
@@ -82,9 +85,30 @@ func resolveExistingPrefix(path string) (string, error) {
 		if !ok {
 			return filepath.Clean(path), nil
 		}
+		if target, isLink := danglingLinkTarget(prefix, parent); isLink {
+			if hops >= maxSymlinkHops {
+				return "", fmt.Errorf("resolving output path %s: too many symlinks", path)
+			}
+			return resolveExistingPrefix(target+string(filepath.Separator)+rest, hops+1)
+		}
 		rest = base + string(filepath.Separator) + rest
 		prefix = parent
 	}
+}
+
+func danglingLinkTarget(link, parent string) (string, bool) {
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return "", false
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = parent + string(filepath.Separator) + target
+	}
+	return target, true
 }
 
 func splitLastElement(path string) (parent, base string, ok bool) {

@@ -512,3 +512,49 @@ func TestDestinationKeySkipsDotBeforeDotDotAfterAMissingDirectory(t *testing.T) 
 		t.Fatalf("key = %q, want %q", got, want)
 	}
 }
+
+func TestDestinationKeyFollowsADanglingSymlinkToTheFileTheOSCreates(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	dir := filepath.Join(root, "dir")
+	for _, d := range []string{real, dir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "Movie.mkv")
+	target := filepath.Join(real, "Target.mkv")
+	symlinkOrSkip(t, target, link)
+	if got, want := mustKey(t, link), mustKey(t, target); got != want {
+		t.Fatalf("key(%q) = %q, want %q", link, got, want)
+	}
+	if err := os.WriteFile(link, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("the OS did not write through the link to %q: %v", target, err)
+	}
+}
+
+func TestDestinationKeyFollowsADanglingRelativeDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, filepath.Join("..", "real", "sub"), filepath.Join(dir, "link"))
+	got := mustKey(t, filepath.Join(dir, "link", "E01.mkv"))
+	if want := mustKey(t, filepath.Join(root, "real", "sub", "E01.mkv")); got != want {
+		t.Fatalf("key = %q, want %q", got, want)
+	}
+}
+
+func TestDestinationKeyRefusesASymlinkCycle(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	symlinkOrSkip(t, b, a)
+	symlinkOrSkip(t, a, b)
+	if key, err := DestinationKey(filepath.Join(a, "Movie.mkv")); err == nil {
+		t.Fatalf("key = %q, want an error for a symlink cycle", key)
+	}
+}
