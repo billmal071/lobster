@@ -27,7 +27,8 @@ const maxDownloadRetries = 3
 // On failure it retries up to 3 times, resuming from the duration
 // already downloaded (detected via ffprobe) using ffmpeg's -ss flag. If every
 // attempt with subFile fails, one more attempt runs without it from an empty
-// file, since a partial holding a subtitle stream cannot be joined to one without.
+// file, since a partial holding a subtitle stream cannot be joined to one without;
+// it is skipped when that partial cannot be removed.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -85,14 +86,17 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 	attempts := maxDownloadRetries
 
 	if subFile != "" {
-		fmt.Fprintf(os.Stderr, "Skipping the subtitle %s and downloading the video without it\n", subFile)
-		attempts++
-		os.Remove(outputPath)
-		lastErr = runFFmpegDownload(ffmpegPath, stream, title, "", outputPath)
-		if lastErr == nil {
-			return outputPath, nil
+		if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: cannot remove the subtitled partial: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "Skipping the subtitle %s and downloading the video without it\n", subFile)
+			attempts++
+			lastErr = runFFmpegDownload(ffmpegPath, stream, title, "", outputPath)
+			if lastErr == nil {
+				return outputPath, nil
+			}
+			fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 		}
-		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 	}
 
 	os.Remove(outputPath)

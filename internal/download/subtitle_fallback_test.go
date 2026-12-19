@@ -20,7 +20,8 @@ esac
 case " $* " in
 *" -f concat "*) printf 'merged' > "$last"; exit 0 ;;
 *" -map 1:s "*)
-	[ "$FAKE_FFMPEG_MODE" = partial ] && printf 'subtitled-partial' > "$last"
+	case "$FAKE_FFMPEG_MODE" in partial | locked) printf 'subtitled-partial' > "$last" ;; esac
+	[ "$FAKE_FFMPEG_MODE" = locked ] && /bin/chmod 555 "${last%/*}"
 	echo "Invalid data found when processing input" >&2; exit 1 ;;
 esac
 printf 'video' > "$last"
@@ -178,5 +179,32 @@ func TestDownloadWithoutSubtitleDoesNotResumeAPartialFromAnEarlierRun(t *testing
 	}
 	if call := subtitleFreeCall(t, ffmpegCalls(t, logPath)); strings.Contains(call, "-ss ") {
 		t.Errorf("subtitle-free attempt resumed a partial whose streams may include a subtitle: %s", call)
+	}
+}
+
+func TestDownloadSkipsTheSubtitleFreeAttemptWhenThePartialCannotBeRemoved(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	logPath := installFakeFFmpeg(t, "locked")
+	installFakeFFprobe(t)
+	sub := filepath.Join(t.TempDir(), "sub.srt")
+	if err := os.WriteFile(sub, []byte("<html>not a subtitle</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	if _, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", dir, sub); err == nil {
+		t.Fatal("Download succeeded although the subtitled partial could not be removed")
+	}
+	calls := ffmpegCalls(t, logPath)
+	for _, call := range calls {
+		if strings.Contains(call, "-progress") && !strings.Contains(call, "1:s") {
+			t.Errorf("subtitle-free attempt ran over a subtitled partial it could not remove: %s", call)
+		}
+	}
+	if len(calls) != maxDownloadRetries {
+		t.Errorf("ffmpeg ran %d times, want only the %d subtitled attempts", len(calls), maxDownloadRetries)
 	}
 }
