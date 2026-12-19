@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"lobster/internal/dlmanager/engine"
 	"lobster/internal/dlmanager/store"
@@ -190,4 +191,25 @@ func TestRetryWaitsUntilTheCancelledAttemptHasStopped(t *testing.T) {
 		t.Fatalf("Retry after the attempt stopped = %v", err)
 	}
 	requireStatus(t, mgr, id, "queued")
+}
+
+func TestALateCompletionAfterATimedOutRemoveKeepsTheDestinationOwned(t *testing.T) {
+	mgr, eng, id, done := startGated(t, nil)
+	mgr.removeWait = 10 * time.Millisecond
+	if err := mgr.Remove(id); !errors.Is(err, ErrStillStopping) {
+		t.Fatalf("Remove = %v, want ErrStillStopping", err)
+	}
+	close(eng.release)
+	waitFor(t, done, "the removed attempt")
+
+	d, err := mgr.Store().GetDownload(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Queue(&store.Download{Title: "B", MediaTitle: "B", MediaType: "movie", OutputPath: d.OutputPath}); !errors.Is(err, store.ErrDestinationOwned) {
+		t.Fatalf("Queue after a timed-out Remove = %v, want ErrDestinationOwned (row %s)", err, d.Status)
+	}
+	if err := mgr.Remove(id); err != nil {
+		t.Fatalf("second Remove = %v", err)
+	}
 }

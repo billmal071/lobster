@@ -268,7 +268,7 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row.
+// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row and was not stopped.
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancel(m.ctx)
 	job := &attempt{cancel: dlCancel, done: make(chan struct{})}
@@ -317,7 +317,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 			FromCatalogue: dl.FromCatalogue,
 		})
 		if err != nil {
-			m.finish(dl, "failed", err.Error())
+			m.finish(dlCtx, dl, "failed", err.Error())
 			return
 		}
 		dl.StreamURL = result.URL
@@ -329,7 +329,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 
 	if dl.StreamURL == "" {
 		errMsg := "no stream URL and no resolver configured"
-		m.finish(dl, "failed", errMsg)
+		m.finish(dlCtx, dl, "failed", errMsg)
 		return
 	}
 
@@ -344,15 +344,11 @@ func (m *Manager) processDownload(dl *store.Download) {
 	}
 
 	if dlErr != nil {
-		if dlCtx.Err() != nil {
-			// Stopped by Pause, Cancel, Remove or Stop, which own the status now.
-			return
-		}
-		m.finish(dl, "failed", dlErr.Error())
+		m.finish(dlCtx, dl, "failed", dlErr.Error())
 		return
 	}
 
-	m.finish(dl, "completed", "")
+	m.finish(dlCtx, dl, "completed", "")
 }
 
 func (m *Manager) stillClaimed(dl *store.Download) bool {
@@ -360,7 +356,10 @@ func (m *Manager) stillClaimed(dl *store.Download) bool {
 	return err == nil && current
 }
 
-func (m *Manager) finish(dl *store.Download, status, errMsg string) {
+func (m *Manager) finish(ctx context.Context, dl *store.Download, status, errMsg string) {
+	if ctx.Err() != nil {
+		return
+	}
 	if m.store.FinishAttempt(dl.ID, dl.Attempt, status, errMsg) != nil {
 		return
 	}
