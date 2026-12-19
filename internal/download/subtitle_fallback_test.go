@@ -24,6 +24,13 @@ case " $* " in
 	[ "$FAKE_FFMPEG_MODE" = locked ] && /bin/chmod 555 "${last%/*}"
 	echo "Invalid data found when processing input" >&2; exit 1 ;;
 esac
+case "$FAKE_FFMPEG_MODE" in
+killed)
+	printf 'partial' > "$last"
+	[ -e "$FAKE_FFMPEG_FINAL" ] && echo "$FAKE_FFMPEG_FINAL" >> "$FAKE_FFMPEG_LOG.final"
+	exit 1 ;;
+blockfinal) printf 'video' > "$last"; /bin/mkdir -p "$FAKE_FFMPEG_FINAL/x"; exit 0 ;;
+esac
 printf 'video' > "$last"
 `
 
@@ -206,5 +213,112 @@ func TestDownloadSkipsTheSubtitleFreeAttemptWhenThePartialCannotBeRemoved(t *tes
 	}
 	if len(calls) != maxDownloadRetries {
 		t.Errorf("ffmpeg ran %d times, want only the %d subtitled attempts", len(calls), maxDownloadRetries)
+	}
+}
+
+func writeUnreadableSubtitle(t *testing.T) string {
+	t.Helper()
+	sub := filepath.Join(t.TempDir(), "sub.srt")
+	if err := os.WriteFile(sub, []byte("<html>not a subtitle</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return sub
+}
+
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestDownloadWithoutSubtitleLeavesNothingAtTheFinalPathWhileItRuns(t *testing.T) {
+	logPath := installFakeFFmpeg(t, "killed")
+	installFakeFFprobe(t)
+	dir := t.TempDir()
+	t.Setenv("FAKE_FFMPEG_FINAL", filepath.Join(dir, "Movie.mkv"))
+
+	if _, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", dir, writeUnreadableSubtitle(t)); err == nil {
+		t.Fatal("Download succeeded although the subtitle-free attempt failed")
+	}
+	subtitleFreeCall(t, ffmpegCalls(t, logPath))
+	if seen, err := os.ReadFile(logPath + ".final"); err == nil {
+		t.Errorf("final path held a file while the subtitle-free attempt ran, so a killed run leaves a partial there: %s", seen)
+	}
+	if names := dirEntries(t, dir); len(names) != 0 {
+		t.Errorf("files left after the subtitle-free attempt failed: %q", names)
+	}
+}
+
+func TestDownloadWithoutSubtitleMovesTheVideoToTheFinalPathAndLeavesNoTemp(t *testing.T) {
+	installFakeFFmpeg(t, "")
+	dir := t.TempDir()
+
+	out, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", dir, writeUnreadableSubtitle(t))
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if body, err := os.ReadFile(out); err != nil || string(body) != "video" {
+		t.Fatalf("output %s = %q, %v; want the video", out, body, err)
+	}
+	if names := dirEntries(t, dir); len(names) != 1 || names[0] != "Movie.mkv" {
+		t.Errorf("output directory = %q, want only Movie.mkv", names)
+	}
+}
+
+func TestDownloadWithoutSubtitleDoesNotResumeAStaleTempFromAKilledRun(t *testing.T) {
+	logPath := installFakeFFmpeg(t, "")
+	installFakeFFprobe(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Movie.nosub.part.mkv"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", dir, writeUnreadableSubtitle(t))
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if body, _ := os.ReadFile(out); string(body) != "video" {
+		t.Errorf("output = %q, want the subtitle-free video alone", body)
+	}
+	if call := subtitleFreeCall(t, ffmpegCalls(t, logPath)); strings.Contains(call, "-ss ") {
+		t.Errorf("subtitle-free attempt resumed a stale temp file: %s", call)
+	}
+	if names := dirEntries(t, dir); len(names) != 1 || names[0] != "Movie.mkv" {
+		t.Errorf("output directory = %q, want only Movie.mkv", names)
+	}
+}
+
+func TestDownloadSkipsTheSubtitleFreeAttemptWhenTheStaleTempCannotBeRemoved(t *testing.T) {
+	logPath := installFakeFFmpeg(t, "")
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "Movie.nosub.part.mkv", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", dir, writeUnreadableSubtitle(t)); err == nil {
+		t.Fatal("Download succeeded although the stale temp could not be removed")
+	}
+	if calls := ffmpegCalls(t, logPath); len(calls) != maxDownloadRetries {
+		t.Errorf("ffmpeg ran %d times, want only the %d subtitled attempts", len(calls), maxDownloadRetries)
+	}
+}
+
+func TestDownloadWithoutSubtitleFailsAndRemovesTheTempWhenTheMoveFails(t *testing.T) {
+	installFakeFFmpeg(t, "blockfinal")
+	dir := t.TempDir()
+	t.Setenv("FAKE_FFMPEG_FINAL", filepath.Join(dir, "Movie.mkv"))
+
+	if _, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", dir, writeUnreadableSubtitle(t)); err == nil {
+		t.Fatal("Download succeeded although the video could not be moved to the final path")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Movie.nosub.part.mkv")); !os.IsNotExist(err) {
+		t.Errorf("temp file left behind after the move failed: %v", err)
 	}
 }
