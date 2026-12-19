@@ -503,3 +503,62 @@ func TestLabelNamingAnotherLanguageOutranksFileName(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeOutsideTheLangTableMatchesItsLanguageName(t *testing.T) {
+	for _, tc := range []struct {
+		sub  media.Subtitle
+		pref string
+		want bool
+	}{
+		{media.Subtitle{Language: "Swedish"}, "sv", true},
+		{media.Subtitle{Label: "Swedish"}, "sv", true},
+		{media.Subtitle{URL: "https://x/subs/movie.swedish.vtt"}, "sv", true},
+		{media.Subtitle{Language: "sv"}, "swedish", true},
+		{media.Subtitle{Label: "sv"}, "swedish", true},
+		{media.Subtitle{URL: "https://x/subs/movie.sv.vtt"}, "swedish", true},
+		{media.Subtitle{Language: "Romanian"}, "ro", true},
+		{media.Subtitle{Language: "Norwegian"}, "sv", false},
+		{media.Subtitle{Language: "English"}, "sv", false},
+		{media.Subtitle{Language: "Swedish"}, "no", false},
+	} {
+		sub := tc.sub
+		if sub.URL == "" {
+			sub.URL = "https://x/a.vtt"
+		}
+		fp, f := keptBy([]media.Subtitle{sub}, tc.pref)
+		if fp != tc.want || f != tc.want {
+			t.Errorf("%+v with %q: ForPlayer kept=%v Filter kept=%v, want %v", tc.sub, tc.pref, fp, f, tc.want)
+		}
+	}
+}
+
+func TestFileNameLanguageIsItsLastKnownLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		stem string
+		pref string
+		want bool
+	}{
+		{"English.Subs.Spanish", "english", false},
+		{"English.Subs.Spanish", "spanish", true},
+		{"Movie.en.es", "en", false},
+		{"Movie.en.es", "es", true},
+		{"Movie.Spanish.Forced.English", "english", true},
+		{"Movie.English.SDH", "english", true},
+		{"Movie.English.2023", "english", true},
+		{"movie.Swedish-English", "en", false},
+		{"movie.Swedish-English", "swedish", true},
+		{"movie.eng-Spanish", "spanish", false},
+		{"movie.eng-Spanish", "english", true},
+		{"movie.ro-AR", "arabic", false},
+		{"movie.SDH-en", "en", true},
+		{"english.english", "english", true},
+		{"track1", "english", false},
+		{"", "english", false},
+	} {
+		sub := media.Subtitle{URL: "https://x/subs/" + tc.stem + ".srt"}
+		fp, f := keptBy([]media.Subtitle{sub}, tc.pref)
+		if fp != tc.want || f != tc.want {
+			t.Errorf("%q with %q: ForPlayer kept=%v Filter kept=%v, want %v", tc.stem, tc.pref, fp, f, tc.want)
+		}
+	}
+}

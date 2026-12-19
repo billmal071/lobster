@@ -2,6 +2,7 @@ package subtitle
 
 import (
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -63,7 +64,14 @@ func wantedLanguage(language string) preference {
 		aliases: make(map[string]bool),
 		names:   make(map[string]bool),
 	}
-	for _, a := range lang.Aliases(lang.Canonical(language)) {
+	canonical := lang.Canonical(language)
+	spellings := lang.Aliases(canonical)
+	for name, code := range openSubtitlesCodes {
+		if name == canonical || code == canonical {
+			spellings = append(spellings, name, code)
+		}
+	}
+	for _, a := range spellings {
 		p.aliases[a] = true
 		if len(a) > 3 {
 			p.names[a] = true
@@ -95,9 +103,13 @@ func (p preference) inFreeText(text string) bool {
 }
 
 func (p preference) inFileName(stem string) bool {
-	for _, tag := range languageTags(stem) {
-		if p.namesTag(tag) {
+	tags := languageTags(stem)
+	for i := len(tags) - 1; i >= 0; i-- {
+		if p.namesTag(tags[i]) {
 			return true
+		}
+		if slices.ContainsFunc(subWords(tags[i]), isKnownLanguage) {
+			return false
 		}
 	}
 	return false
