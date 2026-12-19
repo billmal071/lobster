@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // providerMatch pairs a host substring with the lobster provider name key.
@@ -110,7 +112,7 @@ func (c *Catalog) LivePlaylists(includeUntrusted bool) []string {
 
 // The catalog is remote data, so it must never name a local file or a non-http(s) source.
 func remotePlaylistURL(raw string) (string, bool) {
-	if strings.IndexFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+	if strings.IndexFunc(raw, isHiddenOrInvalidRune) >= 0 {
 		return "", false
 	}
 	u, err := url.Parse(raw)
@@ -121,6 +123,10 @@ func remotePlaylistURL(raw string) (string, bool) {
 		return "", false
 	}
 	return u.Scheme + raw[len(u.Scheme):], true
+}
+
+func isHiddenOrInvalidRune(r rune) bool {
+	return r == utf8.RuneError || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func isPlaylistURL(rawURL string) bool {
