@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestNewLiveTVWithLocalReadsOnlyTheNamedLocalFiles(t *testing.T) {
+func TestNewLiveTVWithConfiguredReadsOnlyConfiguredLocalFiles(t *testing.T) {
 	dir := t.TempDir()
 	mine := filepath.Join(dir, "mine.m3u")
 	writeFile(t, mine, "#EXTM3U\n#EXTINF:-1,Mine\nhttp://example.invalid/1.m3u8\n")
@@ -15,7 +15,7 @@ func TestNewLiveTVWithLocalReadsOnlyTheNamedLocalFiles(t *testing.T) {
 	writeFile(t, other, "#EXTM3U\n#EXTINF:-1,Secret\nhttp://example.invalid/2.m3u8\n")
 	fileURL := "file://" + filepath.ToSlash(other)
 
-	p := NewLiveTVWithLocal([]string{mine, other, fileURL}, []string{mine})
+	p := NewLiveTVWithConfigured([]string{mine, other, fileURL}, []string{mine})
 	if err := p.LoadContext(context.Background()); err != nil {
 		t.Fatalf("LoadContext: %v", err)
 	}

@@ -105,7 +105,7 @@ func configuredLiveSources() []string {
 }
 
 func newLiveTV(sources []string) *provider.LiveTV {
-	return provider.NewLiveTVWithLocal(sources, configuredLiveSources())
+	return provider.NewLiveTVWithConfigured(sources, configuredLiveSources())
 }
 
 func sharedHealth() *resolver.HealthStore {

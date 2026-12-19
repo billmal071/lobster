@@ -1,0 +1,212 @@
+package provider
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+const publicTestPlaylist = "#EXTM3U\n#EXTINF:-1,Public\nhttp://example.invalid/1.m3u8\n"
+
+func TestNewLiveTVWithConfiguredRefusesUnconfiguredLoopbackPlaylist(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	src := srv.URL + "/list.m3u"
+
+	p := NewLiveTVWithConfigured([]string{src}, nil)
+	if err := p.LoadContext(context.Background()); err == nil {
+		t.Fatalf("LoadContext loaded catalog playlist %s on loopback, want it refused", src)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("loopback server got %d requests, want 0", n)
+	}
+}
+
+func TestNewLiveTVWithConfiguredFetchesConfiguredLoopbackPlaylist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	src := srv.URL + "/list.m3u"
+
+	p := NewLiveTVWithConfigured([]string{src}, []string{src})
+	if err := p.LoadContext(context.Background()); err != nil {
+		t.Fatalf("LoadContext on a configured LAN playlist: %v", err)
+	}
+	if got := len(p.AllChannels()); got != 1 {
+		t.Fatalf("channels = %d, want 1", got)
+	}
+}
+
+type fakeResolver map[string][]string
+
+func (f fakeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	ips, ok := f[host]
+	if !ok {
+		return nil, errors.New("no such host " + host)
+	}
+	var out []net.IPAddr
+	for _, s := range ips {
+		out = append(out, net.IPAddr{IP: net.ParseIP(s)})
+	}
+	return out, nil
+}
+
+type recordingDialer struct {
+	target string
+	mu     sync.Mutex
+	addrs  []string
+}
+
+func (d *recordingDialer) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d.mu.Lock()
+	d.addrs = append(d.addrs, addr)
+	d.mu.Unlock()
+	var nd net.Dialer
+	return nd.DialContext(ctx, network, d.target)
+}
+
+func (d *recordingDialer) dialed() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.addrs...)
+}
+
+func newGuardedTestClient(t *testing.T, h http.Handler, res fakeResolver, proxy func(*http.Request) (*url.URL, error)) (*http.Client, *recordingDialer) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	d := &recordingDialer{target: srv.Listener.Addr().String()}
+	if proxy == nil {
+		proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	}
+	g := &publicOnlyDialer{resolver: res, dial: d.dial, proxyFor: proxy}
+	return liveTVHTTPClient(tls.VersionTLS13, g), d
+}
+
+var guardTestResolver = fakeResolver{
+	"pub.example":      {"93.184.216.34"},
+	"pub6.example":     {"2606:2800:220:1:248:1893:25c8:1946"},
+	"loop.example":     {"127.0.0.1"},
+	"loop6.example":    {"::1"},
+	"mapped.example":   {"::ffff:127.0.0.1"},
+	"ten.example":      {"10.0.0.5"},
+	"oneseven.example": {"172.16.3.4"},
+	"lan.example":      {"192.168.1.10"},
+	"ula.example":      {"fd00::1"},
+	"meta.example":     {"169.254.169.254"},
+	"ll6.example":      {"fe80::1"},
+	"cgnat.example":    {"100.64.0.1"},
+	"zero.example":     {"0.0.0.0"},
+	"zero6.example":    {"::"},
+	"mixed.example":    {"93.184.216.34", "10.0.0.5"},
+	"proxy.example":    {"127.0.0.1"},
+}
+
+func TestLiveTVPublicOnlyClientRefusesNonPublicAddresses(t *testing.T) {
+	for _, host := range []string{
+		"loop.example", "loop6.example", "mapped.example",
+		"ten.example", "oneseven.example", "lan.example", "ula.example",
+		"meta.example", "ll6.example", "cgnat.example",
+		"zero.example", "zero6.example", "mixed.example",
+		"127.0.0.1", "[::1]", "10.1.2.3", "169.254.169.254",
+	} {
+		c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(publicTestPlaylist))
+		}), guardTestResolver, nil)
+		resp, err := c.Get("http://" + host + "/list.m3u")
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("GET %s succeeded, want it refused", host)
+			continue
+		}
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("GET %s dialed %v, want no dial", host, got)
+		}
+	}
+}
+
+func TestLiveTVPublicOnlyClientFetchesPublicHosts(t *testing.T) {
+	for _, tc := range []struct{ host, dialed string }{
+		{"pub.example", "93.184.216.34:80"},
+		{"pub6.example", "[2606:2800:220:1:248:1893:25c8:1946]:80"},
+		{"93.184.216.34", "93.184.216.34:80"},
+	} {
+		c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(publicTestPlaylist))
+		}), guardTestResolver, nil)
+		resp, err := c.Get("http://" + tc.host + "/list.m3u")
+		if err != nil {
+			t.Errorf("GET %s: %v", tc.host, err)
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", tc.host, resp.StatusCode)
+		}
+		if got := d.dialed(); len(got) != 1 || got[0] != tc.dialed {
+			t.Errorf("GET %s dialed %v, want [%s]", tc.host, got, tc.dialed)
+		}
+	}
+}
+
+func TestLiveTVPublicOnlyClientRefusesRedirectToPrivateHost(t *testing.T) {
+	c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "pub.example" {
+			http.Redirect(w, r, "http://lan.example/list.m3u", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}), guardTestResolver, nil)
+	resp, err := c.Get("http://pub.example/list.m3u")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("redirect to lan.example was followed, want it refused")
+	}
+	if got := d.dialed(); len(got) != 1 || got[0] != "93.184.216.34:80" {
+		t.Fatalf("dialed %v, want only the public host", got)
+	}
+}
+
+func TestLiveTVPublicOnlyClientChecksTargetBehindEnvProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	})
+
+	c, d := newGuardedTestClient(t, h, guardTestResolver, proxy)
+	resp, err := c.Get("http://pub.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET via proxy: %v", err)
+	}
+	resp.Body.Close()
+	if got := d.dialed(); len(got) != 1 || got[0] != "proxy.example:3128" {
+		t.Fatalf("dialed %v, want the proxy", got)
+	}
+
+	c, d = newGuardedTestClient(t, h, guardTestResolver, proxy)
+	resp, err = c.Get("http://lan.example/list.m3u")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("GET lan.example via proxy succeeded, want it refused")
+	}
+	if !strings.Contains(err.Error(), "lan.example") {
+		t.Errorf("error %q does not name the refused host", err)
+	}
+	if got := d.dialed(); len(got) != 0 {
+		t.Fatalf("dialed %v, want no dial", got)
+	}
+}

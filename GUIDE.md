@@ -574,7 +574,7 @@ naming the value you typed.
 
 ### TBCPL catalog feed
 
-Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. The catalog is cached for 12 hours with an embedded offline snapshot as a fallback. Only `http://` and `https://` playlist URLs with a host and no user name are taken from the catalog's live-TV entries; an entry naming a local file or any other scheme is ignored, and only the playlists you list under `[live_tv]` are ever read from disk.
+Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. The catalog is cached for 12 hours with an embedded offline snapshot as a fallback. Only `http://` and `https://` playlist URLs with a host and no user name are taken from the catalog's live-TV entries; an entry naming a local file or any other scheme is ignored. A catalog playlist is fetched only from a public address: one that resolves, directly, after a redirect or behind an environment proxy, to a loopback, private, link-local, CGNAT or unspecified address is refused. Only the playlists you list under `[live_tv]` are ever read from disk or fetched from a local-network address.
 
 ```toml
 # Participate in the TBCPL catalog feed (default: true)
