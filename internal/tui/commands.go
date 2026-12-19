@@ -189,19 +189,24 @@ func queueDownloadCmd(mgr *dlmanager.Manager, d *store.Download) tea.Cmd {
 	}
 }
 
-// queueSeasonCmd queues all episodes in a season for download.
+// queueSeasonCmd queues all episodes in a season for download, carrying on
+// past episodes the queue refuses and reporting them as skipped.
 func queueSeasonCmd(mgr *dlmanager.Manager, downloads []*store.Download) tea.Cmd {
 	return func() tea.Msg {
+		var skipped []error
 		for _, d := range downloads {
 			if _, err := mgr.Queue(d); err != nil {
-				return errMsg{err}
+				skipped = append(skipped, err)
 			}
+		}
+		if len(skipped) > 0 && len(skipped) == len(downloads) {
+			return errMsg{fmt.Errorf("queued none of %d episodes, skipped %d: %w", len(downloads), len(skipped), skipped[0])}
 		}
 		title := "Unknown"
 		if len(downloads) > 0 {
 			title = downloads[0].MediaTitle
 		}
-		return downloadBatchQueuedMsg{count: len(downloads), title: title}
+		return downloadBatchQueuedMsg{count: len(downloads) - len(skipped), title: title, skipped: skipped}
 	}
 }
 
