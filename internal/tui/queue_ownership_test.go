@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"lobster/internal/dlmanager"
 	"lobster/internal/dlmanager/engine"
 	"lobster/internal/dlmanager/store"
@@ -63,6 +64,24 @@ func TestQueueSeasonReportsAnErrorWhenNothingQueued(t *testing.T) {
 	e, ok := msg.(errMsg)
 	if !ok || !errors.Is(e.err, store.ErrDestinationOwned) {
 		t.Fatalf("msg = %#v, want errMsg with ErrDestinationOwned", msg)
+	}
+}
+
+func TestAllRefusedSeasonReplacesTheEarlierQueuedToast(t *testing.T) {
+	mgr := newQueueOnlyManager(t)
+	dir := t.TempDir()
+	season := func() []*store.Download { return []*store.Download{episode(dir, "E01"), episode(dir, "E02")} }
+
+	var m tea.Model = AppModel{activeTab: tabDownloads}
+	m, _ = m.Update(queueSeasonCmd(mgr, season())())
+	if !strings.Contains(m.(AppModel).toast, "Queued 2 episodes") {
+		t.Fatalf("first toast = %q", m.(AppModel).toast)
+	}
+
+	m, _ = m.Update(queueSeasonCmd(mgr, season())())
+	got := m.(AppModel)
+	if got.toast != "" || !errors.Is(got.err, store.ErrDestinationOwned) {
+		t.Fatalf("toast = %q, err = %v; want the refusal shown instead of the earlier toast", got.toast, got.err)
 	}
 }
 
