@@ -574,7 +574,7 @@ naming the value you typed.
 
 ### TBCPL catalog feed
 
-Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. The catalog is cached for 12 hours with an embedded offline snapshot as a fallback.
+Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. Lobster reads the list from tbcpl.lol and caches it for 12 hours. Fetching one list takes at most 8 seconds. With `tbcpl_region` set, the region list is fetched after the global one in its own 8-second window, so a refresh can take up to 16 seconds. `channels` and a live `play --ref` also cap it at their 15-second load budget, which the refresh shares with loading the playlists. A response counts as a list only if it is an HTTP 200, is not an HTML page, is at most 1 MiB, parses as JSON and names at least one site; anything else is a failed refresh and is never cached. If the refresh fails, a cached list up to 30 days old is used. An older cache is set aside for the snapshot built into lobster, with one warning on stderr: `TBCPL list is N days old; refresh failed: …`. `lobster channels` reports the same event as a `tbcpl_list_outdated` entry, with `cache_age_days` and a message naming the refresh error, in a top-level `warnings` array (inside `error` when the command fails); a live `play --ref` that fails with `not_configured` or `no_results` carries it inside `error` too.
 
 ```toml
 # Participate in the TBCPL catalog feed (default: true)
@@ -591,7 +591,7 @@ tbcpl_include_untrusted = false
 ```
 
 - `tbcpl_feed` — master switch for the feature. When `false`, lobster skips fetching the catalog entirely and none of the TBCPL-derived behavior (mirror refresh, fallback embeds, live-TV feed) is active.
-- `tbcpl_region` — set to one of the values above to overlay that country's sites on top of the global list. Leave blank for the global list only.
+- `tbcpl_region` — set to one of the values above to overlay that country's sites on top of the global list. Leave blank for the global list only. A value that is not 1 to 32 capital letters A-Z is ignored with a warning, and the global list is used.
 - `tbcpl_include_untrusted` — by default only sites TBCPL flags as "trusted" participate in the generic TMDB-id embed fallback and the live-TV/IPTV feed. Set to `true` to widen that pool to all listed sites (lower confidence, more coverage).
 
 ### TMDB key for title search
