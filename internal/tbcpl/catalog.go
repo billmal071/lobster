@@ -38,15 +38,23 @@ type rawCatalog struct {
 	} `json:"categories"`
 }
 
-// Parse turns TBCPL links.json bytes into a flattened Catalog.
+// Parse turns TBCPL links.json bytes into a flattened Catalog. A URL listed
+// twice in one category keeps its first entry.
 func Parse(data []byte) (*Catalog, error) {
 	var raw rawCatalog
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
 	c := &Catalog{}
+	type key struct{ category, url string }
+	seen := map[key]bool{}
 	for _, cat := range raw.Categories {
 		for _, s := range cat.Sites {
+			k := key{cat.ID, s.URL}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
 			c.Sites = append(c.Sites, Site{
 				Name:     s.Name,
 				URL:      s.URL,
