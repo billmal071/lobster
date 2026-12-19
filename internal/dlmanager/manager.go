@@ -78,7 +78,7 @@ type attempt struct {
 	done   chan struct{}
 }
 
-// ErrStillStopping is returned by Remove when a download's worker has not stopped in time.
+// ErrStillStopping is returned by Remove and Retry while a download's worker has not stopped.
 var ErrStillStopping = errors.New("download is still stopping")
 
 // New creates a Manager. Call Start to begin processing.
@@ -195,8 +195,14 @@ func (m *Manager) stopLocked(id int) {
 
 // Retry re-queues a failed download for another attempt, with its stream
 // cleared so it is resolved again. It returns a *store.DestinationOwnedError
-// while another unfinished download owns the output path.
+// while another unfinished download owns the output path, and ErrStillStopping
+// while an earlier attempt at it has not stopped.
 func (m *Manager) Retry(id int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, running := m.active[id]; running {
+		return fmt.Errorf("download %d: %w; try again", id, ErrStillStopping)
+	}
 	if err := m.store.RetryDownload(id); err != nil {
 		return err
 	}

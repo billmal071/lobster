@@ -169,3 +169,25 @@ func TestAClaimStoppedBeforeItsWorkerStartsDoesNotStart(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryWaitsUntilTheCancelledAttemptHasStopped(t *testing.T) {
+	mgr, eng, id, done := startGated(t, nil)
+	if err := mgr.Cancel(id); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.Retry(id); !errors.Is(err, ErrStillStopping) {
+		t.Fatalf("Retry while the cancelled attempt runs = %v, want ErrStillStopping", err)
+	}
+	requireStatus(t, mgr, id, "failed")
+	if again, err := mgr.Store().ClaimNextQueued(); err != nil || again != nil {
+		t.Fatalf("claim after a refused Retry = %+v, %v; want nothing to claim", again, err)
+	}
+
+	close(eng.release)
+	waitFor(t, done, "the cancelled attempt")
+	if err := mgr.Retry(id); err != nil {
+		t.Fatalf("Retry after the attempt stopped = %v", err)
+	}
+	requireStatus(t, mgr, id, "queued")
+}
