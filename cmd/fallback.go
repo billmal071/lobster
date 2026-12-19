@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -29,6 +31,12 @@ var (
 	tbcplCatOnce sync.Once
 	tbcplCatVal  *tbcpl.Catalog
 )
+
+var tbcplWarnOut io.Writer = os.Stderr
+
+func tbcplWarnf(format string, args ...any) {
+	fmt.Fprintf(tbcplWarnOut, "warning: "+format+"\n", args...)
+}
 
 // tbcplCatalog loads the TBCPL catalog once per process, or nil if disabled,
 // under no deadline of its own. The interactive paths (newProvider,
@@ -59,7 +67,7 @@ func tbcplCatalogContext(ctx context.Context) *tbcpl.Catalog {
 		if err != nil {
 			return
 		}
-		cl := tbcpl.NewClient(cache, 12*time.Hour, debugf)
+		cl := tbcpl.NewClient(cache, 12*time.Hour, debugf, tbcplWarnf)
 		region := ""
 		if cfg != nil {
 			region = cfg.TBCPLRegion
@@ -78,10 +86,7 @@ func liveTVSources() []string { return liveTVSourcesContext(context.Background()
 // bounds the playlist load, so the deadline they advertise covers discovering
 // the sources as well as loading them.
 func liveTVSourcesContext(ctx context.Context) []string {
-	var sources []string
-	if cfg != nil {
-		sources = cfg.LiveTV.Sources()
-	}
+	sources := configuredLiveSources()
 	cat := tbcplCatalogContext(ctx)
 	if cat == nil {
 		return sources
@@ -98,6 +103,17 @@ func liveTVSourcesContext(ctx context.Context) []string {
 		}
 	}
 	return sources
+}
+
+func configuredLiveSources() []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.LiveTV.Sources()
+}
+
+func newLiveTV(sources []string) *provider.LiveTV {
+	return provider.NewLiveTVWithLocal(sources, configuredLiveSources())
 }
 
 func sharedHealth() *resolver.HealthStore {

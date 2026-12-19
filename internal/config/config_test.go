@@ -295,8 +295,8 @@ func TestTBCPLCachePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TBCPLCachePath: %v", err)
 	}
-	if filepath.Base(p) != "tbcpl-cache.json" {
-		t.Errorf("cache path base = %q, want tbcpl-cache.json", filepath.Base(p))
+	if filepath.Base(p) != "tbcpl-cache-v2.json" {
+		t.Errorf("cache path base = %q, want tbcpl-cache-v2.json", filepath.Base(p))
 	}
 }
 
