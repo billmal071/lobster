@@ -29,6 +29,9 @@ var ErrNotPaused = errors.New("only a paused download can be resumed")
 // ErrNotFailed is returned when retrying a download that has not failed.
 var ErrNotFailed = errors.New("only a failed download can be retried")
 
+// ErrAttemptOver is returned when a worker attempt no longer owns its download's row.
+var ErrAttemptOver = errors.New("attempt no longer owns the download")
+
 // DestinationOwnedError reports that a download's output path already belongs to an unfinished download.
 type DestinationOwnedError struct {
 	Path       string

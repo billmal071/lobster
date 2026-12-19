@@ -35,6 +35,7 @@ type Download struct {
 	DoneBytes     int64
 	TotalSegments int
 	DoneSegments  int
+	Attempt       int // set only by ClaimNextQueued
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS downloads (
     done_bytes     INTEGER DEFAULT 0,
     total_segments INTEGER DEFAULT 0,
     done_segments  INTEGER DEFAULT 0,
+    attempt        INTEGER NOT NULL DEFAULT 0,
     created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at     DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -158,6 +160,7 @@ func migrate(db *sql.DB) error {
 		{"user_agent", "ALTER TABLE downloads ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''"},
 		{"from_catalogue", "ALTER TABLE downloads ADD COLUMN from_catalogue INTEGER NOT NULL DEFAULT 0"},
 		{"output_key", "ALTER TABLE downloads ADD COLUMN output_key TEXT NOT NULL DEFAULT ''"},
+		{"attempt", "ALTER TABLE downloads ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0"},
 	} {
 		has, err := hasColumn(db, "downloads", col.name)
 		if err != nil {
@@ -543,8 +546,9 @@ func (s *Store) NextQueued() (*Download, error) {
 	return d, nil
 }
 
-// ClaimNextQueued atomically finds the oldest queued download and sets its
-// status to "downloading", returning it. Returns nil if no queued work exists.
+// ClaimNextQueued atomically finds the oldest queued download, sets its
+// status to "downloading" and starts a new attempt at it, returning it with
+// that attempt. Returns nil if no queued work exists.
 func (s *Store) ClaimNextQueued() (*Download, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -557,7 +561,7 @@ func (s *Store) ClaimNextQueued() (*Download, error) {
 		SELECT id, title, media_title, media_type, year, from_catalogue, season, episode,
 			media_id, episode_id, stream_url, stream_type, referer, user_agent,
 			output_path, subtitle_url, status, error,
-			total_bytes, done_bytes, total_segments, done_segments,
+			total_bytes, done_bytes, total_segments, done_segments, attempt,
 			created_at, updated_at
 		FROM downloads WHERE status = 'queued'
 		ORDER BY created_at ASC LIMIT 1`,
@@ -565,7 +569,7 @@ func (s *Store) ClaimNextQueued() (*Download, error) {
 		&d.ID, &d.Title, &d.MediaTitle, &d.MediaType, &d.Year, &d.FromCatalogue, &d.Season, &d.Episode,
 		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent,
 		&d.OutputPath, &d.SubtitleURL, &d.Status, &d.Error,
-		&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments,
+		&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments, &d.Attempt,
 		&d.CreatedAt, &d.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -575,7 +579,8 @@ func (s *Store) ClaimNextQueued() (*Download, error) {
 		return nil, fmt.Errorf("claiming next queued: %w", err)
 	}
 
-	_, err = tx.Exec(`UPDATE downloads SET status = 'downloading', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, d.ID)
+	d.Attempt++
+	_, err = tx.Exec(`UPDATE downloads SET status = 'downloading', attempt = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, d.Attempt, d.ID)
 	if err != nil {
 		return nil, fmt.Errorf("updating claimed download: %w", err)
 	}
@@ -586,4 +591,30 @@ func (s *Store) ClaimNextQueued() (*Download, error) {
 
 	d.Status = "downloading"
 	return d, nil
+}
+
+// FinishAttempt records a worker attempt's outcome. It changes the row only
+// while that attempt is the latest claim and the download is still
+// downloading, and returns ErrAttemptOver otherwise.
+func (s *Store) FinishAttempt(id, attempt int, status, errMsg string) error {
+	res, err := s.db.Exec(`UPDATE downloads SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND attempt = ? AND status = 'downloading'`, status, errMsg, id, attempt)
+	if err != nil {
+		return fmt.Errorf("recording download %d %s: %w", id, status, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return fmt.Errorf("download %d attempt %d: %w", id, attempt, ErrAttemptOver)
+}
+
+// AttemptIsCurrent reports whether attempt is the latest claim of a download
+// that is still downloading.
+func (s *Store) AttemptIsCurrent(id, attempt int) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM downloads WHERE id = ? AND attempt = ? AND status = 'downloading'`, id, attempt).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("checking download %d attempt: %w", id, err)
+	}
+	return n > 0, nil
 }
