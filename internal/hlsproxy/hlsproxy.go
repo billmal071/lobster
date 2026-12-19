@@ -174,7 +174,7 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 	payload := stripPNG(body)
 	contentType := "video/mp2t"
 	if isPlaylist(body) {
-		payload = p.rewritePlaylist(body, upstream)
+		payload = p.rewritePlaylist(body, resp.Request.URL.String())
 		contentType = "application/vnd.apple.mpegurl"
 	}
 	w.Header().Set("Content-Type", contentType)
@@ -225,9 +225,9 @@ func pngPayload(chunks []byte) ([]byte, bool) {
 	return nil, false
 }
 
-// rewritePlaylist resolves every child URI relative to the playlist's own URL
-// and points it back at the proxy, so segments and sub-playlists are fetched
-// (and de-obfuscated) through this proxy too.
+// rewritePlaylist resolves every child URI against the URL that served the
+// playlist, after redirects, and points it back at the proxy, so segments and
+// sub-playlists are fetched (and de-obfuscated) through this proxy too.
 func (p *Proxy) rewritePlaylist(body []byte, playlistURL string) []byte {
 	base, err := url.Parse(playlistURL)
 	if err != nil {
