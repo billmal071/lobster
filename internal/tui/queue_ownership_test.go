@@ -65,3 +65,18 @@ func TestQueueSeasonReportsAnErrorWhenNothingQueued(t *testing.T) {
 		t.Fatalf("msg = %#v, want errMsg with ErrDestinationOwned", msg)
 	}
 }
+
+func TestQueueSeasonReportsTheSkippedCountWhenEveryEpisodeIsRefused(t *testing.T) {
+	mgr := newQueueOnlyManager(t)
+	dir := t.TempDir()
+	for _, label := range []string{"E01", "E02"} {
+		if _, err := mgr.Queue(episode(dir, label)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msg := queueSeasonCmd(mgr, []*store.Download{episode(dir, "E01"), episode(dir, "E02")})()
+	e, ok := msg.(errMsg)
+	if !ok || !errors.Is(e.err, store.ErrDestinationOwned) || !strings.Contains(e.err.Error(), "skipped 2") {
+		t.Fatalf("msg = %#v, want errMsg reporting 2 skipped with ErrDestinationOwned", msg)
+	}
+}

@@ -200,7 +200,7 @@ func queueSeasonCmd(mgr *dlmanager.Manager, downloads []*store.Download) tea.Cmd
 			}
 		}
 		if len(skipped) > 0 && len(skipped) == len(downloads) {
-			return errMsg{skipped[0]}
+			return errMsg{fmt.Errorf("queued none of %d episodes, skipped %d: %w", len(downloads), len(skipped), skipped[0])}
 		}
 		title := "Unknown"
 		if len(downloads) > 0 {
