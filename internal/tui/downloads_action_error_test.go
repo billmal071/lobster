@@ -267,3 +267,26 @@ func TestPauseOnAFinishedRowKeepsTheDownloadActionError(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadActionResultFromAnEarlierVisitShowsNoError(t *testing.T) {
+	mgr := newIdleManager(t)
+	a := queueDownload(t, mgr, "A")
+	m := downloadsTab(t, mgr)
+	stale := vanish(t, mgr, a)
+	m, remove := m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("5")})
+	m, _ = m.Update(remove())
+	if view := m.View(); strings.Contains(view, stale) {
+		t.Fatalf("a result from an earlier Downloads visit brought back its error %q:\n%s", stale, view)
+	}
+
+	b := queueDownload(t, mgr, "B")
+	m, _ = m.Update(m.(AppModel).downloadsModel.Init()())
+	current := vanish(t, mgr, b)
+	m = press(m, "backspace")
+	if view := m.View(); !strings.Contains(view, current) {
+		t.Fatalf("a result from the current visit does not show its error %q:\n%s", current, view)
+	}
+}

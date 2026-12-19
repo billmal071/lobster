@@ -443,6 +443,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case downloads.ActionResult:
+		if msg.Visit != m.downloadsModel.Visit() {
+			break
+		}
 		m.dlActionErr = msg.Err
 		if msg.Err != nil && m.activeTab == tabDownloads {
 			m.toast = ""

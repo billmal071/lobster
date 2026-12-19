@@ -18,6 +18,7 @@ type Model struct {
 	width     int
 	height    int
 	focused   bool
+	visit     int
 }
 
 // New creates a new Downloads tab model.
@@ -40,9 +41,17 @@ func (m *Model) SetSize(w, h int) {
 	m.height = h
 }
 
-// SetFocused sets whether this tab is active.
+// SetFocused sets whether this tab is active. Focusing it starts a new visit.
 func (m *Model) SetFocused(focused bool) {
+	if focused {
+		m.visit++
+	}
 	m.focused = focused
+}
+
+// Visit identifies the current visit to the tab, as carried in ActionResult.
+func (m Model) Visit() int {
+	return m.visit
 }
 
 // UpdateProgress applies a progress update from the download manager.
@@ -153,9 +162,10 @@ func (m *Model) removeSelected() tea.Cmd {
 }
 
 func (m *Model) act(action func() error) tea.Cmd {
+	visit := m.visit
 	return func() tea.Msg {
 		err := action()
-		return ActionResult{Downloads: m.loadDownloads(), Err: err}
+		return ActionResult{Downloads: m.loadDownloads(), Err: err, Visit: visit}
 	}
 }
 
@@ -181,10 +191,12 @@ func (m *Model) loadDownloads() []store.Download {
 }
 
 // ActionResult carries the download list after a pause, resume, cancel, retry
-// or remove, and the error the manager returned for that action, if any.
+// or remove, the error the manager returned for that action, if any, and the
+// tab visit the action was issued in.
 type ActionResult struct {
 	Downloads []store.Download
 	Err       error
+	Visit     int
 }
 
 // refreshedMsg carries an updated download list.
