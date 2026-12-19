@@ -156,36 +156,40 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	return owned, nil
 }
 
-func backfillDestinationKeys(db *sql.DB) error {
-	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
+func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
+	rows, err := db.Query(`SELECT id, output_path, status FROM downloads WHERE output_key = ''`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	type row struct {
-		id   int
-		path string
+		id     int
+		path   string
+		status string
 	}
 	var pending []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.path); err != nil {
+		if err := rows.Scan(&r.id, &r.path, &r.status); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		pending = append(pending, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	for _, r := range pending {
-		key, err := DestinationKey(r.path)
-		if err != nil {
+		key, keyErr := DestinationKey(r.path)
+		if keyErr != nil {
+			if unkeyed == nil && r.status != "completed" && !errors.Is(keyErr, ErrNoDestination) {
+				unkeyed = fmt.Errorf("cannot check download #%d's output path %s; fix its access or remove the download: %w", r.id, r.path, keyErr)
+			}
 			continue
 		}
 		if _, err := db.Exec(`UPDATE downloads SET output_key = ? WHERE id = ? AND output_key = ''`, key, r.id); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return unkeyed, nil
 }

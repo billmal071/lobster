@@ -116,6 +116,8 @@ first. A failed or cancelled download keeps its file, because Retry can still
 run it; remove it from the queue (Backspace in the Downloads tab) to free the
 file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
+While an unfinished download from an older release has a path lobster cannot
+read, the queue refuses new downloads and names it; fix its access or remove it.
 
 ## Watch History
 

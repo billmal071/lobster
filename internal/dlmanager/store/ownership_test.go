@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -556,5 +557,96 @@ func TestDestinationKeyRefusesASymlinkCycle(t *testing.T) {
 	symlinkOrSkip(t, a, b)
 	if key, err := DestinationKey(filepath.Join(a, "Movie.mkv")); err == nil {
 		t.Fatalf("key = %q, want an error for a symlink cycle", key)
+	}
+}
+
+func TestInsertRefusesWhileAnUnfinishedLegacyRowCannotBeKeyed(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "downloads.db")
+	real := filepath.Join(dir, "real")
+	private := filepath.Join(dir, "private")
+	for _, d := range []string{real, private} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlinkOrSkip(t, real, filepath.Join(private, "link"))
+	legacy := filepath.Join(private, "link", "Movie.mkv")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(previousReleaseSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
+		VALUES ('Old', 'Old', 'movie', ?, 'paused')`, legacy); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(private, 0755) })
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var legacyID int
+	if err := s.db.QueryRow(`SELECT id FROM downloads WHERE output_path = ?`, legacy).Scan(&legacyID); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.ListDownloads()
+	want := fmt.Sprintf("#%d", legacyID)
+	if _, err := s.InsertDownload(downloadAt(filepath.Join(real, "Movie.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
+	}
+	after, _ := s.ListDownloads()
+	if len(after) != len(before) {
+		t.Fatalf("rows = %d, want %d: the new download must not be stored", len(after), len(before))
+	}
+}
+
+func TestInsertIgnoresACompletedLegacyRowThatCannotBeKeyed(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "downloads.db")
+	private := filepath.Join(dir, "private")
+	if err := os.MkdirAll(filepath.Join(private, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(previousReleaseSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
+		VALUES ('Old', 'Old', 'movie', ?, 'completed'), ('Blank', 'Blank', 'movie', '', 'paused')`, filepath.Join(private, "sub", "Movie.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(private, 0755) })
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "Movie.mkv"))); err != nil {
+		t.Fatalf("insert: %v", err)
 	}
 }
