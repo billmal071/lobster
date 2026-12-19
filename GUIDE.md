@@ -112,7 +112,10 @@ When downloading TV episodes, lobster offers batch options:
 The TUI's download queue refuses a file that another download in it has not
 completed yet. Spellings of one file count as the
 same file: letter case, symlinked folders and relative paths are resolved
-first. A failed or cancelled download keeps its file, because Retry can still
+first. That resolution is stored with the download and not repeated, so
+pointing a symlink elsewhere afterwards does not change which file the
+download is counted as owning. A
+failed or cancelled download keeps its file, because Retry can still
 run it; remove it from the queue (Backspace in the Downloads tab) to free the
 file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
