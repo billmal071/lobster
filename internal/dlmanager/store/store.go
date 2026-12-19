@@ -295,7 +295,7 @@ func (s *Store) GetDownload(id int) (*Download, error) {
 		&d.CreatedAt, &d.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("download %d not found", id)
+		return nil, fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("getting download: %w", err)
@@ -344,7 +344,7 @@ func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -359,7 +359,7 @@ func (s *Store) UpdateProgress(id int, doneBytes int64, doneSegments int) error 
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -374,7 +374,7 @@ func (s *Store) UpdateStreamInfo(id int, streamURL, streamType, referer, userAge
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
@@ -387,7 +387,7 @@ func (s *Store) DeleteDownload(id int) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	return nil
 }
