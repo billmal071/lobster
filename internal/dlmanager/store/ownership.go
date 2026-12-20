@@ -156,6 +156,8 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	return owned, nil
 }
 
+var keyLegacyDestination = DestinationKey
+
 func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 	rows, err := db.Query(`SELECT id, output_path, status FROM downloads WHERE output_key = ''`)
 	if err != nil {
@@ -180,9 +182,16 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 		return nil, err
 	}
 	for _, r := range pending {
-		key, keyErr := DestinationKey(r.path)
+		key, keyErr := keyLegacyDestination(r.path)
 		if keyErr != nil {
-			if unkeyed == nil && r.status != "completed" && !errors.Is(keyErr, ErrNoDestination) {
+			if unkeyed != nil || r.status == "completed" || errors.Is(keyErr, ErrNoDestination) {
+				continue
+			}
+			unfinished, err := stillUnfinished(db, r.id)
+			if err != nil {
+				return nil, err
+			}
+			if unfinished {
 				unkeyed = fmt.Errorf("cannot check download #%d's output path %s; fix its access or remove the download: %w", r.id, r.path, keyErr)
 			}
 			continue
@@ -192,4 +201,16 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 		}
 	}
 	return unkeyed, nil
+}
+
+func stillUnfinished(db *sql.DB, id int) (bool, error) {
+	var status string
+	err := db.QueryRow(`SELECT status FROM downloads WHERE id = ?`, id).Scan(&status)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status != "completed", nil
 }
