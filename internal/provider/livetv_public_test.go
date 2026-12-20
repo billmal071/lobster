@@ -268,6 +268,38 @@ func TestLiveTVPublicOnlyClientMovesPastAStalledAddress(t *testing.T) {
 	resp.Body.Close()
 }
 
+func TestPublicOnlyDialGivesTheSecondAddressATurnWithinTheCallerBudget(t *testing.T) {
+	var second atomic.Bool
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		second.Store(true)
+		c1, c2 := net.Pipe()
+		t.Cleanup(func() { c1.Close(); c2.Close() })
+		return c1, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	budget := LiveLoadBudget / 30
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	start := time.Now()
+	conn, err := g.dialContext(ctx, "tcp", "two.example:80")
+	if err != nil {
+		t.Fatalf("dial with a black-holed first address and a %v budget: %v (second dialed: %v)", budget, err, second.Load())
+	}
+	conn.Close()
+	if took := time.Since(start); took >= budget {
+		t.Fatalf("dial took %v, want under the %v budget", took, budget)
+	}
+}
+
 func TestNewLiveTVWithConfiguredMatchesSchemeAndHostCaseInsensitively(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(publicTestPlaylist))
