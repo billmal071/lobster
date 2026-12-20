@@ -268,7 +268,7 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row and was not stopped.
+// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row and was not stopped. When the manager is stopped, an attempt that still owns its downloading row leaves it paused.
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancel(m.ctx)
 	job := &attempt{cancel: dlCancel, done: make(chan struct{})}
@@ -284,6 +284,9 @@ func (m *Manager) processDownload(dl *store.Download) {
 
 	defer func() {
 		dlCancel()
+		if m.ctx.Err() != nil {
+			m.store.FinishAttempt(dl.ID, dl.Attempt, "paused", "")
+		}
 		m.mu.Lock()
 		if m.active[dl.ID] == job {
 			delete(m.active, dl.ID)
@@ -357,6 +360,8 @@ func (m *Manager) stillClaimed(dl *store.Download) bool {
 }
 
 func (m *Manager) finish(ctx context.Context, dl *store.Download, status, errMsg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if ctx.Err() != nil {
 		return
 	}
