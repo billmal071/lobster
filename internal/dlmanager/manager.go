@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lobster/internal/dlmanager/engine"
@@ -74,8 +75,9 @@ type Manager struct {
 }
 
 type attempt struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	stopped atomic.Bool
 }
 
 var errAttemptStopped = errors.New("download attempt stopped")
@@ -273,7 +275,8 @@ func (m *Manager) worker() {
 // processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row. A failure after the attempt was stopped, and a success after Pause, Cancel or Remove stopped it, are not recorded; when the manager is stopping, such an attempt leaves a downloading row it still owns paused.
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancelCause(m.ctx)
-	job := &attempt{cancel: func() { dlCancel(errAttemptStopped) }, done: make(chan struct{})}
+	job := &attempt{done: make(chan struct{})}
+	job.cancel = func() { job.stopped.Store(true); dlCancel(errAttemptStopped) }
 	m.mu.Lock()
 	if !m.stillClaimed(dl) {
 		m.mu.Unlock()
@@ -322,7 +325,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 			FromCatalogue: dl.FromCatalogue,
 		})
 		if err != nil {
-			m.finish(dlCtx, dl, "failed", err.Error())
+			m.finish(dlCtx, job, dl, "failed", err.Error())
 			return
 		}
 		dl.StreamURL = result.URL
@@ -334,7 +337,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 
 	if dl.StreamURL == "" {
 		errMsg := "no stream URL and no resolver configured"
-		m.finish(dlCtx, dl, "failed", errMsg)
+		m.finish(dlCtx, job, dl, "failed", errMsg)
 		return
 	}
 
@@ -349,11 +352,11 @@ func (m *Manager) processDownload(dl *store.Download) {
 	}
 
 	if dlErr != nil {
-		m.finish(dlCtx, dl, "failed", dlErr.Error())
+		m.finish(dlCtx, job, dl, "failed", dlErr.Error())
 		return
 	}
 
-	m.finish(dlCtx, dl, "completed", "")
+	m.finish(dlCtx, job, dl, "completed", "")
 }
 
 func (m *Manager) stillClaimed(dl *store.Download) bool {
@@ -361,10 +364,10 @@ func (m *Manager) stillClaimed(dl *store.Download) bool {
 	return err == nil && current
 }
 
-func (m *Manager) finish(ctx context.Context, dl *store.Download, status, errMsg string) {
+func (m *Manager) finish(ctx context.Context, job *attempt, dl *store.Download, status, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ctx.Err() != nil && (status != "completed" || errors.Is(context.Cause(ctx), errAttemptStopped)) {
+	if ctx.Err() != nil && (status != "completed" || job.stopped.Load()) {
 		m.parkIfStoppingLocked(dl)
 		return
 	}
