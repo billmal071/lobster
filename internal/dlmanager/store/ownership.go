@@ -52,8 +52,9 @@ func (e *DestinationOwnedError) Is(target error) bool { return target == ErrDest
 // the absolute path with filepath.EvalSymlinks applied to its longest existing
 // prefix and the missing rest appended, a ".." in that rest cancelling the
 // element before it. Only a missing element shortens the prefix. Any other
-// error, or a symlink that does not resolve, returns ErrUnresolvableDestination.
-// Windows cleans the path first, as its OS does.
+// resolution error, or a symlink that does not resolve, returns
+// ErrUnresolvableDestination; an os.Getwd error for a relative path is wrapped
+// without it. Windows cleans the path first, as its OS does.
 func DestinationKey(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", ErrNoDestination

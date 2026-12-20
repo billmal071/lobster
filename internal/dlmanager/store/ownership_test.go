@@ -458,6 +458,27 @@ func TestDestinationKeyResolvesARelativePathAgainstTheWorkingDirectory(t *testin
 	}
 }
 
+func TestDestinationKeyFollowsALongChainOfSymlinks(t *testing.T) {
+	for _, links := range []int{41, 45} {
+		t.Run(fmt.Sprint(links), func(t *testing.T) {
+			root := t.TempDir()
+			real := filepath.Join(root, "real")
+			if err := os.Mkdir(real, 0755); err != nil {
+				t.Fatal(err)
+			}
+			prev := "real"
+			for i := range links {
+				name := fmt.Sprintf("l%d", i)
+				symlinkOrSkip(t, prev, filepath.Join(root, name))
+				prev = name
+			}
+			if got, want := mustKey(t, filepath.Join(root, prev, "Movie.mkv")), mustKey(t, filepath.Join(real, "Movie.mkv")); got != want {
+				t.Fatalf("key through %d links = %q, want %q", links, got, want)
+			}
+		})
+	}
+}
+
 func TestSplitLastElementStopsAtTheRootAndSkipsTrailingSeparators(t *testing.T) {
 	cases := []struct {
 		in, parent, base string
@@ -720,9 +741,6 @@ func TestDestinationKeyRefusesADanglingSymlinkReachedThroughAParentSymlink(t *te
 }
 
 func TestDestinationKeyRefusesAFolderPathThroughAFile(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows reports a path through a file as not existing")
-	}
 	dir := t.TempDir()
 	file := filepath.Join(dir, "notes.txt")
 	if err := os.WriteFile(file, nil, 0644); err != nil {
@@ -730,6 +748,9 @@ func TestDestinationKeyRefusesAFolderPathThroughAFile(t *testing.T) {
 	}
 	sep := string(filepath.Separator)
 	requireUnresolvable(t, file+sep+"sub"+sep+"Movie.mkv")
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cleans notes.txt\\.. away before resolving, so that path is the folder's Movie.mkv")
+	}
 	requireUnresolvable(t, file+sep+".."+sep+"Movie.mkv")
 }
 
