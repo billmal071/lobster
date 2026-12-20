@@ -183,7 +183,7 @@ func queueDownloadCmd(mgr *dlmanager.Manager, d *store.Download) tea.Cmd {
 	return func() tea.Msg {
 		id, err := mgr.Queue(d)
 		if err != nil {
-			return errMsg{err}
+			return queueErrMsg{err}
 		}
 		return downloadQueuedMsg{downloadID: id, title: d.Title}
 	}
@@ -200,7 +200,7 @@ func queueSeasonCmd(mgr *dlmanager.Manager, downloads []*store.Download) tea.Cmd
 			}
 		}
 		if len(skipped) > 0 && len(skipped) == len(downloads) {
-			return errMsg{fmt.Errorf("queued none of %d episodes, skipped %d: %w", len(downloads), len(skipped), skipped[0])}
+			return queueErrMsg{fmt.Errorf("queued none of %d episodes, skipped %d: %w", len(downloads), len(skipped), skipped[0])}
 		}
 		title := "Unknown"
 		if len(downloads) > 0 {

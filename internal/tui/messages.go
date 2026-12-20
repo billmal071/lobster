@@ -10,6 +10,8 @@ type errMsg struct{ err error }
 
 func (e errMsg) Error() string { return e.err.Error() }
 
+type queueErrMsg struct{ err error }
+
 // resultsFetchedMsg is sent when a list of search/trending results is fetched.
 type resultsFetchedMsg []media.SearchResult
 
