@@ -32,6 +32,9 @@ var ErrNotFailed = errors.New("only a failed download can be retried")
 // ErrAttemptOver is returned when a worker attempt no longer owns its download's row.
 var ErrAttemptOver = errors.New("attempt no longer owns the download")
 
+// ErrUnresolvableDestination is returned when a download's output path cannot be resolved to one file.
+var ErrUnresolvableDestination = errors.New("cannot resolve output path")
+
 // DestinationOwnedError reports that a download's output path already belongs to an unfinished download.
 type DestinationOwnedError struct {
 	Path       string
@@ -45,13 +48,12 @@ func (e *DestinationOwnedError) Error() string {
 
 func (e *DestinationOwnedError) Is(target error) bool { return target == ErrDestinationOwned }
 
-// DestinationKey returns the lower-cased key under which a download owns path.
-// It applies ".." where the OS does: Windows cleans the path before following
-// symlinks; elsewhere filepath.EvalSymlinks resolves the longest existing
-// prefix of the path as written, and a ".." in the missing rest cancels the
-// element before it before resolving again. A symlink whose target is missing
-// is followed by its text, since the OS creates the target. A relative path is
-// taken from the working directory.
+// DestinationKey returns the lower-cased key under which a download owns path:
+// the absolute path with filepath.EvalSymlinks applied to its longest existing
+// prefix and the missing rest appended, a ".." in that rest cancelling the
+// element before it. Only a missing element shortens the prefix. Any other
+// error, or a symlink that does not resolve, returns ErrUnresolvableDestination.
+// Windows cleans the path first, as its OS does.
 func DestinationKey(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", ErrNoDestination
@@ -63,116 +65,43 @@ func DestinationKey(path string) (string, error) {
 		}
 		path = wd + string(filepath.Separator) + path
 	}
-	resolved, err := resolveExistingPrefix(path, 0)
+	if runtime.GOOS == "windows" {
+		path = filepath.Clean(path)
+	}
+	resolved, err := resolveExistingPrefix(path)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w %s: %w", ErrUnresolvableDestination, path, err)
 	}
 	return strings.ToLower(resolved), nil
 }
 
-const maxSymlinkHops = 40
-
-var errTooManySymlinks = errors.New("too many symlinks")
-
-func resolveExistingPrefix(path string, hops int) (string, error) {
-	if runtime.GOOS == "windows" {
-		path = filepath.Clean(path)
-	}
+func resolveExistingPrefix(path string) (string, error) {
 	prefix, rest := path, ""
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
-			links, err := countSymlinks(prefix, maxSymlinkHops-hops)
-			if err != nil {
-				return "", fmt.Errorf("resolving output path %s: %w", path, err)
-			}
-			hops += links
 			elems := pathElements(rest)
 			for i, elem := range elems {
-				if elem == ".." && i == 0 {
-					next := append([]string{filepath.Dir(resolved)}, elems[1:]...)
-					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)), hops)
-				}
-				if elem == ".." {
+				if elem == ".." && i > 0 {
 					next := append(append([]string{resolved}, elems[:i-1]...), elems[i+1:]...)
-					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)), hops)
+					return resolveExistingPrefix(strings.Join(next, string(filepath.Separator)))
 				}
 			}
 			return filepath.Join(resolved, rest), nil
 		}
-		if errors.Is(err, fs.ErrPermission) {
-			return "", fmt.Errorf("resolving output path: %w", err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if _, lerr := os.Lstat(prefix); lerr == nil {
+			return "", err
 		}
 		parent, base, ok := splitLastElement(prefix)
 		if !ok {
 			return filepath.Clean(path), nil
 		}
-		if target, isLink := danglingLinkTarget(prefix, parent); isLink {
-			if hops >= maxSymlinkHops {
-				return "", fmt.Errorf("resolving output path %s: %w", path, errTooManySymlinks)
-			}
-			return resolveExistingPrefix(target+string(filepath.Separator)+rest, hops+1)
-		}
 		rest = base + string(filepath.Separator) + rest
 		prefix = parent
 	}
-}
-
-func countSymlinks(path string, limit int) (int, error) {
-	vol := filepath.VolumeName(path)
-	dest := vol + string(filepath.Separator)
-	pending := pathElements(path[len(vol):])
-	links := 0
-	for len(pending) > 0 {
-		elem := pending[0]
-		pending = pending[1:]
-		if elem == ".." {
-			dest = filepath.Dir(dest)
-			continue
-		}
-		next := filepath.Join(dest, elem)
-		info, err := os.Lstat(next)
-		if err != nil {
-			return links, err
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			dest = next
-			continue
-		}
-		links++
-		if links > limit {
-			return links, errTooManySymlinks
-		}
-		target, err := os.Readlink(next)
-		if err != nil {
-			return links, err
-		}
-		targetVol := filepath.VolumeName(target)
-		if rooted := target[len(targetVol):]; rooted != "" && os.IsPathSeparator(rooted[0]) {
-			if targetVol == "" {
-				targetVol = filepath.VolumeName(dest)
-			}
-			dest = targetVol + string(filepath.Separator)
-			target = rooted
-		}
-		pending = append(pathElements(target), pending...)
-	}
-	return links, nil
-}
-
-func danglingLinkTarget(link, parent string) (string, bool) {
-	info, err := os.Lstat(link)
-	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
-		return "", false
-	}
-	target, err := os.Readlink(link)
-	if err != nil {
-		return "", false
-	}
-	if !filepath.IsAbs(target) {
-		target = parent + string(filepath.Separator) + target
-	}
-	return target, true
 }
 
 func splitLastElement(path string) (parent, base string, ok bool) {

@@ -495,58 +495,10 @@ func TestDestinationKeyFollowsASymlinkBeforeItsDotDotAfterAMissingDirectory(t *t
 	}
 }
 
-func TestDestinationKeyAcceptsDotDotAfterAnExistingFile(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "notes.txt")
-	if err := os.WriteFile(file, nil, 0644); err != nil {
-		t.Fatal(err)
-	}
-	sep := string(filepath.Separator)
-	if got, want := mustKey(t, file+sep+".."+sep+"Movie.mkv"), mustKey(t, filepath.Join(dir, "Movie.mkv")); got != want {
-		t.Fatalf("key = %q, want %q", got, want)
-	}
-}
-
 func TestDestinationKeySkipsDotBeforeDotDotAfterAMissingDirectory(t *testing.T) {
 	dir := t.TempDir()
 	sep := string(filepath.Separator)
 	if got, want := mustKey(t, dir+sep+"missing"+sep+"."+sep+".."+sep+"Movie.mkv"), mustKey(t, filepath.Join(dir, "Movie.mkv")); got != want {
-		t.Fatalf("key = %q, want %q", got, want)
-	}
-}
-
-func TestDestinationKeyFollowsADanglingSymlinkToTheFileTheOSCreates(t *testing.T) {
-	root := t.TempDir()
-	real := filepath.Join(root, "real")
-	dir := filepath.Join(root, "dir")
-	for _, d := range []string{real, dir} {
-		if err := os.MkdirAll(d, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	link := filepath.Join(dir, "Movie.mkv")
-	target := filepath.Join(real, "Target.mkv")
-	symlinkOrSkip(t, target, link)
-	if got, want := mustKey(t, link), mustKey(t, target); got != want {
-		t.Fatalf("key(%q) = %q, want %q", link, got, want)
-	}
-	if err := os.WriteFile(link, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("the OS did not write through the link to %q: %v", target, err)
-	}
-}
-
-func TestDestinationKeyFollowsADanglingRelativeDirectorySymlink(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "dir")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	symlinkOrSkip(t, filepath.Join("..", "real", "sub"), filepath.Join(dir, "link"))
-	got := mustKey(t, filepath.Join(dir, "link", "E01.mkv"))
-	if want := mustKey(t, filepath.Join(root, "real", "sub", "E01.mkv")); got != want {
 		t.Fatalf("key = %q, want %q", got, want)
 	}
 }
@@ -556,9 +508,7 @@ func TestDestinationKeyRefusesASymlinkCycle(t *testing.T) {
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	symlinkOrSkip(t, b, a)
 	symlinkOrSkip(t, a, b)
-	if key, err := DestinationKey(filepath.Join(a, "Movie.mkv")); err == nil {
-		t.Fatalf("key = %q, want an error for a symlink cycle", key)
-	}
+	requireUnresolvable(t, filepath.Join(a, "Movie.mkv"))
 }
 
 func TestInsertRefusesWhileAnUnfinishedLegacyRowCannotBeKeyed(t *testing.T) {
@@ -652,62 +602,6 @@ func TestInsertIgnoresACompletedLegacyRowThatCannotBeKeyed(t *testing.T) {
 	}
 }
 
-func symlinkChain(t *testing.T, dir, name string, links int, target string) string {
-	t.Helper()
-	for i := links - 1; i >= 0; i-- {
-		link := filepath.Join(dir, fmt.Sprintf("%s%d", name, i))
-		symlinkOrSkip(t, target, link)
-		target = link
-	}
-	return target
-}
-
-func TestDestinationKeyAppliesTheSymlinkHopLimitWhetherOrNotTheTargetExists(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		existing        int
-		dangling        int
-		wantTooManyHops bool
-	}{
-		{"40 links that resolve", maxSymlinkHops, 0, false},
-		{"41 links that resolve", maxSymlinkHops + 1, 0, true},
-		{"40 dangling links", 0, maxSymlinkHops, false},
-		{"41 dangling links", 0, maxSymlinkHops + 1, true},
-		{"20 dangling links into 20 that resolve", 20, 20, false},
-		{"20 dangling links into 21 that resolve", 21, 20, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			real := filepath.Join(root, "real")
-			if err := os.Mkdir(real, 0755); err != nil {
-				t.Fatal(err)
-			}
-			head := symlinkChain(t, root, "e", tc.existing, real)
-			want := filepath.Join(real, "Movie.mkv")
-			if tc.dangling > 0 {
-				head = symlinkChain(t, root, "d", tc.dangling, filepath.Join(head, "missing"))
-				want = filepath.Join(real, "missing", "Movie.mkv")
-			}
-			key, err := DestinationKey(filepath.Join(head, "Movie.mkv"))
-			if tc.wantTooManyHops {
-				if !errors.Is(err, errTooManySymlinks) {
-					t.Fatalf("key = %q, err = %v; want errTooManySymlinks", key, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("DestinationKey: %v", err)
-			}
-			if key != strings.ToLower(want) {
-				t.Fatalf("key = %q, want %q", key, strings.ToLower(want))
-			}
-		})
-	}
-}
-
 func TestDestinationKeyFollowsAnExistingRelativeDirectorySymlink(t *testing.T) {
 	root := t.TempDir()
 	for _, d := range []string{"real", "dir"} {
@@ -778,5 +672,125 @@ func TestInsertStillRefusesForALegacyRowThatStaysUnfinishedAndCannotBeKeyed(t *t
 	want := fmt.Sprintf("#%d", legacyID)
 	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
+	}
+}
+
+func requireUnresolvable(t *testing.T, path string) error {
+	t.Helper()
+	key, err := DestinationKey(path)
+	if !errors.Is(err, ErrUnresolvableDestination) {
+		t.Fatalf("DestinationKey(%q) = %q, %v; want ErrUnresolvableDestination", path, key, err)
+	}
+	return err
+}
+
+func TestDestinationKeyRefusesADanglingSymlinkAsTheFile(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "Movie.mkv")
+	symlinkOrSkip(t, filepath.Join(dir, "missing", "Target.mkv"), link)
+	requireUnresolvable(t, link)
+}
+
+func TestDestinationKeyRefusesADanglingSymlinkInTheFolderPath(t *testing.T) {
+	for name, target := range map[string]func(root string) string{
+		"relative": func(string) string { return filepath.Join("..", "real", "sub") },
+		"absolute": func(root string) string { return filepath.Join(root, "real", "sub") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "dir")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			symlinkOrSkip(t, target(root), filepath.Join(dir, "link"))
+			requireUnresolvable(t, filepath.Join(dir, "link", "Show", "E01.mkv"))
+		})
+	}
+}
+
+func TestDestinationKeyRefusesADanglingSymlinkReachedThroughAParentSymlink(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, real, filepath.Join(root, "parent"))
+	symlinkOrSkip(t, filepath.Join(root, "parent", "gone"), filepath.Join(real, "dangling"))
+	requireUnresolvable(t, filepath.Join(root, "parent", "dangling", "Movie.mkv"))
+}
+
+func TestDestinationKeyRefusesAFolderPathThroughAFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports a path through a file as not existing")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(file, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	requireUnresolvable(t, file+sep+"sub"+sep+"Movie.mkv")
+	requireUnresolvable(t, file+sep+".."+sep+"Movie.mkv")
+}
+
+func TestDestinationKeyRefusesAFolderItCannotRead(t *testing.T) {
+	if os.Getuid() == 0 || filepath.Separator == '\\' {
+		t.Skip("needs POSIX permissions enforced")
+	}
+	private := filepath.Join(t.TempDir(), "private")
+	if err := os.MkdirAll(filepath.Join(private, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(private, 0755) })
+	if err := requireUnresolvable(t, filepath.Join(private, "sub", "Movie.mkv")); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want it to wrap the permission error", err)
+	}
+}
+
+func TestInsertRefusesWhileAnUnfinishedLegacyRowHasADanglingSymlink(t *testing.T) {
+	for _, tc := range []struct {
+		status  string
+		refused bool
+	}{{"paused", true}, {"completed", false}} {
+		t.Run(tc.status, func(t *testing.T) {
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "downloads.db")
+			symlinkOrSkip(t, filepath.Join(dir, "gone"), filepath.Join(dir, "link"))
+			db, err := sql.Open("sqlite", dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(previousReleaseSchema); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
+				VALUES ('Dangling', 'Dangling', 'movie', ?, ?)`, filepath.Join(dir, "link", "Old.mkv"), tc.status); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			s, err := Open(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var legacyID int
+			if err := s.db.QueryRow(`SELECT id FROM downloads WHERE title = 'Dangling'`).Scan(&legacyID); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv")))
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("insert: %v; a completed legacy row must not block", err)
+				}
+				return
+			}
+			if want := fmt.Sprintf("#%d", legacyID); err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, ErrUnresolvableDestination) {
+				t.Fatalf("err = %v, want an unresolvable-destination refusal naming download %s", err, want)
+			}
+		})
 	}
 }
