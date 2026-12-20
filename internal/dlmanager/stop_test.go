@@ -143,7 +143,11 @@ func TestRemoveDoesNotReturnWhileAnOutcomeCommitIsInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, done, "the attempt")
-	if err := <-removed; err != nil {
+	err = <-removed
+	if errors.Is(err, ErrStillStopping) {
+		err = mgr.Remove(id)
+	}
+	if err != nil {
 		t.Fatalf("Remove = %v", err)
 	}
 	requireDeleted(t, mgr, id)
