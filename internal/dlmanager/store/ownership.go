@@ -57,6 +57,8 @@ func DestinationKey(path string) (string, error) {
 
 const maxSymlinkHops = 40
 
+var errTooManySymlinks = errors.New("too many symlinks")
+
 func resolveExistingPrefix(path string, hops int) (string, error) {
 	if runtime.GOOS == "windows" {
 		path = filepath.Clean(path)
@@ -65,6 +67,11 @@ func resolveExistingPrefix(path string, hops int) (string, error) {
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
+			links, err := countSymlinks(prefix, maxSymlinkHops-hops)
+			if err != nil {
+				return "", fmt.Errorf("resolving output path %s: %w", path, err)
+			}
+			hops += links
 			elems := pathElements(rest)
 			for i, elem := range elems {
 				if elem == ".." && i == 0 {
@@ -87,13 +94,55 @@ func resolveExistingPrefix(path string, hops int) (string, error) {
 		}
 		if target, isLink := danglingLinkTarget(prefix, parent); isLink {
 			if hops >= maxSymlinkHops {
-				return "", fmt.Errorf("resolving output path %s: too many symlinks", path)
+				return "", fmt.Errorf("resolving output path %s: %w", path, errTooManySymlinks)
 			}
 			return resolveExistingPrefix(target+string(filepath.Separator)+rest, hops+1)
 		}
 		rest = base + string(filepath.Separator) + rest
 		prefix = parent
 	}
+}
+
+func countSymlinks(path string, limit int) (int, error) {
+	vol := filepath.VolumeName(path)
+	dest := vol + string(filepath.Separator)
+	pending := pathElements(path[len(vol):])
+	links := 0
+	for len(pending) > 0 {
+		elem := pending[0]
+		pending = pending[1:]
+		if elem == ".." {
+			dest = filepath.Dir(dest)
+			continue
+		}
+		next := filepath.Join(dest, elem)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return links, err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			dest = next
+			continue
+		}
+		links++
+		if links > limit {
+			return links, errTooManySymlinks
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return links, err
+		}
+		targetVol := filepath.VolumeName(target)
+		if rooted := target[len(targetVol):]; rooted != "" && os.IsPathSeparator(rooted[0]) {
+			if targetVol == "" {
+				targetVol = filepath.VolumeName(dest)
+			}
+			dest = targetVol + string(filepath.Separator)
+			target = rooted
+		}
+		pending = append(pathElements(target), pending...)
+	}
+	return links, nil
 }
 
 func danglingLinkTarget(link, parent string) (string, bool) {
