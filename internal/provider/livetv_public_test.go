@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -297,6 +298,109 @@ func TestPublicOnlyDialGivesTheSecondAddressATurnWithinTheCallerBudget(t *testin
 	conn.Close()
 	if took := time.Since(start); took >= budget {
 		t.Fatalf("dial took %v, want under the %v budget", took, budget)
+	}
+}
+
+func TestLiveTVPublicOnlyClientReachesTheSecondAddressWithinTheRequestBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	t.Cleanup(srv.Close)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var nd net.Dialer
+		return nd.DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://two.example/list.m3u", nil)
+	resp, err := liveTVHTTPClient(tls.VersionTLS13, g).Do(req)
+	if err != nil {
+		t.Fatalf("GET with a black-holed first address and a 2s request budget: %v", err)
+	}
+	resp.Body.Close()
+}
+
+func TestPublicOnlyDialKeepsASlowFirstAddressAfterTheNextOneStarts(t *testing.T) {
+	first, _ := net.Pipe()
+	t.Cleanup(func() { first.Close() })
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			select {
+			case <-time.After(3 * publicFallbackDelay):
+				return first, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	conn, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if err != nil {
+		t.Fatalf("dial with a slow first address and a black-holed second: %v", err)
+	}
+	if conn != first {
+		t.Fatalf("dial returned %v, want the first address's connection", conn)
+	}
+}
+
+func TestPublicOnlyDialClosesTheConnectionsThatLoseTheRace(t *testing.T) {
+	type pipe struct{ local, remote net.Conn }
+	var mu sync.Mutex
+	var pipes []pipe
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		delay := 2 * publicFallbackDelay
+		if strings.HasPrefix(addr, "93.") {
+			delay = publicFallbackDelay / 2
+		}
+		time.Sleep(delay)
+		local, remote := net.Pipe()
+		mu.Lock()
+		pipes = append(pipes, pipe{local, remote})
+		mu.Unlock()
+		return local, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	conn, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	time.Sleep(4 * publicFallbackDelay)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pipes) != 2 {
+		t.Fatalf("dialed %d addresses, want both", len(pipes))
+	}
+	for _, p := range pipes {
+		if p.local == conn {
+			continue
+		}
+		_ = p.remote.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := p.remote.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("losing connection read = %v, want EOF from a closed connection", err)
+		}
 	}
 }
 

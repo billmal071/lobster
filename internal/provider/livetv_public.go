@@ -13,7 +13,10 @@ import (
 	"golang.org/x/net/idna"
 )
 
-const publicDialTimeout = 30 * time.Second
+const (
+	publicDialTimeout   = 30 * time.Second
+	publicFallbackDelay = 300 * time.Millisecond
+)
 
 type publicOnlyDialer struct {
 	resolver interface {
@@ -92,21 +95,59 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(g.dialTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	ctx, cancel := context.WithTimeout(ctx, g.dialTimeout)
+	defer cancel()
+
+	type result struct {
+		conn net.Conn
+		err  error
 	}
+	results := make(chan result, len(ips))
+	next, pending := 0, 0
+	startNext := func() {
+		addr := net.JoinHostPort(ips[next].String(), port)
+		next++
+		pending++
+		go func() {
+			conn, err := g.dial(ctx, network, addr)
+			results <- result{conn, err}
+		}()
+	}
+
+	startNext()
 	var lastErr error
-	for i, ip := range ips {
-		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(ips)-i))
-		conn, err := g.dial(attempt, network, net.JoinHostPort(ip.String(), port))
-		cancel()
-		if err == nil {
-			return conn, nil
+	for pending > 0 {
+		var stagger <-chan time.Time
+		var timer *time.Timer
+		if next < len(ips) {
+			timer = time.NewTimer(publicFallbackDelay)
+			stagger = timer.C
 		}
-		lastErr = err
-		if ctx.Err() != nil {
-			break
+		select {
+		case r := <-results:
+			pending--
+			if r.err == nil {
+				if timer != nil {
+					timer.Stop()
+				}
+				go func(pending int) {
+					for ; pending > 0; pending-- {
+						if late := <-results; late.conn != nil {
+							late.conn.Close()
+						}
+					}
+				}(pending)
+				return r.conn, nil
+			}
+			lastErr = r.err
+			if next < len(ips) && ctx.Err() == nil {
+				startNext()
+			}
+		case <-stagger:
+			startNext()
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 	return nil, lastErr
