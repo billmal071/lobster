@@ -182,3 +182,12 @@ func TestDownloadDirErrorOnDSurvivesALateDetailResponseUntilTheCursorMoves(t *te
 		})
 	}
 }
+
+func TestRefusedSeasonQueueSurvivesALateDetailResponse(t *testing.T) {
+	var m tea.Model = browseTab()
+	m, _ = m.Update(queueSeasonCmd(refusingManager(t), []*store.Download{{Title: "E01", MediaTitle: "Show", MediaType: "tv", OutputPath: "/tmp/E01.mkv"}})())
+	m, _ = m.Update(detailFetchedMsg{id: "late"})
+	if view := m.View(); !strings.Contains(view, refusedQueue) {
+		t.Fatalf("a late detail response cleared the season queue error:\n%s", view)
+	}
+}
