@@ -112,7 +112,9 @@ When downloading TV episodes, lobster offers batch options:
 The TUI's download queue refuses a file that another download in it has not
 completed yet. Spellings of one file count as the
 same file: letter case, symlinked folders and relative paths are resolved
-first. That resolution is stored with the download and not repeated, so if a
+first. A path through a symlink that does not resolve (its target is missing,
+or the links loop) is refused when it is queued. That resolution is stored
+with the download and not recomputed, so if a
 symlink in its path is pointed elsewhere afterwards, the stored resolution goes
 stale: the download still counts as owning the old target, and a new download
 of the file the path now leads to is not refused. Do not repoint a symlink
@@ -122,7 +124,7 @@ run it; remove it from the queue (Backspace in the Downloads tab) to free the
 file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
 While an unfinished download from an older release has a path lobster cannot
-read, the queue refuses new downloads and names it; fix its access or remove it.
+read or resolve, the queue refuses new downloads and names it; fix its access or remove it.
 
 ## Watch History
 
