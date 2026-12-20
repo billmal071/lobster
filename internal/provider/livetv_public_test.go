@@ -330,7 +330,7 @@ func TestLiveTVPublicOnlyClientReachesTheSecondAddressWithinTheRequestBudget(t *
 	resp.Body.Close()
 }
 
-func TestPublicOnlyDialKeepsASlowFirstAddressAfterTheNextOneStarts(t *testing.T) {
+func TestPublicOnlyDialDoesNotCancelTheFirstAddressWhenTheNextOneStarts(t *testing.T) {
 	first, _ := net.Pipe()
 	t.Cleanup(func() { first.Close() })
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -357,6 +357,27 @@ func TestPublicOnlyDialKeepsASlowFirstAddressAfterTheNextOneStarts(t *testing.T)
 	}
 	if conn != first {
 		t.Fatalf("dial returned %v, want the first address's connection", conn)
+	}
+}
+
+func TestPublicOnlyDialReportsTheFirstAddressErrorWhenEveryAddressFails(t *testing.T) {
+	refused := errors.New("connection refused")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			return nil, refused
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicFallbackDelay,
+	}
+	_, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if !errors.Is(err, refused) {
+		t.Fatalf("dial error = %v, want the first address's %q", err, refused)
 	}
 }
 

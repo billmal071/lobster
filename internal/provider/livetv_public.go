@@ -115,7 +115,7 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	}
 
 	startNext()
-	var lastErr error
+	var firstErr error
 	for pending > 0 {
 		var stagger <-chan time.Time
 		var timer *time.Timer
@@ -139,7 +139,9 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 				}(pending)
 				return r.conn, nil
 			}
-			lastErr = r.err
+			if firstErr == nil {
+				firstErr = r.err
+			}
 			if next < len(ips) && ctx.Err() == nil {
 				startNext()
 			}
@@ -150,7 +152,7 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 			timer.Stop()
 		}
 	}
-	return nil, lastErr
+	return nil, firstErr
 }
 
 func (g *publicOnlyDialer) publicIPs(ctx context.Context, host string) ([]net.IP, error) {
