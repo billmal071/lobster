@@ -556,12 +556,18 @@ func TestIsPublicIPRefusesEverySpecialPurposeRange(t *testing.T) {
 		{"64:ff9b::c612:1", false},
 		{"64:ff9b:1::1", false},
 		{"100::1", false},
+		{"100:0:0:1::1", false},
 		{"2001:2::1", false},
 		{"2001:db8::1", false},
 		{"2001:10::1", false},
 		{"2002:808:808::1", true},
 		{"2002:a00:1::1", false},
 		{"2002:7f00:1::1", false},
+		{"2002:c0a8:101::1", false},
+		{"2002:808:a00:1::1", true},
+		{"2002:a00:808:808::1", false},
+		{"64:ff9b::c0a8:101", false},
+		{"64:ff9b::101:101", true},
 		{"3fff::1", false},
 		{"5f00::1", false},
 		{"fc00::1", false},
@@ -576,6 +582,62 @@ func TestIsPublicIPRefusesEverySpecialPurposeRange(t *testing.T) {
 		}
 		if got := isPublicIP(ip); got != tc.public {
 			t.Errorf("isPublicIP(%s) = %v, want %v", tc.addr, got, tc.public)
+		}
+	}
+}
+
+func TestIsPublicIPAcceptsTheNeighboursOfEverySpecialPurposeRange(t *testing.T) {
+	for _, addr := range []string{
+		"1.0.0.0",
+		"9.255.255.255",
+		"11.0.0.0",
+		"100.63.255.255",
+		"126.255.255.255",
+		"128.0.0.0",
+		"169.253.255.255",
+		"169.255.0.0",
+		"172.15.255.255",
+		"191.255.255.255",
+		"192.0.1.1",
+		"192.0.1.255",
+		"192.0.3.0",
+		"192.88.98.255",
+		"192.88.100.0",
+		"192.167.255.255",
+		"192.169.0.0",
+		"198.51.99.255",
+		"198.51.101.1",
+		"203.0.112.255",
+		"203.0.114.1",
+		"223.255.255.255",
+		"64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff",
+		"64:ff9b::1:0:0",
+		"64:ff9b:0:ffff:ffff:ffff:ffff:ffff",
+		"64:ff9b:2::1",
+		"ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"100:0:0:2::1",
+		"2001:1::1",
+		"2001:3::1",
+		"2001:20::1",
+		"2001:4860:4860::8888",
+		"2001:db7:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2001:db9::1",
+		"2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2003::1",
+		"3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"3fff:1000::1",
+		"5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"5f01::1",
+		"fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"fe00::1",
+		"fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+	} {
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			t.Fatalf("bad test address %q", addr)
+		}
+		if !isPublicIP(ip) {
+			t.Errorf("isPublicIP(%s) = false, want true", addr)
 		}
 	}
 }

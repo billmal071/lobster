@@ -206,6 +206,7 @@ var nonPublicNets = []struct {
 	{prefix: netip.MustParsePrefix("64:ff9b::/96"), embeddedV4At: 12},
 	{prefix: netip.MustParsePrefix("64:ff9b:1::/48")},
 	{prefix: netip.MustParsePrefix("100::/64")},
+	{prefix: netip.MustParsePrefix("100:0:0:1::/64")},
 	{prefix: netip.MustParsePrefix("2001:2::/48")},
 	{prefix: netip.MustParsePrefix("2001:10::/28")},
 	{prefix: netip.MustParsePrefix("2001:db8::/32")},

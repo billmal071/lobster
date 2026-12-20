@@ -584,7 +584,7 @@ Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory 
 | `127.0.0.0/8` | Loopback |
 | `169.254.0.0/16` | Link-local, including cloud metadata `169.254.169.254` |
 | `172.16.0.0/12` | Private |
-| `192.0.0.0/24` | IETF protocol assignments |
+| `192.0.0.0/24` | IETF protocol assignments, including the globally reachable anycast `192.0.0.9` and `192.0.0.10`, which serve no playlists |
 | `192.0.2.0/24` | Documentation (TEST-NET-1) |
 | `192.88.99.0/24` | Deprecated 6to4 relay anycast |
 | `192.168.0.0/16` | Private |
@@ -598,6 +598,7 @@ Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory 
 | `64:ff9b::/96` | NAT64 well-known prefix: refused only when the IPv4 address in its last 32 bits is in this table |
 | `64:ff9b:1::/48` | Local-use NAT64 |
 | `100::/64` | Discard-only |
+| `100:0:0:1::/64` | Dummy IPv6 prefix |
 | `2001:2::/48` | Benchmarking |
 | `2001:10::/28` | Deprecated ORCHID |
 | `2001:db8::/32` | Documentation |
