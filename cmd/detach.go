@@ -272,7 +272,7 @@ var detachExecutable = os.Executable
 // soon as it looks alive. The child performs an ordinary attached play, so the
 // HLS proxy, torrent server, subtitle temp dir and mpv IPC all behave exactly
 // as they do interactively.
-func playDetached(cmd *cobra.Command, r playRef) error {
+func playDetached(cmd *cobra.Command, r playRef, failureDetail map[string]any) error {
 	exe, err := detachExecutable()
 	if err != nil {
 		return emitErr("internal", 1, "locating lobster binary: %v", err)
@@ -341,10 +341,10 @@ func playDetached(cmd *cobra.Command, r playRef) error {
 	}
 	if !alive {
 		if detachedExitCode(exitErr) == exitPlayerUnavailable {
-			return emitErr("player_unavailable", exitPlayerUnavailable,
+			return emitErrDetail("player_unavailable", exitPlayerUnavailable, failureDetail,
 				"the configured player is unavailable; see %s", lf.Name())
 		}
-		return emitErr("providers_failed", exitProvidersFailed,
+		return emitErrDetail("providers_failed", exitProvidersFailed, failureDetail,
 			"playback exited immediately; see %s", lf.Name())
 	}
 	if mode == "browser" {

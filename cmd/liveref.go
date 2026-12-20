@@ -107,7 +107,7 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 	// immediately" contract --detach promises. The !flagSupervised guard
 	// mirrors cmd/play.go:218 — without it the child forks a child of its own.
 	if flagDetach && !flagSupervised {
-		return playDetached(cmd, r)
+		return playDetached(cmd, r, warningsDetail(tbcplOutageWarnings()))
 	}
 
 	p := agentLiveTV(sources)

@@ -326,7 +326,9 @@ back to its built-in list, so live TV playlists from TBCPL may be missing.
 Tell the user rather than treating a missing channel as absent. `play --ref`
 on a live ref carries the same entry in `error.warnings` on `not_configured`
 and `no_results`; the exit-code table above says what each means when it
-does.
+does. With `--detach`, the exit 3 or 4 error for a background process that
+died at once carries it too: the channel may have been dropped with the list,
+so check the log before calling the channel gone.
 
 ### Playing a channel
 
