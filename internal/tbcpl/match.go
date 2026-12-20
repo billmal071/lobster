@@ -111,7 +111,7 @@ func (c *Catalog) LivePlaylists(includeUntrusted bool) []string {
 }
 
 func remotePlaylistURL(raw string) (string, bool) {
-	if strings.IndexFunc(raw, isHiddenOrInvalidRune) >= 0 {
+	if !utf8.ValidString(raw) || strings.IndexFunc(raw, isHiddenRune) >= 0 {
 		return "", false
 	}
 	u, err := url.Parse(raw)
@@ -124,8 +124,8 @@ func remotePlaylistURL(raw string) (string, bool) {
 	return u.Scheme + raw[len(u.Scheme):], true
 }
 
-func isHiddenOrInvalidRune(r rune) bool {
-	return r == utf8.RuneError || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+func isHiddenRune(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func isPlaylistURL(rawURL string) bool {
