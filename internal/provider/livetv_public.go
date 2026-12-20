@@ -100,23 +100,25 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	defer cancel()
 
 	type result struct {
+		idx  int
 		conn net.Conn
 		err  error
 	}
 	results := make(chan result, len(ips))
 	next, pending := 0, 0
 	startNext := func() {
-		addr := net.JoinHostPort(ips[next].String(), port)
+		idx, addr := next, net.JoinHostPort(ips[next].String(), port)
 		next++
 		pending++
 		go func() {
 			conn, err := g.dial(ctx, network, addr)
-			results <- result{conn, err}
+			results <- result{idx, conn, err}
 		}()
 	}
 
 	startNext()
 	var firstErr error
+	firstErrIdx := len(ips)
 	for pending > 0 {
 		var stagger <-chan time.Time
 		var timer *time.Timer
@@ -140,8 +142,8 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 				}(pending)
 				return r.conn, nil
 			}
-			if firstErr == nil {
-				firstErr = r.err
+			if r.idx < firstErrIdx {
+				firstErr, firstErrIdx = r.err, r.idx
 			}
 			if next < len(ips) && ctx.Err() == nil {
 				startNext()

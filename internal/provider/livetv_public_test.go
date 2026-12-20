@@ -579,3 +579,25 @@ func TestIsPublicIPRefusesEverySpecialPurposeRange(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicOnlyDialReportsTheEarliestAddressErrorWhenALaterOneFailsFirst(t *testing.T) {
+	firstErr := errors.New("first address: connection reset")
+	secondErr := errors.New("second address: connection refused")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			time.Sleep(3 * publicFallbackDelay)
+			return nil, firstErr
+		}
+		return nil, secondErr
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	_, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if !errors.Is(err, firstErr) {
+		t.Fatalf("dial error = %v, want the first address's %q", err, firstErr)
+	}
+}
