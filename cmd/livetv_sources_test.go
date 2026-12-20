@@ -62,3 +62,26 @@ func TestLiveTVSourcesNilConfig(t *testing.T) {
 		t.Fatalf("liveTVSources() = %v, want empty", got)
 	}
 }
+
+func TestLiveTVSourcesDropsACatalogPlaylistThatDiffersOnlyInSchemeOrHostCase(t *testing.T) {
+	const (
+		configured = "HTTP://LAN.example/list.m3u"
+		pathCase   = "http://lan.example/LIST.m3u"
+	)
+	seedTBCPLCatalog(t,
+		&config.Config{
+			TBCPLFeed: true,
+			LiveTV:    config.LiveTVConfig{Playlists: []string{configured}},
+		},
+		&tbcpl.Catalog{Sites: []tbcpl.Site{
+			{Name: "Same", URL: "http://lan.example/list.m3u", Category: "livetv", Status: "trusted", Enabled: true},
+			{Name: "PathCase", URL: pathCase, Category: "livetv", Status: "trusted", Enabled: true},
+		}},
+	)
+
+	got := liveTVSources()
+	want := []string{configured, pathCase}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("liveTVSources() = %v, want %v", got, want)
+	}
+}

@@ -86,12 +86,12 @@ func liveTVSourcesContext(ctx context.Context) []string {
 	include := cfg != nil && cfg.TBCPLIncludeUntrusted
 	seen := map[string]bool{}
 	for _, s := range sources {
-		seen[s] = true
+		seen[provider.LiveSourceKey(s)] = true
 	}
 	for _, pl := range cat.LivePlaylists(include) {
-		if !seen[pl] {
+		if key := provider.LiveSourceKey(pl); !seen[key] {
 			sources = append(sources, pl)
-			seen[pl] = true
+			seen[key] = true
 		}
 	}
 	return sources

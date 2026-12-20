@@ -53,9 +53,32 @@ func NewLiveTVWithConfigured(sources, configured []string) *LiveTV {
 	p.publicFallback = liveTVHTTPClient(tls.VersionTLS12, guard)
 	p.configured = make(map[string]bool, len(configured))
 	for _, f := range configured {
-		p.configured[f] = true
+		p.configured[LiveSourceKey(f)] = true
 	}
 	return p
+}
+
+// LiveSourceKey is the identity of a live-TV source: an http(s) URL with its
+// scheme and host lower-cased, anything else unchanged.
+func LiveSourceKey(src string) string {
+	if !isHTTPSource(src) {
+		return src
+	}
+	u, err := url.Parse(src)
+	if err != nil {
+		return src
+	}
+	u.Host = strings.ToLower(u.Host)
+	return u.String()
+}
+
+func isHTTPSource(src string) bool {
+	for _, prefix := range []string{"http://", "https://"} {
+		if len(src) >= len(prefix) && strings.EqualFold(src[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // liveTVHTTPClient builds a playlist-fetch client. A short TLSHandshakeTimeout
@@ -89,13 +112,13 @@ func liveTVHTTPClient(maxVer uint16, guard *publicOnlyDialer) *http.Client {
 // public-address-only clients. On an http error it retries once with the
 // TLS 1.2-capped fallback client.
 func (p *LiveTV) fetch(ctx context.Context, src string) ([]byte, error) {
-	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+	if isHTTPSource(src) {
 		// Once per source, before either attempt: httpGet runs twice for the
 		// same URL when the TLS-1.2 fallback fires.
 		warnIfCleartextCredentials(src)
 
 		client, fallback := p.client, p.fallback
-		if p.configured != nil && !p.configured[src] {
+		if p.configured != nil && !p.configured[LiveSourceKey(src)] {
 			client, fallback = p.publicClient, p.publicFallback
 		}
 		data, err := p.httpGet(ctx, client, src)
@@ -109,7 +132,7 @@ func (p *LiveTV) fetch(ctx context.Context, src string) ([]byte, error) {
 		}
 		return data, err
 	}
-	if p.configured != nil && !p.configured[src] {
+	if p.configured != nil && !p.configured[LiveSourceKey(src)] {
 		return nil, fmt.Errorf("livetv: %s is not an http(s) URL or a configured playlist file", src)
 	}
 	return readFileContext(ctx, src)

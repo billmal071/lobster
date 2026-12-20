@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -265,4 +266,54 @@ func TestLiveTVPublicOnlyClientMovesPastAStalledAddress(t *testing.T) {
 		t.Fatalf("GET with a stalled first address: %v", err)
 	}
 	resp.Body.Close()
+}
+
+func TestNewLiveTVWithConfiguredMatchesSchemeAndHostCaseInsensitively(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	src := fmt.Sprintf("http://localhost:%d/list.m3u", port)
+
+	for _, configured := range []string{
+		fmt.Sprintf("HTTP://localhost:%d/list.m3u", port),
+		fmt.Sprintf("http://LocalHost:%d/list.m3u", port),
+		fmt.Sprintf("Http://LOCALHOST:%d/list.m3u", port),
+	} {
+		p := NewLiveTVWithConfigured([]string{src}, []string{configured})
+		if err := p.LoadContext(context.Background()); err != nil {
+			t.Fatalf("configured %s, source %s: %v", configured, src, err)
+		}
+	}
+}
+
+func TestNewLiveTVWithConfiguredFetchesAnUpperCaseSchemeOverHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	src := "HTTP://" + strings.TrimPrefix(srv.URL, "http://") + "/list.m3u"
+
+	p := NewLiveTVWithConfigured([]string{src}, []string{src})
+	if err := p.LoadContext(context.Background()); err != nil {
+		t.Fatalf("LoadContext on configured %s: %v", src, err)
+	}
+}
+
+func TestNewLiveTVWithConfiguredKeepsPathCaseInTheSourceIdentity(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+
+	p := NewLiveTVWithConfigured([]string{srv.URL + "/list.m3u"}, []string{srv.URL + "/LIST.m3u"})
+	if err := p.LoadContext(context.Background()); err == nil {
+		t.Fatal("LoadContext fetched an unconfigured loopback path, want it refused")
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("loopback server got %d requests, want 0", n)
+	}
 }
