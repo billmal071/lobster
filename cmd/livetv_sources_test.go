@@ -74,7 +74,7 @@ func TestLiveTVSourcesDropsACatalogPlaylistThatDiffersOnlyInSchemeOrHostCase(t *
 			LiveTV:    config.LiveTVConfig{Playlists: []string{configured}},
 		},
 		&tbcpl.Catalog{Sites: []tbcpl.Site{
-			{Name: "Same", URL: "http://lan.example/list.m3u", Category: "livetv", Status: "trusted", Enabled: true},
+			{Name: "Same", URL: "http://Lan.Example/list.m3u", Category: "livetv", Status: "trusted", Enabled: true},
 			{Name: "PathCase", URL: pathCase, Category: "livetv", Status: "trusted", Enabled: true},
 		}},
 	)
