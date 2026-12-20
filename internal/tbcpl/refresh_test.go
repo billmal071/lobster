@@ -98,6 +98,42 @@ func TestLoadNeverCachesAResponseLabelledHTML(t *testing.T) {
 	}
 }
 
+func TestLoadNeverCachesHTMLWithAnUnparseableContentType(t *testing.T) {
+	useBases(t, serve(t, "text/html; charset=utf-8; charset=ascii", altJSON))
+	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
+	cat := NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if hasSite(cat, "https://alt.example/") {
+		t.Fatal("a text/html response with duplicate parameters was used as the list")
+	}
+	if _, err := os.Stat(cache); err == nil {
+		t.Fatal("a text/html response with duplicate parameters was written to the cache")
+	}
+}
+
+func TestIsHTMLContentType(t *testing.T) {
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"", false},
+		{"application/json", false},
+		{"application/json; charset=utf-8; charset=ascii", false},
+		{"text/plain; charset=utf-8", false},
+		{"application/octet-stream", false},
+		{"text/html", true},
+		{"Text/HTML; Charset=UTF-8", true},
+		{"text/html; charset=utf-8; charset=ascii", true},
+		{" text/html ;charset", true},
+		{"application/xhtml+xml", true},
+		{"APPLICATION/XHTML+XML; charset=utf-8; charset=utf-8", true},
+	}
+	for _, tc := range cases {
+		if got := isHTMLContentType(tc.header); got != tc.want {
+			t.Errorf("isHTMLContentType(%q) = %v, want %v", tc.header, got, tc.want)
+		}
+	}
+}
+
 func TestLoadUsesStaleCacheWithinAgeCapWhenAllBasesFail(t *testing.T) {
 	useBases(t, notFound(t))
 	cache := writeAgedCache(t, altJSON, 10*24*time.Hour)

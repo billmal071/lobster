@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -245,7 +244,7 @@ func (cl *Client) get(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: http %d", url, resp.StatusCode)
 	}
-	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/html" {
+	if isHTMLContentType(resp.Header.Get("Content-Type")) {
 		return nil, fmt.Errorf("%s: got an HTML page, not a JSON list", url)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxListBytes+1))
@@ -259,6 +258,15 @@ func (cl *Client) get(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: got an HTML page, not a JSON list", url)
 	}
 	return data, nil
+}
+
+func isHTMLContentType(header string) bool {
+	mediaType, _, _ := strings.Cut(header, ";")
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/html", "application/xhtml+xml":
+		return true
+	}
+	return false
 }
 
 func parseList(data []byte) (*Catalog, error) {
