@@ -3,6 +3,7 @@ package dlmanager
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -142,5 +143,113 @@ func TestRemoveDoesNotReturnWhileAnOutcomeCommitIsInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, done, "the attempt")
-	<-removed
+	if err := <-removed; err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	requireDeleted(t, mgr, id)
+}
+
+func requireDeleted(t *testing.T, mgr *Manager, id int) {
+	t.Helper()
+	if _, err := mgr.Store().GetDownload(id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("row after Remove: %v, want ErrNotFound", err)
+	}
+}
+
+func startShutdownableGated(t *testing.T, result error) (*Manager, *gatedEngine, int, chan struct{}) {
+	t.Helper()
+	mgr, _, dir := setupTestManager(t, nil)
+	shutdownable(mgr)
+	eng := newGatedEngine(result)
+	mgr.httpEngine = eng
+	id, err := mgr.Queue(&store.Download{Title: "A", MediaTitle: "A", MediaType: "movie", StreamURL: "http://stream", StreamType: "http", OutputPath: filepath.Join(dir, "Movie.mkv")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := mgr.Store().ClaimNextQueued()
+	if err != nil || claimed == nil {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	done := run(mgr, claimed)
+	waitFor(t, eng.entered, "the engine")
+	return mgr, eng, id, done
+}
+
+func TestShutdownAfterTheEngineSucceededRecordsTheDownloadCompleted(t *testing.T) {
+	mgr, eng, id, done := startShutdownableGated(t, nil)
+	mgr.cancel()
+	close(eng.release)
+	waitFor(t, done, "the attempt")
+	requireStatus(t, mgr, id, "completed")
+}
+
+func TestShutdownDuringARemoveOfASucceededDownloadStillDeletesIt(t *testing.T) {
+	mgr, eng, id, done := startShutdownableGated(t, nil)
+	removed := make(chan error, 1)
+	go func() { removed <- mgr.Remove(id) }()
+	time.Sleep(50 * time.Millisecond)
+	mgr.cancel()
+	close(eng.release)
+	waitFor(t, done, "the attempt")
+	if err := <-removed; err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	requireDeleted(t, mgr, id)
+}
+
+func timeOutRemove(t *testing.T, mgr *Manager, id int) {
+	t.Helper()
+	mgr.removeWait = 50 * time.Millisecond
+	if err := mgr.Remove(id); !errors.Is(err, ErrStillStopping) {
+		t.Fatalf("Remove = %v, want ErrStillStopping", err)
+	}
+}
+
+func TestASucceededRunOfATimedOutRemoveDoesNotComplete(t *testing.T) {
+	mgr, eng, id, done := startShutdownableGated(t, nil)
+	timeOutRemove(t, mgr, id)
+	close(eng.release)
+	waitFor(t, done, "the attempt")
+	requireStatus(t, mgr, id, "downloading")
+	if err := mgr.Remove(id); err != nil {
+		t.Fatalf("second Remove = %v", err)
+	}
+	requireDeleted(t, mgr, id)
+}
+
+func TestAFailedRunOfATimedOutRemoveIsNotParkedWithoutAShutdown(t *testing.T) {
+	mgr, eng, id, done := startShutdownableGated(t, context.Canceled)
+	timeOutRemove(t, mgr, id)
+	close(eng.release)
+	waitFor(t, done, "the attempt")
+	requireStatus(t, mgr, id, "downloading")
+}
+
+func TestShutdownWhileASecondAttemptWaitsForTheFirstLeavesTheDownloadPaused(t *testing.T) {
+	mgr, eng, id, first := startShutdownableGated(t, nil)
+	mgr.mu.Lock()
+	firstJob := mgr.active[id]
+	mgr.mu.Unlock()
+	second := run(mgr, pauseResumeAndClaim(t, mgr, id))
+	waitUntil(t, "the second attempt to register", func() bool {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		return mgr.active[id] != firstJob
+	})
+	mgr.cancel()
+	close(eng.release)
+	waitFor(t, first, "the first attempt")
+	waitFor(t, second, "the second attempt")
+	requireStatus(t, mgr, id, "paused")
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

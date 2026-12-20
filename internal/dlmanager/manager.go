@@ -78,6 +78,8 @@ type attempt struct {
 	done   chan struct{}
 }
 
+var errAttemptStopped = errors.New("download attempt stopped")
+
 // ErrStillStopping is returned by Remove and Retry while a download's worker has not stopped.
 var ErrStillStopping = errors.New("download is still stopping")
 
@@ -268,14 +270,14 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row and was not stopped. When the manager is stopped, an attempt that still owns its downloading row leaves it paused.
+// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row. A failure after the attempt was stopped, and a success after Pause, Cancel or Remove stopped it, are not recorded; when the manager is stopping, such an attempt leaves a downloading row it still owns paused.
 func (m *Manager) processDownload(dl *store.Download) {
-	dlCtx, dlCancel := context.WithCancel(m.ctx)
-	job := &attempt{cancel: dlCancel, done: make(chan struct{})}
+	dlCtx, dlCancel := context.WithCancelCause(m.ctx)
+	job := &attempt{cancel: func() { dlCancel(errAttemptStopped) }, done: make(chan struct{})}
 	m.mu.Lock()
 	if !m.stillClaimed(dl) {
 		m.mu.Unlock()
-		dlCancel()
+		dlCancel(nil)
 		return
 	}
 	previous := m.active[dl.ID]
@@ -283,10 +285,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 	m.mu.Unlock()
 
 	defer func() {
-		dlCancel()
-		if m.ctx.Err() != nil {
-			m.store.FinishAttempt(dl.ID, dl.Attempt, "paused", "")
-		}
+		dlCancel(nil)
 		m.mu.Lock()
 		if m.active[dl.ID] == job {
 			delete(m.active, dl.ID)
@@ -298,6 +297,9 @@ func (m *Manager) processDownload(dl *store.Download) {
 	if previous != nil {
 		<-previous.done
 		if dlCtx.Err() != nil {
+			m.mu.Lock()
+			m.parkIfStoppingLocked(dl)
+			m.mu.Unlock()
 			return
 		}
 	}
@@ -362,13 +364,20 @@ func (m *Manager) stillClaimed(dl *store.Download) bool {
 func (m *Manager) finish(ctx context.Context, dl *store.Download, status, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && (status != "completed" || errors.Is(context.Cause(ctx), errAttemptStopped)) {
+		m.parkIfStoppingLocked(dl)
 		return
 	}
 	if m.store.FinishAttempt(dl.ID, dl.Attempt, status, errMsg) != nil {
 		return
 	}
 	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: status, Error: errMsg})
+}
+
+func (m *Manager) parkIfStoppingLocked(dl *store.Download) {
+	if m.ctx.Err() != nil {
+		m.store.FinishAttempt(dl.ID, dl.Attempt, "paused", "")
+	}
 }
 
 // downloadHTTP downloads dl over the HTTP engine, resuming when bytes were already saved, and records byte progress and speed.
