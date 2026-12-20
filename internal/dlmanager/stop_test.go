@@ -187,11 +187,14 @@ func TestShutdownAfterTheEngineSucceededRecordsTheDownloadCompleted(t *testing.T
 	requireStatus(t, mgr, id, "completed")
 }
 
-func TestShutdownDuringARemoveOfASucceededDownloadStillDeletesIt(t *testing.T) {
+func TestShutdownAfterARemoveStoppedASucceededDownloadStillDeletesIt(t *testing.T) {
 	mgr, eng, id, done := startShutdownableGated(t, nil)
+	mgr.mu.Lock()
+	job := mgr.active[id]
+	mgr.mu.Unlock()
 	removed := make(chan error, 1)
 	go func() { removed <- mgr.Remove(id) }()
-	time.Sleep(50 * time.Millisecond)
+	waitUntil(t, "Remove to stop the attempt", job.stopped.Load)
 	mgr.cancel()
 	close(eng.release)
 	waitFor(t, done, "the attempt")
@@ -219,6 +222,15 @@ func TestASucceededRunOfATimedOutRemoveDoesNotComplete(t *testing.T) {
 		t.Fatalf("second Remove = %v", err)
 	}
 	requireDeleted(t, mgr, id)
+}
+
+func TestASucceededRunOfARemoveThatTimedOutDuringShutdownIsParkedNotCompleted(t *testing.T) {
+	mgr, eng, id, done := startShutdownableGated(t, nil)
+	mgr.cancel()
+	timeOutRemove(t, mgr, id)
+	close(eng.release)
+	waitFor(t, done, "the attempt")
+	requireStatus(t, mgr, id, "paused")
 }
 
 func TestAFailedRunOfATimedOutRemoveIsNotParkedWithoutAShutdown(t *testing.T) {
