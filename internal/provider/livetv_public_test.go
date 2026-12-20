@@ -511,3 +511,71 @@ func TestNewLiveTVWithConfiguredKeepsPathCaseInTheSourceIdentity(t *testing.T) {
 		t.Fatalf("loopback server got %d requests, want 0", n)
 	}
 }
+
+func TestIsPublicIPRefusesEverySpecialPurposeRange(t *testing.T) {
+	for _, tc := range []struct {
+		addr   string
+		public bool
+	}{
+		{"8.8.8.8", true},
+		{"1.1.1.1", true},
+		{"93.184.216.34", true},
+		{"2606:4700:4700::1111", true},
+		{"0.1.2.3", false},
+		{"0.0.0.0", false},
+		{"10.0.0.1", false},
+		{"100.64.0.1", false},
+		{"100.127.255.255", false},
+		{"100.128.0.0", true},
+		{"127.0.0.1", false},
+		{"169.254.169.254", false},
+		{"172.16.0.1", false},
+		{"172.32.0.0", true},
+		{"192.0.0.1", false},
+		{"192.0.2.1", false},
+		{"192.88.99.1", false},
+		{"192.168.1.1", false},
+		{"198.17.255.255", true},
+		{"198.18.0.0", false},
+		{"198.18.0.1", false},
+		{"198.19.255.255", false},
+		{"198.20.0.0", true},
+		{"198.51.100.1", false},
+		{"203.0.113.1", false},
+		{"224.0.0.1", false},
+		{"239.255.255.250", false},
+		{"240.0.0.1", false},
+		{"255.255.255.255", false},
+		{"::", false},
+		{"::1", false},
+		{"::ffff:8.8.8.8", true},
+		{"::ffff:127.0.0.1", false},
+		{"::ffff:198.18.0.1", false},
+		{"64:ff9b::808:808", true},
+		{"64:ff9b::a00:1", false},
+		{"64:ff9b::c612:1", false},
+		{"64:ff9b:1::1", false},
+		{"100::1", false},
+		{"2001:2::1", false},
+		{"2001:db8::1", false},
+		{"2001:10::1", false},
+		{"2002:808:808::1", true},
+		{"2002:a00:1::1", false},
+		{"2002:7f00:1::1", false},
+		{"3fff::1", false},
+		{"5f00::1", false},
+		{"fc00::1", false},
+		{"fd00::1", false},
+		{"fe80::1", false},
+		{"fec0::1", false},
+		{"ff02::1", false},
+	} {
+		ip := net.ParseIP(tc.addr)
+		if ip == nil {
+			t.Fatalf("bad test address %q", tc.addr)
+		}
+		if got := isPublicIP(ip); got != tc.public {
+			t.Errorf("isPublicIP(%s) = %v, want %v", tc.addr, got, tc.public)
+		}
+	}
+}
