@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -648,5 +649,134 @@ func TestInsertIgnoresACompletedLegacyRowThatCannotBeKeyed(t *testing.T) {
 
 	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "Movie.mkv"))); err != nil {
 		t.Fatalf("insert: %v", err)
+	}
+}
+
+func symlinkChain(t *testing.T, dir, name string, links int, target string) string {
+	t.Helper()
+	for i := links - 1; i >= 0; i-- {
+		link := filepath.Join(dir, fmt.Sprintf("%s%d", name, i))
+		symlinkOrSkip(t, target, link)
+		target = link
+	}
+	return target
+}
+
+func TestDestinationKeyAppliesTheSymlinkHopLimitWhetherOrNotTheTargetExists(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		existing        int
+		dangling        int
+		wantTooManyHops bool
+	}{
+		{"40 links that resolve", maxSymlinkHops, 0, false},
+		{"41 links that resolve", maxSymlinkHops + 1, 0, true},
+		{"40 dangling links", 0, maxSymlinkHops, false},
+		{"41 dangling links", 0, maxSymlinkHops + 1, true},
+		{"20 dangling links into 20 that resolve", 20, 20, false},
+		{"20 dangling links into 21 that resolve", 21, 20, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			real := filepath.Join(root, "real")
+			if err := os.Mkdir(real, 0755); err != nil {
+				t.Fatal(err)
+			}
+			head := symlinkChain(t, root, "e", tc.existing, real)
+			want := filepath.Join(real, "Movie.mkv")
+			if tc.dangling > 0 {
+				head = symlinkChain(t, root, "d", tc.dangling, filepath.Join(head, "missing"))
+				want = filepath.Join(real, "missing", "Movie.mkv")
+			}
+			key, err := DestinationKey(filepath.Join(head, "Movie.mkv"))
+			if tc.wantTooManyHops {
+				if !errors.Is(err, errTooManySymlinks) {
+					t.Fatalf("key = %q, err = %v; want errTooManySymlinks", key, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DestinationKey: %v", err)
+			}
+			if key != strings.ToLower(want) {
+				t.Fatalf("key = %q, want %q", key, strings.ToLower(want))
+			}
+		})
+	}
+}
+
+func TestDestinationKeyFollowsAnExistingRelativeDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"real", "dir"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlinkOrSkip(t, filepath.Join("..", "real"), filepath.Join(root, "dir", "link"))
+	got := mustKey(t, filepath.Join(root, "dir", "link", "Movie.mkv"))
+	if want := mustKey(t, filepath.Join(root, "real", "Movie.mkv")); got != want {
+		t.Fatalf("key = %q, want %q", got, want)
+	}
+}
+
+func TestInsertDoesNotRefuseForALegacyRowThatFinishedWhileItWasBeingKeyed(t *testing.T) {
+	for name, finish := range map[string]string{
+		"completed": `UPDATE downloads SET status = 'completed' WHERE id = ?`,
+		"removed":   `DELETE FROM downloads WHERE id = ?`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			dir := t.TempDir()
+			legacy := filepath.Join(dir, "Old.mkv")
+			res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
+				VALUES ('Old', 'Old', 'movie', ?, '', 'downloading')`, legacy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacyID, _ := res.LastInsertId()
+			original := keyLegacyDestination
+			t.Cleanup(func() { keyLegacyDestination = original })
+			keyLegacyDestination = func(path string) (string, error) {
+				if path != legacy {
+					return original(path)
+				}
+				if _, err := s.db.Exec(finish, legacyID); err != nil {
+					t.Fatal(err)
+				}
+				return "", fs.ErrPermission
+			}
+
+			if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err != nil {
+				t.Fatalf("insert: %v; the legacy row was %s before the refusal", err, name)
+			}
+		})
+	}
+}
+
+func TestInsertStillRefusesForALegacyRowThatStaysUnfinishedAndCannotBeKeyed(t *testing.T) {
+	s := openTestStore(t)
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "Old.mkv")
+	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
+		VALUES ('Old', 'Old', 'movie', ?, '', 'downloading')`, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, _ := res.LastInsertId()
+	original := keyLegacyDestination
+	t.Cleanup(func() { keyLegacyDestination = original })
+	keyLegacyDestination = func(path string) (string, error) {
+		if path != legacy {
+			return original(path)
+		}
+		return "", fs.ErrPermission
+	}
+
+	want := fmt.Sprintf("#%d", legacyID)
+	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
 	}
 }

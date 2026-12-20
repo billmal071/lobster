@@ -72,6 +72,8 @@ func DestinationKey(path string) (string, error) {
 
 const maxSymlinkHops = 40
 
+var errTooManySymlinks = errors.New("too many symlinks")
+
 func resolveExistingPrefix(path string, hops int) (string, error) {
 	if runtime.GOOS == "windows" {
 		path = filepath.Clean(path)
@@ -80,6 +82,11 @@ func resolveExistingPrefix(path string, hops int) (string, error) {
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
+			links, err := countSymlinks(prefix, maxSymlinkHops-hops)
+			if err != nil {
+				return "", fmt.Errorf("resolving output path %s: %w", path, err)
+			}
+			hops += links
 			elems := pathElements(rest)
 			for i, elem := range elems {
 				if elem == ".." && i == 0 {
@@ -102,13 +109,55 @@ func resolveExistingPrefix(path string, hops int) (string, error) {
 		}
 		if target, isLink := danglingLinkTarget(prefix, parent); isLink {
 			if hops >= maxSymlinkHops {
-				return "", fmt.Errorf("resolving output path %s: too many symlinks", path)
+				return "", fmt.Errorf("resolving output path %s: %w", path, errTooManySymlinks)
 			}
 			return resolveExistingPrefix(target+string(filepath.Separator)+rest, hops+1)
 		}
 		rest = base + string(filepath.Separator) + rest
 		prefix = parent
 	}
+}
+
+func countSymlinks(path string, limit int) (int, error) {
+	vol := filepath.VolumeName(path)
+	dest := vol + string(filepath.Separator)
+	pending := pathElements(path[len(vol):])
+	links := 0
+	for len(pending) > 0 {
+		elem := pending[0]
+		pending = pending[1:]
+		if elem == ".." {
+			dest = filepath.Dir(dest)
+			continue
+		}
+		next := filepath.Join(dest, elem)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return links, err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			dest = next
+			continue
+		}
+		links++
+		if links > limit {
+			return links, errTooManySymlinks
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return links, err
+		}
+		targetVol := filepath.VolumeName(target)
+		if rooted := target[len(targetVol):]; rooted != "" && os.IsPathSeparator(rooted[0]) {
+			if targetVol == "" {
+				targetVol = filepath.VolumeName(dest)
+			}
+			dest = targetVol + string(filepath.Separator)
+			target = rooted
+		}
+		pending = append(pathElements(target), pending...)
+	}
+	return links, nil
 }
 
 func danglingLinkTarget(link, parent string) (string, bool) {
@@ -171,6 +220,8 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	return owned, nil
 }
 
+var keyLegacyDestination = DestinationKey
+
 func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 	rows, err := db.Query(`SELECT id, output_path, status FROM downloads WHERE output_key = ''`)
 	if err != nil {
@@ -195,9 +246,16 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 		return nil, err
 	}
 	for _, r := range pending {
-		key, keyErr := DestinationKey(r.path)
+		key, keyErr := keyLegacyDestination(r.path)
 		if keyErr != nil {
-			if unkeyed == nil && r.status != "completed" && !errors.Is(keyErr, ErrNoDestination) {
+			if unkeyed != nil || r.status == "completed" || errors.Is(keyErr, ErrNoDestination) {
+				continue
+			}
+			unfinished, err := stillUnfinished(db, r.id)
+			if err != nil {
+				return nil, err
+			}
+			if unfinished {
 				unkeyed = fmt.Errorf("cannot check download #%d's output path %s; fix its access or remove the download: %w", r.id, r.path, keyErr)
 			}
 			continue
@@ -294,4 +352,16 @@ func (s *Store) otherDestinationOwner(id int, path string) (*DestinationOwnedErr
 		return nil, fmt.Errorf("finding destination owner: %w", err)
 	}
 	return owned, nil
+}
+
+func stillUnfinished(db *sql.DB, id int) (bool, error) {
+	var status string
+	err := db.QueryRow(`SELECT status FROM downloads WHERE id = ?`, id).Scan(&status)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status != "completed", nil
 }

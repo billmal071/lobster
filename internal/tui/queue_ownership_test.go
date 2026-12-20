@@ -61,9 +61,9 @@ func TestQueueSeasonReportsAnErrorWhenNothingQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := queueSeasonCmd(mgr, []*store.Download{episode(dir, "E01")})()
-	e, ok := msg.(errMsg)
+	e, ok := msg.(queueErrMsg)
 	if !ok || !errors.Is(e.err, store.ErrDestinationOwned) {
-		t.Fatalf("msg = %#v, want errMsg with ErrDestinationOwned", msg)
+		t.Fatalf("msg = %#v, want queueErrMsg with ErrDestinationOwned", msg)
 	}
 }
 
@@ -80,8 +80,8 @@ func TestAllRefusedSeasonReplacesTheEarlierQueuedToast(t *testing.T) {
 
 	m, _ = m.Update(queueSeasonCmd(mgr, season())())
 	got := m.(AppModel)
-	if got.toast != "" || !errors.Is(got.err, store.ErrDestinationOwned) {
-		t.Fatalf("toast = %q, err = %v; want the refusal shown instead of the earlier toast", got.toast, got.err)
+	if got.toast != "" || !errors.Is(got.queueErr, store.ErrDestinationOwned) {
+		t.Fatalf("toast = %q, queueErr = %v; want the refusal shown instead of the earlier toast", got.toast, got.queueErr)
 	}
 }
 
@@ -94,8 +94,8 @@ func TestQueueSeasonReportsTheSkippedCountWhenEveryEpisodeIsRefused(t *testing.T
 		}
 	}
 	msg := queueSeasonCmd(mgr, []*store.Download{episode(dir, "E01"), episode(dir, "E02")})()
-	e, ok := msg.(errMsg)
+	e, ok := msg.(queueErrMsg)
 	if !ok || !errors.Is(e.err, store.ErrDestinationOwned) || !strings.Contains(e.err.Error(), "skipped 2") {
-		t.Fatalf("msg = %#v, want errMsg reporting 2 skipped with ErrDestinationOwned", msg)
+		t.Fatalf("msg = %#v, want queueErrMsg reporting 2 skipped with ErrDestinationOwned", msg)
 	}
 }
