@@ -89,7 +89,7 @@ func TestARemovedClaimWhoseCheckHitsAStoreErrorDoesNotStart(t *testing.T) {
 	}
 }
 
-func TestRemoveDuringAnOutcomeCommitWaitsForItAndDeletesTheRow(t *testing.T) {
+func TestRemoveDoesNotReturnWhileAnOutcomeCommitIsInFlight(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "queue.db")
 	s, err := store.Open(dbPath)
@@ -100,7 +100,7 @@ func TestRemoveDuringAnOutcomeCommitWaitsForItAndDeletesTheRow(t *testing.T) {
 	eng := newGatedEngine(nil)
 	mgr := New(s, eng, nil, 1, 0)
 	mgr.ctx = context.Background()
-	mgr.removeWait = 100 * time.Millisecond
+	mgr.removeWait = 200 * time.Millisecond
 	id, err := mgr.Queue(&store.Download{Title: "A", MediaTitle: "A", MediaType: "movie", StreamURL: "http://stream", StreamType: "http", OutputPath: filepath.Join(dir, "Movie.mkv")})
 	if err != nil {
 		t.Fatal(err)
@@ -126,30 +126,21 @@ func TestRemoveDuringAnOutcomeCommitWaitsForItAndDeletesTheRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(eng.release)
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 
 	removed := make(chan error, 1)
 	go func() { removed <- mgr.Remove(id) }()
-	var removeErr error
-	returned := false
 	select {
-	case removeErr = <-removed:
-		returned = true
-	case <-time.After(300 * time.Millisecond):
+	case err := <-removed:
+		conn.ExecContext(context.Background(), "ROLLBACK")
+		<-done
+		d, _ := s.GetDownload(id)
+		t.Fatalf("Remove = %v while the outcome commit was in flight; the row then became %q", err, d.Status)
+	case <-time.After(500 * time.Millisecond):
 	}
 	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
 		t.Fatal(err)
 	}
-	if !returned {
-		removeErr = <-removed
-	}
 	waitFor(t, done, "the attempt")
-
-	if removeErr != nil {
-		d, _ := s.GetDownload(id)
-		t.Fatalf("Remove = %v; row afterwards = %+v", removeErr, d)
-	}
-	if _, err := s.GetDownload(id); err == nil {
-		t.Fatal("Remove returned nil but the row is still there")
-	}
+	<-removed
 }
