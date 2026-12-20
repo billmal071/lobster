@@ -300,6 +300,43 @@ func TestPublicOnlyDialGivesTheSecondAddressATurnWithinTheCallerBudget(t *testin
 	}
 }
 
+func TestLiveTVPublicOnlyClientChecksAUnicodeHostBehindEnvProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	})
+	res := fakeResolver{
+		"xn--bcher-kva.example":  {"93.184.216.34"},
+		"xn--priv-epa.example":   {"10.0.0.5"},
+		"xn--tsh.example":        {"93.184.216.34"},
+		"xn---bcher-4ya.example": {"93.184.216.34"},
+	}
+
+	c, d := newGuardedTestClient(t, h, res, proxy)
+	resp, err := c.Get("http://bücher.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET a public Unicode host via proxy: %v", err)
+	}
+	resp.Body.Close()
+	if got := d.dialed(); len(got) != 1 || got[0] != "proxy.example:3128" {
+		t.Fatalf("dialed %v, want the proxy", got)
+	}
+
+	for _, host := range []string{"privé.example", "⒈.example", "-bücher.example"} {
+		c, d := newGuardedTestClient(t, h, res, proxy)
+		resp, err := c.Get("http://" + host + "/list.m3u")
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("GET %s via proxy succeeded, want it refused", host)
+			continue
+		}
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("GET %s dialed %v, want no dial", host, got)
+		}
+	}
+}
+
 func TestNewLiveTVWithConfiguredMatchesSchemeAndHostCaseInsensitively(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(publicTestPlaylist))

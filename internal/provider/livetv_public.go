@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
 const publicDialTimeout = 30 * time.Second
@@ -45,10 +48,23 @@ func (t *publicOnlyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if pu == nil {
 		return t.direct.RoundTrip(req)
 	}
-	if _, err := t.guard.publicIPs(req.Context(), req.URL.Hostname()); err != nil {
+	host, err := asciiHost(req.URL.Hostname())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := t.guard.publicIPs(req.Context(), host); err != nil {
 		return nil, err
 	}
 	return t.proxied.RoundTrip(req)
+}
+
+func asciiHost(host string) (string, error) {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= utf8.RuneSelf {
+			return idna.Lookup.ToASCII(host)
+		}
+	}
+	return host, nil
 }
 
 func (g *publicOnlyDialer) transport(newTransport func() *http.Transport) *publicOnlyTransport {
