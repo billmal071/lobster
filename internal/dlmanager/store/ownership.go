@@ -63,10 +63,16 @@ func DestinationKey(path string) (string, error) {
 
 func resolveExistingPrefix(path string) (string, error) {
 	prefix, rest := path, ""
+	var childErr error
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
 			elems := pathElements(rest)
+			if len(elems) > 0 {
+				if _, lerr := os.Lstat(filepath.Join(resolved, elems[0])); lerr == nil {
+					return "", childErr
+				}
+			}
 			for i, elem := range elems {
 				if elem == ".." && i > 0 {
 					next := append(append([]string{resolved}, elems[:i-1]...), elems[i+1:]...)
@@ -78,9 +84,7 @@ func resolveExistingPrefix(path string) (string, error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-		if _, lerr := os.Lstat(prefix); lerr == nil {
-			return "", err
-		}
+		childErr = err
 		parent, base, ok := splitLastElement(prefix)
 		if !ok {
 			return filepath.Clean(path), nil

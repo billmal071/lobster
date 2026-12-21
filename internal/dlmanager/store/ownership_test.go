@@ -740,6 +740,29 @@ func TestDestinationKeyRefusesADanglingSymlinkAsTheFile(t *testing.T) {
 	requireUnresolvable(t, link)
 }
 
+func TestDestinationKeyRefusesADanglingSymlinkWithATrailingSeparator(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "dangling")
+	symlinkOrSkip(t, filepath.Join(dir, "gone"), link)
+	requireUnresolvable(t, link+string(filepath.Separator))
+}
+
+func TestDestinationKeyRefusesADanglingSymlinkBeneathALongChainOfFolderLinks(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, filepath.Join(root, "gone"), filepath.Join(real, "dangling"))
+	parent := real
+	for i := range 45 {
+		link := filepath.Join(root, fmt.Sprintf("link%d", i))
+		symlinkOrSkip(t, parent, link)
+		parent = link
+	}
+	requireUnresolvable(t, filepath.Join(parent, "dangling", "Movie.mkv"))
+}
+
 func TestDestinationKeyRefusesADanglingSymlinkInTheFolderPath(t *testing.T) {
 	for name, target := range map[string]func(root string) string{
 		"relative": func(string) string { return filepath.Join("..", "real", "sub") },
