@@ -173,7 +173,7 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS downloads_output_key ON downloads(output_key)"); err != nil {
 		return fmt.Errorf("indexing downloads.output_key: %w", err)
 	}
-	if err := keyExistingDownloads(db); err != nil {
+	if _, err := backfillDestinationKeys(db); err != nil {
 		return fmt.Errorf("keying existing downloads: %w", err)
 	}
 	return nil
@@ -220,6 +220,13 @@ func (s *Store) InsertDownload(d *Download) (int, error) {
 	key, err := DestinationKey(d.OutputPath)
 	if err != nil {
 		return 0, err
+	}
+	unkeyed, err := backfillDestinationKeys(s.db)
+	if err != nil {
+		return 0, fmt.Errorf("keying existing downloads: %w", err)
+	}
+	if unkeyed != nil {
+		return 0, unkeyed
 	}
 	for range insertAttempts {
 		id, inserted, err := s.insertUnowned(d, key)
@@ -328,19 +335,54 @@ func (s *Store) ListDownloads() ([]Download, error) {
 }
 
 // UpdateStatus sets the status and optional error message for a download.
+// Moving a download out of "completed", or queueing one with no destination
+// key, first keys its output path. It returns ErrNoDestination or
+// ErrUnresolvableDestination when the path cannot be keyed, and a
+// *DestinationOwnedError when another unfinished download owns it.
 func (s *Store) UpdateStatus(id int, status, errMsg string) error {
-	res, err := s.db.Exec(`
-		UPDATE downloads SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`, status, errMsg, id)
-	if err != nil {
-		return fmt.Errorf("updating status: %w", err)
+	for range insertAttempts {
+		var current, path, key string
+		err := s.db.QueryRow(`SELECT status, output_path, output_key FROM downloads WHERE id = ?`, id).Scan(&current, &path, &key)
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("download %d not found", id)
+		}
+		if err != nil {
+			return fmt.Errorf("updating status: %w", err)
+		}
+		claims := (current == "completed" && status != "completed") || (key == "" && status == "queued")
+		newKey := key
+		if claims && key == "" {
+			if newKey, err = DestinationKey(path); err != nil {
+				return fmt.Errorf("download #%d: %w", id, err)
+			}
+		}
+		betweenStatusReadAndWrite(s)
+		res, err := s.db.Exec(`
+			UPDATE downloads SET status = ?, error = ?, output_key = ?, updated_at = CURRENT_TIMESTAMP
+			WHERE id = ? AND status = ? AND output_key = ? AND (NOT ? OR NOT EXISTS (
+				SELECT 1 FROM downloads WHERE output_key = ? AND status <> 'completed'))`,
+			status, errMsg, newKey, id, current, key, claims, newKey)
+		if err != nil {
+			return fmt.Errorf("updating status: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		if !claims {
+			continue
+		}
+		owner, err := findDestinationOwner(s, newKey, path)
+		if err != nil {
+			return err
+		}
+		if owner != nil && owner.OwnerID != id {
+			return owner
+		}
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return fmt.Errorf("download %d not found", id)
-	}
-	return nil
+	return fmt.Errorf("updating status: download %d kept changing; try again", id)
 }
+
+var betweenStatusReadAndWrite = func(*Store) {}
 
 // UpdateProgress updates byte and segment progress counters.
 func (s *Store) UpdateProgress(id int, doneBytes int64, doneSegments int) error {
