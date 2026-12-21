@@ -945,6 +945,12 @@ func TestLeavingCompletedOrRequeueingRefusesADestinationThatCannotBeKeyed(t *tes
 				if !strings.Contains(err.Error(), fmt.Sprintf("#%d", id)) {
 					t.Fatalf("message %q does not name the download", err)
 				}
+				if !strings.Contains(err.Error(), "remove the download") {
+					t.Fatalf("message %q does not say to remove the download", err)
+				}
+				if path != "" && !strings.Contains(err.Error(), "fix its access") {
+					t.Fatalf("message %q does not say to fix its access", err)
+				}
 				requireStatus(t, s, id, tc.from)
 			})
 		}

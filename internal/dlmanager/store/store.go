@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -336,9 +337,9 @@ func (s *Store) ListDownloads() ([]Download, error) {
 
 // UpdateStatus sets the status and optional error message for a download.
 // Moving a download out of "completed", or queueing one with no destination
-// key, first keys its output path. It returns ErrNoDestination or
-// ErrUnresolvableDestination when the path cannot be keyed, and a
-// *DestinationOwnedError when another unfinished download owns it.
+// key, first keys its output path. It returns DestinationKey's error when the
+// path cannot be keyed, and a *DestinationOwnedError when another unfinished
+// download owns it.
 func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 	for range insertAttempts {
 		var current, path, key string
@@ -353,7 +354,10 @@ func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 		newKey := key
 		if claims && key == "" {
 			if newKey, err = DestinationKey(path); err != nil {
-				return fmt.Errorf("download #%d: %w", id, err)
+				if errors.Is(err, ErrNoDestination) {
+					return fmt.Errorf("download #%d: %w; remove the download", id, err)
+				}
+				return fmt.Errorf("download #%d: %w; fix its access or remove the download", id, err)
 			}
 		}
 		betweenStatusReadAndWrite(s)
