@@ -138,19 +138,18 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 var keyLegacyDestination = DestinationKey
 
 func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
-	rows, err := db.Query(`SELECT id, output_path, status FROM downloads WHERE output_key = ''`)
+	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
 	if err != nil {
 		return nil, err
 	}
 	type row struct {
-		id     int
-		path   string
-		status string
+		id   int
+		path string
 	}
 	var pending []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.path, &r.status); err != nil {
+		if err := rows.Scan(&r.id, &r.path); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -163,7 +162,7 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 	for _, r := range pending {
 		key, keyErr := keyLegacyDestination(r.path)
 		if keyErr != nil {
-			if unkeyed != nil || r.status == "completed" || errors.Is(keyErr, ErrNoDestination) {
+			if unkeyed != nil || errors.Is(keyErr, ErrNoDestination) {
 				continue
 			}
 			unfinished, err := stillUnfinished(db, r.id)

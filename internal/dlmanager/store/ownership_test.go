@@ -671,6 +671,34 @@ func TestInsertDoesNotRefuseForALegacyRowThatFinishedWhileItWasBeingKeyed(t *tes
 	}
 }
 
+func TestInsertRefusesForACompletedLegacyRowRequeuedWhileItWasBeingKeyed(t *testing.T) {
+	s := openTestStore(t)
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "Old.mkv")
+	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
+		VALUES ('Old', 'Old', 'movie', ?, '', 'completed')`, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, _ := res.LastInsertId()
+	original := keyLegacyDestination
+	t.Cleanup(func() { keyLegacyDestination = original })
+	keyLegacyDestination = func(path string) (string, error) {
+		if path != legacy {
+			return original(path)
+		}
+		if err := s.UpdateStatus(int(legacyID), "queued", ""); err != nil {
+			t.Fatal(err)
+		}
+		return "", fs.ErrPermission
+	}
+
+	want := fmt.Sprintf("#%d", legacyID)
+	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
+	}
+}
+
 func TestInsertStillRefusesForALegacyRowThatStaysUnfinishedAndCannotBeKeyed(t *testing.T) {
 	s := openTestStore(t)
 	dir := t.TempDir()
