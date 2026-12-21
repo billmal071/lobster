@@ -1,6 +1,7 @@
 package dlmanager
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -113,21 +114,33 @@ func TestRetryOfAFailedDownloadWithAFreeDestinationRequeuesIt(t *testing.T) {
 }
 
 func TestRetryWhileAnotherUnfinishedDownloadOwnsTheDestinationIsRefused(t *testing.T) {
-	mgr, _, dir := setupTestManager(t, nil)
-	out := filepath.Join(dir, "Movie.mkv")
-	a := queueAt(t, mgr, "A", out)
-	if err := mgr.Store().UpdateStreamInfo(a, "http://old", "http", "", ""); err != nil {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "queue.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.Store().UpdateStatus(a, "completed", ""); err != nil {
+	t.Cleanup(func() { s.Close() })
+	mgr := New(s, nil, nil, 1, 0)
+	out := filepath.Join(dir, "Movie.mkv")
+	a := queueAt(t, mgr, "A", out)
+	if err := s.UpdateStreamInfo(a, "http://old", "http", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateStatus(a, "completed", ""); err != nil {
 		t.Fatal(err)
 	}
 	b := queueAt(t, mgr, "B", out)
-	if err := mgr.Store().UpdateStatus(a, "failed", "cancelled by user"); err != nil {
+	legacy, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if _, err := legacy.Exec(`UPDATE downloads SET status = 'failed', error = 'cancelled by user' WHERE id = ?`, a); err != nil {
 		t.Fatal(err)
 	}
 
-	err := mgr.Retry(a)
+	err = mgr.Retry(a)
 	var owned *store.DestinationOwnedError
 	if !errors.As(err, &owned) || owned.OwnerID != b {
 		t.Fatalf("Retry = %v, want DestinationOwnedError naming #%d", err, b)
