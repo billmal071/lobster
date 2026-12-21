@@ -107,6 +107,26 @@ When downloading TV episodes, lobster offers batch options:
 - **Download all episodes** in the selected season
 - **Download range** — e.g., `1-5`, `3,7,9`, `1-3,7,10-12`
 
+### The TUI download queue
+
+The TUI's download queue refuses a file that another download in it has not
+completed yet. Spellings of one file count as the
+same file: letter case, symlinked folders and relative paths are resolved
+first. A path through a symlink that does not resolve (its target is missing,
+or the links loop) is refused when it is queued. That resolution is stored
+with the download and not recomputed, so if a
+symlink in its path is pointed elsewhere afterwards, the stored resolution goes
+stale: the download still counts as owning the old target, and a new download
+of the file the path now leads to is not refused. Do not repoint a symlink
+under a download that is still in the queue. A
+failed or cancelled download keeps its file, because Retry can still
+run it; remove it from the queue (Backspace in the Downloads tab) to free the
+file. When a season is queued, refused episodes are skipped, the rest are
+queued, and the confirmation gives the number skipped and the first reason.
+Downloads queued by an older release are given their resolved path at each
+start-up; until a later release, one whose path cannot be resolved then is not
+checked against new downloads.
+
 ## Watch History
 
 Lobster saves your watch position. Resume where you left off:

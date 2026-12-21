@@ -29,6 +29,7 @@ func TestManagerPassesStoredYearToResolver(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	mgr.Start(ctx)
+	defer mgr.Stop()
 
 	if _, err := mgr.Queue(&store.Download{
 		Title:      "Spider-Man",
