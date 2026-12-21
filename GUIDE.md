@@ -123,9 +123,9 @@ failed or cancelled download keeps its file, because Retry can still
 run it; remove it from the queue (Backspace in the Downloads tab) to free the
 file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
-Downloads queued by an older release are given their resolved path at each
-start-up; until a later release, one whose path cannot be resolved then is not
-checked against new downloads.
+A download queued by an older release is checked against new downloads from
+the first start-up that can resolve its path; until a later release, one whose
+path cannot be resolved is not checked.
 
 ## Watch History
 

@@ -654,3 +654,17 @@ func TestOpenKeysKeyableOlderRowsAndSkipsUnkeyableOnes(t *testing.T) {
 		t.Fatalf("insert beside an unkeyable older row = %v, want it stored", err)
 	}
 }
+
+func TestDestinationKeyResolvesADriveRootedPathAgainstTheCurrentDrive(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("drive-rooted paths exist only on Windows")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooted := `\lobster-missing-dir\Movie.mkv`
+	if got, want := mustKey(t, rooted), mustKey(t, filepath.VolumeName(wd)+rooted); got != want {
+		t.Fatalf("DestinationKey(%q) = %q, want %q", rooted, got, want)
+	}
+}
