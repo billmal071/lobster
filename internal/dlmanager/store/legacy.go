@@ -30,18 +30,16 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	type failure struct {
+		row
+		err error
+	}
+	var failed []failure
 	for _, r := range pending {
 		key, keyErr := keyLegacyDestination(r.path)
 		if keyErr != nil {
-			if unkeyed != nil || errors.Is(keyErr, ErrNoDestination) {
-				continue
-			}
-			unfinished, err := stillUnfinished(db, r.id)
-			if err != nil {
-				return nil, err
-			}
-			if unfinished {
-				unkeyed = fmt.Errorf("cannot check download #%d's output path %s; fix its access or remove the download: %w", r.id, r.path, keyErr)
+			if !errors.Is(keyErr, ErrNoDestination) {
+				failed = append(failed, failure{r, keyErr})
 			}
 			continue
 		}
@@ -49,7 +47,16 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 			return nil, err
 		}
 	}
-	return unkeyed, nil
+	for _, f := range failed {
+		unfinished, err := stillUnfinished(db, f.id)
+		if err != nil {
+			return nil, err
+		}
+		if unfinished {
+			return fmt.Errorf("cannot check download #%d's output path %s; fix its access or remove the download: %w", f.id, f.path, f.err), nil
+		}
+	}
+	return nil, nil
 }
 
 func stillUnfinished(db *sql.DB, id int) (bool, error) {

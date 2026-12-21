@@ -724,6 +724,67 @@ func TestInsertStillRefusesForALegacyRowThatStaysUnfinishedAndCannotBeKeyed(t *t
 	}
 }
 
+func TestInsertDoesNotRefuseForALegacyRowThatFinishedWhileLaterRowsWereBeingKeyed(t *testing.T) {
+	for name, finish := range map[string]string{
+		"completed": `UPDATE downloads SET status = 'completed' WHERE id = ?`,
+		"removed":   `DELETE FROM downloads WHERE id = ?`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			dir := t.TempDir()
+			blocking := filepath.Join(dir, "Old.mkv")
+			blockingID := insertLegacy(t, s, blocking, "downloading")
+			later := filepath.Join(dir, "Later.mkv")
+			insertLegacy(t, s, later, "completed")
+			original := keyLegacyDestination
+			t.Cleanup(func() { keyLegacyDestination = original })
+			keyLegacyDestination = func(path string) (string, error) {
+				switch path {
+				case blocking:
+					return "", fs.ErrPermission
+				case later:
+					if _, err := s.db.Exec(finish, blockingID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return original(path)
+			}
+
+			if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err != nil {
+				t.Fatalf("insert: %v; the blocking row was %s while later rows were keyed", err, name)
+			}
+		})
+	}
+}
+
+func TestInsertRefusesForAnotherUnkeyableRowWhenTheFirstFinishedDuringKeying(t *testing.T) {
+	s := openTestStore(t)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "First.mkv")
+	firstID := insertLegacy(t, s, first, "downloading")
+	second := filepath.Join(dir, "Second.mkv")
+	secondID := insertLegacy(t, s, second, "downloading")
+	original := keyLegacyDestination
+	t.Cleanup(func() { keyLegacyDestination = original })
+	keyLegacyDestination = func(path string) (string, error) {
+		switch path {
+		case first:
+			return "", fs.ErrPermission
+		case second:
+			if _, err := s.db.Exec(`DELETE FROM downloads WHERE id = ?`, firstID); err != nil {
+				t.Fatal(err)
+			}
+			return "", fs.ErrPermission
+		}
+		return original(path)
+	}
+
+	want := fmt.Sprintf("#%d", secondID)
+	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
+	}
+}
+
 func requireUnresolvable(t *testing.T, path string) error {
 	t.Helper()
 	key, err := DestinationKey(path)
