@@ -125,6 +125,15 @@ file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
 While an unfinished download from an older release has a path lobster cannot
 read or resolve, the queue refuses new downloads and names it; fix its access or remove it.
+Removing a running download waits up to 30 seconds for it to stop; if it has
+not stopped by then it stays in the queue, still owning its file, and the
+stopped run cannot complete; remove it again to delete it. A download that had already
+finished when you removed it is deleted once its result is saved. Retry leaves
+a cancelled download failed until it has stopped. Only downloads running in
+the same lobster process are waited for, so run one lobster at a time on a
+download queue. Choosing something to watch closes the TUI, but its downloads
+keep running until playback ends and that lobster exits; wait for it before
+starting another.
 
 ## Watch History
 
