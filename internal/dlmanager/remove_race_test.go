@@ -86,6 +86,20 @@ func run(mgr *Manager, dl *store.Download) chan struct{} {
 	return finished
 }
 
+func removeOnceStopped(t *testing.T, mgr *Manager, id int) <-chan error {
+	t.Helper()
+	mgr.mu.Lock()
+	job := mgr.active[id]
+	mgr.mu.Unlock()
+	if job == nil {
+		t.Fatalf("download %d has no running attempt", id)
+	}
+	removed := make(chan error, 1)
+	go func() { removed <- mgr.Remove(id) }()
+	waitUntil(t, "Remove to stop the attempt", job.stopped.Load)
+	return removed
+}
+
 func TestRemoveWaitsForTheRunningWorkerToStop(t *testing.T) {
 	mgr, srv, dir := setupTestManager(t, []byte("OLD"))
 	mgr.ctx = context.Background()
@@ -94,8 +108,7 @@ func TestRemoveWaitsForTheRunningWorkerToStop(t *testing.T) {
 	id, finished := startClaimed(t, mgr, out)
 	<-gate.entered
 
-	removed := make(chan error, 1)
-	go func() { removed <- mgr.Remove(id) }()
+	removed := removeOnceStopped(t, mgr, id)
 	select {
 	case err := <-removed:
 		t.Fatalf("Remove returned %v while the worker was still running", err)
@@ -242,8 +255,7 @@ func TestRemoveWaitsForTheAttemptThatFollowedAStoppedOne(t *testing.T) {
 	waitFor(t, firstDone, "the first attempt")
 	waitFor(t, second.entered, "the second attempt to start")
 
-	removed := make(chan error, 1)
-	go func() { removed <- mgr.Remove(id) }()
+	removed := removeOnceStopped(t, mgr, id)
 	select {
 	case err := <-removed:
 		t.Fatalf("Remove returned %v while the second attempt was still running", err)
