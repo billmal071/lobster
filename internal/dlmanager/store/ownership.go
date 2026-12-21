@@ -261,7 +261,7 @@ func (s *Store) otherDestinationOwner(id int, path string) (*DestinationOwnedErr
 	owned := &DestinationOwnedError{Path: path}
 	err := s.db.QueryRow(`SELECT other.id, other.title FROM downloads AS self
 		JOIN downloads AS other ON other.output_key = self.output_key
-		WHERE self.id = ? AND other.id <> self.id AND other.status <> 'completed'
+		WHERE self.id = ? AND self.output_key <> '' AND other.id <> self.id AND other.status <> 'completed'
 		ORDER BY other.id LIMIT 1`, id).
 		Scan(&owned.OwnerID, &owned.OwnerTitle)
 	if err == sql.ErrNoRows {
