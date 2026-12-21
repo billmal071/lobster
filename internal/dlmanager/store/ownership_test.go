@@ -866,3 +866,205 @@ func TestInsertRefusesWhileAnUnfinishedLegacyRowHasADanglingSymlink(t *testing.T
 		})
 	}
 }
+
+func insertLegacy(t *testing.T, s *Store, path, status string) int {
+	t.Helper()
+	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
+		VALUES ('Old', 'Old', 'movie', ?, '', ?)`, path, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return int(id)
+}
+
+func requireStatus(t *testing.T, s *Store, id int, want string) {
+	t.Helper()
+	got, err := s.GetDownload(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != want {
+		t.Fatalf("status = %q, want %q", got.Status, want)
+	}
+}
+
+func danglingPath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	link := filepath.Join(dir, "Movie.mkv")
+	symlinkOrSkip(t, filepath.Join(dir, "missing", "Target.mkv"), link)
+	return link
+}
+
+func TestRequeueDuringKeyingCannotHideAnUnkeyableLegacyRowFromInsert(t *testing.T) {
+	s := openTestStore(t)
+	dir := t.TempDir()
+	unkeyable := insertLegacy(t, s, danglingPath(t), "completed")
+	later := filepath.Join(dir, "Later.mkv")
+	insertLegacy(t, s, later, "completed")
+	original := keyLegacyDestination
+	t.Cleanup(func() { keyLegacyDestination = original })
+	var requeueErr error
+	keyLegacyDestination = func(path string) (string, error) {
+		if path == later {
+			requeueErr = s.UpdateStatus(unkeyable, "queued", "")
+		}
+		return original(path)
+	}
+
+	_, insertErr := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv")))
+	if !errors.Is(requeueErr, ErrUnresolvableDestination) {
+		t.Fatalf("requeue err = %v, want ErrUnresolvableDestination", requeueErr)
+	}
+	if insertErr != nil {
+		t.Fatalf("insert: %v", insertErr)
+	}
+	requireStatus(t, s, unkeyable, "completed")
+}
+
+func TestLeavingCompletedOrRequeueingRefusesADestinationThatCannotBeKeyed(t *testing.T) {
+	for _, tc := range []struct{ from, to string }{
+		{"completed", "queued"},
+		{"completed", "paused"},
+		{"completed", "failed"},
+		{"failed", "queued"},
+		{"paused", "queued"},
+	} {
+		for name, path := range map[string]string{"dangling symlink": "dangling", "no path": ""} {
+			t.Run(tc.from+" to "+tc.to+" with "+name, func(t *testing.T) {
+				s := openTestStore(t)
+				if path != "" {
+					path = danglingPath(t)
+				}
+				id := insertLegacy(t, s, path, tc.from)
+				err := s.UpdateStatus(id, tc.to, "")
+				if !errors.Is(err, ErrUnresolvableDestination) && !errors.Is(err, ErrNoDestination) {
+					t.Fatalf("err = %v, want a refusal to key the destination", err)
+				}
+				if !strings.Contains(err.Error(), fmt.Sprintf("#%d", id)) {
+					t.Fatalf("message %q does not name the download", err)
+				}
+				requireStatus(t, s, id, tc.from)
+			})
+		}
+	}
+}
+
+func TestStatusChangesThatKeepAnUnkeyableRowUnfinishedAreAllowed(t *testing.T) {
+	for _, tc := range []struct{ from, to string }{
+		{"downloading", "paused"},
+		{"downloading", "failed"},
+		{"queued", "downloading"},
+		{"downloading", "completed"},
+	} {
+		t.Run(tc.from+" to "+tc.to, func(t *testing.T) {
+			s := openTestStore(t)
+			id := insertLegacy(t, s, danglingPath(t), tc.from)
+			if err := s.UpdateStatus(id, tc.to, ""); err != nil {
+				t.Fatal(err)
+			}
+			requireStatus(t, s, id, tc.to)
+		})
+	}
+}
+
+func TestRequeueKeysALegacyRowsDestination(t *testing.T) {
+	for _, from := range []string{"completed", "failed"} {
+		t.Run(from, func(t *testing.T) {
+			s := openTestStore(t)
+			path := filepath.Join(t.TempDir(), "Old.mkv")
+			id := insertLegacy(t, s, path, from)
+			if err := s.UpdateStatus(id, "queued", ""); err != nil {
+				t.Fatal(err)
+			}
+			var key string
+			if err := s.db.QueryRow(`SELECT output_key FROM downloads WHERE id = ?`, id).Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			if want := mustKey(t, path); key != want {
+				t.Fatalf("output_key = %q, want %q", key, want)
+			}
+		})
+	}
+}
+
+func TestRequeueRefusesADestinationNowOwnedByAnotherDownload(t *testing.T) {
+	for name, keyed := range map[string]bool{"keyed": true, "legacy": false} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			path := filepath.Join(t.TempDir(), "Movie.mkv")
+			var done int
+			if keyed {
+				id, err := s.InsertDownload(downloadAt(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.UpdateStatus(id, "completed", ""); err != nil {
+					t.Fatal(err)
+				}
+				done = id
+			} else {
+				done = insertLegacy(t, s, path, "completed")
+			}
+			owner, err := s.InsertDownload(downloadAt(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireOwnedBy(t, s.UpdateStatus(done, "queued", ""), owner)
+			requireStatus(t, s, done, "completed")
+		})
+	}
+}
+
+func TestConcurrentRequeuesOfOneDestinationExactlyOneWins(t *testing.T) {
+	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	ids := []int{insertLegacy(t, s, path, "completed"), insertLegacy(t, s, path, "completed")}
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = s.UpdateStatus(id, "queued", "")
+		}()
+	}
+	wg.Wait()
+	won := 0
+	for i, err := range errs {
+		if err == nil {
+			won++
+			continue
+		}
+		requireOwnedBy(t, err, ids[1-i])
+	}
+	if won != 1 {
+		t.Fatalf("requeues that succeeded = %d, want exactly 1 (errs %v)", won, errs)
+	}
+}
+
+func TestRequeueSucceedsWhenItsOwnRowWasRequeuedBeforeTheOwnerLookup(t *testing.T) {
+	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	done := insertLegacy(t, s, path, "completed")
+	other, err := s.InsertDownload(downloadAt(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := findDestinationOwner
+	stubOwnerLookup(t, func(s *Store, key, path string) (*DestinationOwnedError, error) {
+		if _, err := s.db.Exec(`UPDATE downloads SET status = 'completed' WHERE id = ?`, other); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE downloads SET status = 'queued', output_key = ? WHERE id = ?`, key, done); err != nil {
+			t.Fatal(err)
+		}
+		return real(s, key, path)
+	})
+
+	if err := s.UpdateStatus(done, "queued", ""); err != nil {
+		t.Fatalf("requeue: %v", err)
+	}
+	requireStatus(t, s, done, "queued")
+}
