@@ -78,10 +78,16 @@ func DestinationKey(path string) (string, error) {
 
 func resolveExistingPrefix(path string) (string, error) {
 	prefix, rest := path, ""
+	var childErr error
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
 			elems := pathElements(rest)
+			if len(elems) > 0 {
+				if _, lerr := os.Lstat(filepath.Join(resolved, elems[0])); lerr == nil {
+					return "", childErr
+				}
+			}
 			for i, elem := range elems {
 				if elem == ".." && i > 0 {
 					next := append(append([]string{resolved}, elems[:i-1]...), elems[i+1:]...)
@@ -93,9 +99,7 @@ func resolveExistingPrefix(path string) (string, error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-		if _, lerr := os.Lstat(prefix); lerr == nil {
-			return "", err
-		}
+		childErr = err
 		parent, base, ok := splitLastElement(prefix)
 		if !ok {
 			return filepath.Clean(path), nil
@@ -153,19 +157,18 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 var keyLegacyDestination = DestinationKey
 
 func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
-	rows, err := db.Query(`SELECT id, output_path, status FROM downloads WHERE output_key = ''`)
+	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
 	if err != nil {
 		return nil, err
 	}
 	type row struct {
-		id     int
-		path   string
-		status string
+		id   int
+		path string
 	}
 	var pending []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.path, &r.status); err != nil {
+		if err := rows.Scan(&r.id, &r.path); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -178,7 +181,7 @@ func backfillDestinationKeys(db *sql.DB) (unkeyed, err error) {
 	for _, r := range pending {
 		key, keyErr := keyLegacyDestination(r.path)
 		if keyErr != nil {
-			if unkeyed != nil || r.status == "completed" || errors.Is(keyErr, ErrNoDestination) {
+			if unkeyed != nil || errors.Is(keyErr, ErrNoDestination) {
 				continue
 			}
 			unfinished, err := stillUnfinished(db, r.id)
