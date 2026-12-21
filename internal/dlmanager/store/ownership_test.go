@@ -668,3 +668,30 @@ func TestDestinationKeyResolvesADriveRootedPathAgainstTheCurrentDrive(t *testing
 		t.Fatalf("DestinationKey(%q) = %q, want %q", rooted, got, want)
 	}
 }
+
+func TestRetryIsNotRefusedByAnotherUnkeyedDownload(t *testing.T) {
+	s := openTestStore(t)
+	dir := t.TempDir()
+	var ids []int
+	for _, name := range []string{"A.mkv", "B.mkv"} {
+		id, err := s.InsertDownload(downloadAt(filepath.Join(dir, name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := s.db.Exec(`UPDATE downloads SET status = 'failed', output_key = ''`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetryDownload(ids[0]); err != nil {
+		t.Fatalf("RetryDownload beside another unkeyed failed download = %v, want it queued", err)
+	}
+	if err := s.RetryDownload(ids[1]); err != nil {
+		t.Fatalf("RetryDownload beside another unkeyed queued download = %v, want it queued", err)
+	}
+	for _, id := range ids {
+		if d, _ := s.GetDownload(id); d.Status != "queued" {
+			t.Fatalf("download %d = %s, want queued", id, d.Status)
+		}
+	}
+}

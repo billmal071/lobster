@@ -232,7 +232,7 @@ func (s *Store) RetryDownload(id int) error {
 				updated_at = CURRENT_TIMESTAMP
 			WHERE id = ? AND status = 'failed' AND NOT EXISTS (
 				SELECT 1 FROM downloads AS other
-				WHERE other.output_key = downloads.output_key AND other.id <> downloads.id AND other.status <> 'completed')`, id)
+				WHERE downloads.output_key <> '' AND other.output_key = downloads.output_key AND other.id <> downloads.id AND other.status <> 'completed')`, id)
 		if err != nil {
 			return fmt.Errorf("retrying download: %w", err)
 		}
