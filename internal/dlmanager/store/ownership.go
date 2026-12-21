@@ -38,21 +38,24 @@ func (e *DestinationOwnedError) Is(target error) bool { return target == ErrDest
 // prefix and the missing rest appended, a ".." in that rest cancelling the
 // element before it. Only a missing element shortens the prefix. Any other
 // resolution error, or a symlink that does not resolve, returns
-// ErrUnresolvableDestination; an os.Getwd error for a relative path is wrapped
-// without it. Windows cleans the path first, as its OS does.
+// ErrUnresolvableDestination; an error making the path absolute is wrapped
+// without it. Windows uses filepath.Abs, which cleans the path as its OS does.
 func DestinationKey(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", ErrNoDestination
 	}
-	if !filepath.IsAbs(path) {
+	if runtime.GOOS == "windows" {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", fmt.Errorf("resolving output path: %w", err)
+		}
+		path = abs
+	} else if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
 			return "", fmt.Errorf("resolving output path: %w", err)
 		}
 		path = wd + string(filepath.Separator) + path
-	}
-	if runtime.GOOS == "windows" {
-		path = filepath.Clean(path)
 	}
 	resolved, err := resolveExistingPrefix(path)
 	if err != nil {
