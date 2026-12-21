@@ -1068,3 +1068,64 @@ func TestRequeueSucceedsWhenItsOwnRowWasRequeuedBeforeTheOwnerLookup(t *testing.
 	}
 	requireStatus(t, s, done, "queued")
 }
+
+func onceBetweenStatusReadAndWrite(t *testing.T, change func(s *Store)) {
+	t.Helper()
+	real := betweenStatusReadAndWrite
+	fired := false
+	betweenStatusReadAndWrite = func(s *Store) {
+		if !fired {
+			fired = true
+			change(s)
+		}
+	}
+	t.Cleanup(func() { betweenStatusReadAndWrite = real })
+}
+
+func TestPauseRacingACompletionAndANewOwnerIsRefused(t *testing.T) {
+	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	first, err := s.InsertDownload(downloadAt(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateStatus(first, "downloading", ""); err != nil {
+		t.Fatal(err)
+	}
+	var second int
+	onceBetweenStatusReadAndWrite(t, func(s *Store) {
+		if _, err := s.db.Exec(`UPDATE downloads SET status = 'completed' WHERE id = ?`, first); err != nil {
+			t.Fatal(err)
+		}
+		if second, err = s.InsertDownload(downloadAt(path)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	err = s.UpdateStatus(first, "paused", "")
+	requireOwnedBy(t, err, second)
+	requireStatus(t, s, first, "completed")
+}
+
+func TestPauseKeepsAKeyAssignedBetweenTheReadAndTheWrite(t *testing.T) {
+	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	legacy := insertLegacy(t, s, path, "downloading")
+	onceBetweenStatusReadAndWrite(t, func(s *Store) {
+		if unkeyed, err := backfillDestinationKeys(s.db); err != nil || unkeyed != nil {
+			t.Fatalf("backfill: %v, %v", unkeyed, err)
+		}
+	})
+
+	if err := s.UpdateStatus(legacy, "paused", ""); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, s, legacy, "paused")
+	var key string
+	if err := s.db.QueryRow(`SELECT output_key FROM downloads WHERE id = ?`, legacy).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if want := mustKey(t, path); key != want {
+		t.Fatalf("output_key = %q, want %q", key, want)
+	}
+}

@@ -359,11 +359,12 @@ func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 				return fmt.Errorf("download #%d: %w", id, err)
 			}
 		}
+		betweenStatusReadAndWrite(s)
 		res, err := s.db.Exec(`
 			UPDATE downloads SET status = ?, error = ?, output_key = ?, updated_at = CURRENT_TIMESTAMP
 			WHERE id = ? AND status = ? AND output_key = ? AND (NOT ? OR NOT EXISTS (
-				SELECT 1 FROM downloads WHERE output_key = ? AND id <> ? AND status <> 'completed'))`,
-			status, errMsg, newKey, id, current, key, claims, newKey, id)
+				SELECT 1 FROM downloads WHERE output_key = ? AND status <> 'completed'))`,
+			status, errMsg, newKey, id, current, key, claims, newKey)
 		if err != nil {
 			return fmt.Errorf("updating status: %w", err)
 		}
@@ -383,6 +384,8 @@ func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 	}
 	return fmt.Errorf("updating status: download %d kept changing; try again", id)
 }
+
+var betweenStatusReadAndWrite = func(*Store) {}
 
 // UpdateProgress updates byte and segment progress counters.
 func (s *Store) UpdateProgress(id int, doneBytes int64, doneSegments int) error {
