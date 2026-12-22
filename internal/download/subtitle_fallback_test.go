@@ -335,22 +335,24 @@ func TestDownloadWithoutSubtitleFailsAndRemovesTheTempWhenTheMoveFails(t *testin
 func TestDownloadWithoutSubtitleLeavesTheModeOfAFileSwappedInForItsTempAlone(t *testing.T) {
 	installFakeFFmpeg(t, "swap")
 	sentinel := filepath.Join(t.TempDir(), "private")
-	if err := os.WriteFile(sentinel, []byte("secret"), 0o600); err != nil {
+	if err := os.WriteFile(sentinel, []byte("secret"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(sentinel, 0o600); err != nil {
+	if err := os.Chmod(sentinel, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_FFMPEG_SENTINEL", sentinel)
 
-	_, _ = Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", t.TempDir(), writeUnreadableSubtitle(t))
+	if _, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", t.TempDir(), writeUnreadableSubtitle(t)); err != nil {
+		t.Fatalf("Download: %v", err)
+	}
 
 	info, err := os.Stat(sentinel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("file swapped in for the temp has mode %v, want 0600 untouched", info.Mode().Perm())
+	if info.Mode().Perm() != 0o700 {
+		t.Errorf("file swapped in for the temp has mode %v, want 0700 untouched", info.Mode().Perm())
 	}
 }
 
