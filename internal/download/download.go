@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,13 +113,13 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 }
 
 func createSiblingTemp(outputPath string) (string, error) {
-	base := strings.TrimSuffix(filepath.Base(outputPath), filepath.Ext(outputPath))
-	f, err := os.CreateTemp(filepath.Dir(outputPath), base+".*.nosub.part.mkv")
+	name := filepath.Join(filepath.Dir(outputPath), "lobster-nosub-"+strconv.FormatUint(rand.Uint64(), 36)+".part.mkv")
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return "", fmt.Errorf("creating a temp file for it: %w", err)
 	}
 	f.Close()
-	return f.Name(), nil
+	return name, nil
 }
 
 // probeDuration returns the duration (in seconds) of a media file using ffprobe.

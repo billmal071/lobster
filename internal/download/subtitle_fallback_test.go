@@ -276,7 +276,7 @@ func TestDownloadWithoutSubtitleLeavesASiblingNamedLikeItsTempAlone(t *testing.T
 	logPath := installFakeFFmpeg(t, "")
 	installFakeFFprobe(t)
 	dir := t.TempDir()
-	sibling := filepath.Join(dir, "Movie.nosub.part.mkv")
+	sibling := filepath.Join(dir, "lobster-nosub.part.mkv")
 	if err := os.WriteFile(sibling, []byte("another video"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -328,5 +328,45 @@ func TestDownloadWithoutSubtitleFailsAndRemovesTheTempWhenTheMoveFails(t *testin
 	}
 	if names := dirEntries(t, dir); len(names) != 1 || names[0] != "Movie.mkv" {
 		t.Errorf("output directory = %q, want only the directory blocking Movie.mkv", names)
+	}
+}
+
+func TestDownloadWithoutSubtitleWorksForATitleNearTheFilenameLimit(t *testing.T) {
+	installFakeFFmpeg(t, "")
+	dir := t.TempDir()
+	title := strings.Repeat("a", 250)
+
+	out, err := Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, title, dir, writeUnreadableSubtitle(t))
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if body, err := os.ReadFile(out); err != nil || string(body) != "video" {
+		t.Fatalf("output %s = %q, %v; want the video", out, body, err)
+	}
+}
+
+func TestDownloadWithoutSubtitleGivesTheVideoTheSameModeAsAnOrdinaryDownload(t *testing.T) {
+	installFakeFFmpeg(t, "")
+	dir := t.TempDir()
+	stream := &media.Stream{URL: "https://cdn.example/v.m3u8"}
+
+	ordinary, err := Download(stream, "Ordinary", dir, "")
+	if err != nil {
+		t.Fatalf("ordinary Download: %v", err)
+	}
+	fallback, err := Download(stream, "Fallback", dir, writeUnreadableSubtitle(t))
+	if err != nil {
+		t.Fatalf("fallback Download: %v", err)
+	}
+	want, err := os.Stat(ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Stat(fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode().Perm() != want.Mode().Perm() {
+		t.Errorf("fallback video mode = %v, want %v like an ordinary download", got.Mode().Perm(), want.Mode().Perm())
 	}
 }
