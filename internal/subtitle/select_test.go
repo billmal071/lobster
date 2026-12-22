@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"lobster/internal/lang"
 	"lobster/internal/media"
 )
 
@@ -67,7 +68,7 @@ func TestForPlayerRealVidzeeListFrench(t *testing.T) {
 	}
 }
 
-func TestForPlayerLanguageOutsideAliasTableMatchesByName(t *testing.T) {
+func TestForPlayerRealVidzeeListRomanian(t *testing.T) {
 	got := ForPlayer(loadVidzee127(t), "romanian")
 	if len(got) != MaxPlayerSubtitles {
 		t.Fatalf("ForPlayer(romanian) kept %d, want %d", len(got), MaxPlayerSubtitles)
@@ -504,7 +505,7 @@ func TestLabelNamingAnotherLanguageOutranksFileName(t *testing.T) {
 	}
 }
 
-func TestCodeOutsideTheLangTableMatchesItsLanguageName(t *testing.T) {
+func TestCodeAndLanguageNameMatchEachOther(t *testing.T) {
 	for _, tc := range []struct {
 		sub  media.Subtitle
 		pref string
@@ -578,6 +579,14 @@ func TestFileNameIsReadFromTheDecodedURLPath(t *testing.T) {
 		got := matchesLanguage(media.Subtitle{URL: tc.url}, "en")
 		if got != tc.want {
 			t.Errorf("matchesLanguage(%q, en) = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestEverySearchLanguageIsInTheLangTable(t *testing.T) {
+	for name, code := range openSubtitlesCodes {
+		if got := lang.Canonical(code); got != name {
+			t.Errorf("lang.Canonical(%q) = %q, want %q", code, got, name)
 		}
 	}
 }
