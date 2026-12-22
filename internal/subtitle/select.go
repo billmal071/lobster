@@ -1,6 +1,7 @@
 package subtitle
 
 import (
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -193,10 +194,11 @@ func isRegionSubtag(r []rune) bool {
 func isSubtagSeparator(r rune) bool { return r == '-' || r == '_' }
 
 func urlStem(rawURL string) string {
-	if i := strings.IndexAny(rawURL, "?#"); i >= 0 {
-		rawURL = rawURL[:i]
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
 	}
-	base := path.Base(rawURL)
+	base := path.Base(u.Path)
 	return strings.TrimSuffix(base, path.Ext(base))
 }
 
