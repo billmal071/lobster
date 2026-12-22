@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -19,7 +20,7 @@ var (
 
 // agentLiveTV builds the Live TV provider. A package var so tests can supply
 // one over a temp-file playlist instead of one that reaches the network.
-var agentLiveTV = func(sources []string) *provider.LiveTV { return provider.NewLiveTV(sources) }
+var agentLiveTV = newLiveTV
 
 // agentLiveSources is the configured source list, seamed for the same reason.
 // It takes the load's context because discovering the sources can itself
@@ -62,14 +63,15 @@ func channelsRun(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	sources := agentLiveSources(ctx)
+	warnings := tbcplOutageWarnings()
 	if len(sources) == 0 {
-		return emitErr("not_configured", exitUsage,
+		return emitErrDetail("not_configured", exitUsage, warningsDetail(warnings),
 			"no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed")
 	}
 
 	p := agentLiveTV(sources)
 	if err := p.LoadContext(ctx); err != nil {
-		return emitErr("providers_failed", exitProvidersFailed, "%v", err)
+		return emitErrDetail("providers_failed", exitProvidersFailed, warningsDetail(warnings), "%v", err)
 	}
 
 	// cmd.Flags().Changed, not the value: an explicit `--category ""` is a
@@ -88,12 +90,33 @@ func channelsRun(cmd *cobra.Command, args []string) error {
 	// separately from find rather than as a flag on it.
 	failed := p.FailedSources()
 	if !listing {
-		return emitChannelCategories(p, failed)
+		return emitChannelCategories(p, failed, warnings)
 	}
-	return emitChannelRows(p, failed)
+	return emitChannelRows(p, failed, warnings)
 }
 
-func emitChannelCategories(p *provider.LiveTV, failed []string) error {
+// tbcplOutageWarnings must run after agentLiveSources: it reads, never loads, the catalog.
+func tbcplOutageWarnings() []map[string]any {
+	if cfg == nil || !cfg.TBCPLFeed || tbcplCatVal == nil || tbcplCatVal.DroppedCache == nil {
+		return nil
+	}
+	d := tbcplCatVal.DroppedCache
+	return []map[string]any{{
+		"code":           "tbcpl_list_outdated",
+		"cache_age_days": d.AgeDays,
+		"message": fmt.Sprintf("the TBCPL list could not be refreshed (%s) and its %d-day-old cache was set aside for the built-in list, so live TV playlists from TBCPL may be missing",
+			d.Err, d.AgeDays),
+	}}
+}
+
+func warningsDetail(warnings []map[string]any) map[string]any {
+	if len(warnings) == 0 {
+		return nil
+	}
+	return map[string]any{"warnings": warnings}
+}
+
+func emitChannelCategories(p *provider.LiveTV, failed []string, warnings []map[string]any) error {
 	failed = sanitizeFailedSources(failed)
 	counts := map[string]int{}
 	for _, ch := range p.AllChannels() {
@@ -108,7 +131,7 @@ func emitChannelCategories(p *provider.LiveTV, failed []string) error {
 	sort.Strings(names)
 
 	if len(names) == 0 && len(failed) > 0 {
-		return emitErr("providers_failed", exitProvidersFailed,
+		return emitErrDetail("providers_failed", exitProvidersFailed, warningsDetail(warnings),
 			"no channels loaded; failed source(s): %s", strings.Join(failed, ", "))
 	}
 
@@ -120,10 +143,13 @@ func emitChannelCategories(p *provider.LiveTV, failed []string) error {
 	if len(failed) > 0 {
 		payload["failed_sources"] = failed
 	}
+	if len(warnings) > 0 {
+		payload["warnings"] = warnings
+	}
 	return emitJSON(payload)
 }
 
-func emitChannelRows(p *provider.LiveTV, failed []string) error {
+func emitChannelRows(p *provider.LiveTV, failed []string, warnings []map[string]any) error {
 	failed = sanitizeFailedSources(failed)
 	wantCat := strings.ToLower(strings.TrimSpace(flagChannelsCategory))
 	wantName := strings.ToLower(strings.TrimSpace(flagChannelsSearch))
@@ -165,14 +191,17 @@ func emitChannelRows(p *provider.LiveTV, failed []string) error {
 	}
 	if len(out) == 0 {
 		if len(failed) > 0 {
-			return emitErr("providers_failed", exitProvidersFailed,
+			return emitErrDetail("providers_failed", exitProvidersFailed, warningsDetail(warnings),
 				"no channel matched; failed source(s): %s", strings.Join(failed, ", "))
 		}
-		return emitErr("no_results", exitNoResults, "no channel matched")
+		return emitErrDetail("no_results", exitNoResults, warningsDetail(warnings), "no channel matched")
 	}
 	payload := map[string]any{"channels": out}
 	if len(failed) > 0 {
 		payload["failed_sources"] = failed
+	}
+	if len(warnings) > 0 {
+		payload["warnings"] = warnings
 	}
 	return emitJSON(payload)
 }

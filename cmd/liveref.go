@@ -97,7 +97,7 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 
 	sources := agentLiveSources(ctx)
 	if len(sources) == 0 {
-		return emitErr("not_configured", exitUsage,
+		return emitErrDetail("not_configured", exitUsage, warningsDetail(tbcplOutageWarnings()),
 			"no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed")
 	}
 
@@ -219,7 +219,7 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 			"%q could not be matched: its playlist (%s) failed to load; the channel may still exist",
 			r.Title, r.Source)
 	}
-	return provider.Channel{}, emitErr("no_results", exitNoResults,
+	return provider.Channel{}, emitErrDetail("no_results", exitNoResults, warningsDetail(tbcplOutageWarnings()),
 		"%q is no longer in your playlists; re-run 'lobster channels' to get a current ref", r.Title)
 }
 
