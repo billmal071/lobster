@@ -198,8 +198,12 @@ func urlStem(rawURL string) string {
 	if err != nil {
 		return ""
 	}
-	base := path.Base(u.Path)
-	return strings.TrimSuffix(base, path.Ext(base))
+	escaped := u.EscapedPath()
+	name, err := url.PathUnescape(escaped[strings.LastIndex(escaped, "/")+1:])
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(name, path.Ext(name))
 }
 
 func usableURL(u string) bool {

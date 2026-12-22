@@ -564,7 +564,7 @@ func TestFileNameLanguageIsItsLastKnownLanguage(t *testing.T) {
 	}
 }
 
-func TestFileNameIsReadFromTheDecodedURLPath(t *testing.T) {
+func TestFileNameIsTheLastURLPathSegmentDecoded(t *testing.T) {
 	for _, tc := range []struct {
 		url  string
 		want bool
@@ -575,6 +575,16 @@ func TestFileNameIsReadFromTheDecodedURLPath(t *testing.T) {
 		{"https://cdn.example.com/movie%5Fen.vtt", true},
 		{"https://cdn.example.com/movie%2Den.vtt", true},
 		{"https://cdn.example.com/English/movie_fr.vtt", false},
+		{"https://cdn.example.com/subs/english/", false},
+		{"https://cdn.example.com/subs/english//", false},
+		{"https://cdn.example.com/x/english%2Fmovie.vtt", true},
+		{"https://cdn.example.com/english/movie%2Ffr.vtt", false},
+		{"https://cdn.example.com/movie.vtt?lang=english#english", false},
+		{"https://cdn.example.com/english/..", false},
+		{"https://cdn.example.com/english/../movie.vtt", false},
+		{"https://cdn.example.com/x/película_en.vtt", true},
+		{"https://cdn.example.com/x/pel%C3%ADcula_en.vtt", true},
+		{"https://cdn.example.com/x/%zz_en.vtt", false},
 	} {
 		got := matchesLanguage(media.Subtitle{URL: tc.url}, "en")
 		if got != tc.want {
