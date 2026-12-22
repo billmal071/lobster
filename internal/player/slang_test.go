@@ -17,6 +17,14 @@ func TestSubLangArgs(t *testing.T) {
 	if got := subLangArgs("fr"); len(got) != 1 || got[0] != "--slang=fre,fra,fr,french" {
 		t.Errorf("subLangArgs(fr) = %v", got)
 	}
+	for _, pref := range []string{"swedish", "sv", "swe"} {
+		if got := subLangArgs(pref); len(got) != 1 || got[0] != "--slang=swe,sv,swedish" {
+			t.Errorf("subLangArgs(%s) = %v", pref, got)
+		}
+	}
+	if got := subLangArgs("romanian"); len(got) != 1 || got[0] != "--slang=rum,ron,ro,romanian" {
+		t.Errorf("subLangArgs(romanian) = %v", got)
+	}
 	if got := subLangArgs(""); len(got) != 0 {
 		t.Errorf("subLangArgs(\"\") = %v, want none", got)
 	}
