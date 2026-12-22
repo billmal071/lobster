@@ -126,3 +126,28 @@ func TestPlaylistRedirectToALoopbackHostIsRefused(t *testing.T) {
 		t.Fatalf("loopback server reached %d times", n)
 	}
 }
+
+type requestlessTransport string
+
+func (body requestlessTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+}
+
+func TestPlaylistFromATransportThatOmitsTheRequestResolvesAgainstTheUpstream(t *testing.T) {
+	transport := requestlessTransport("#EXTM3U\n#EXTINF:4,\nseg.ts\n")
+	p, err := New("", "", WithClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	resp, err := http.Get(p.PlaylistURL("http://cdn.test/a/m.m3u8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if got, want := proxiedUpstreams(t, string(body)), []string{"http://cdn.test/a/seg.ts"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("children %q, want %q", got, want)
+	}
+}
