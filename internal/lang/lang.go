@@ -38,7 +38,7 @@ var aliases = map[string][]string{
 	"dutch":      {"dut", "nld", "nl"},
 	"polish":     {"pol", "pl"},
 	"swedish":    {"swe", "sv"},
-	"norwegian":  {"nor", "no"},
+	"norwegian":  {"nor", "nob", "nno", "no", "nb", "nn"},
 	"danish":     {"dan", "da"},
 	"finnish":    {"fin", "fi"},
 	"greek":      {"gre", "ell", "el"},
