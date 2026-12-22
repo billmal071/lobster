@@ -30,6 +30,7 @@ killed)
 	[ -e "$FAKE_FFMPEG_FINAL" ] && echo "$FAKE_FFMPEG_FINAL" >> "$FAKE_FFMPEG_LOG.final"
 	exit 1 ;;
 blockfinal) printf 'video' > "$last"; /bin/mkdir -p "$FAKE_FFMPEG_FINAL/x"; exit 0 ;;
+swap) printf 'video' > "$last"; /bin/rm "$last"; /bin/ln -s "$FAKE_FFMPEG_SENTINEL" "$last"; exit 0 ;;
 esac
 printf 'video' > "$last"
 `
@@ -328,6 +329,28 @@ func TestDownloadWithoutSubtitleFailsAndRemovesTheTempWhenTheMoveFails(t *testin
 	}
 	if names := dirEntries(t, dir); len(names) != 1 || names[0] != "Movie.mkv" {
 		t.Errorf("output directory = %q, want only the directory blocking Movie.mkv", names)
+	}
+}
+
+func TestDownloadWithoutSubtitleLeavesTheModeOfAFileSwappedInForItsTempAlone(t *testing.T) {
+	installFakeFFmpeg(t, "swap")
+	sentinel := filepath.Join(t.TempDir(), "private")
+	if err := os.WriteFile(sentinel, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FFMPEG_SENTINEL", sentinel)
+
+	_, _ = Download(&media.Stream{URL: "https://cdn.example/v.m3u8"}, "Movie", t.TempDir(), writeUnreadableSubtitle(t))
+
+	info, err := os.Stat(sentinel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("file swapped in for the temp has mode %v, want 0600 untouched", info.Mode().Perm())
 	}
 }
 

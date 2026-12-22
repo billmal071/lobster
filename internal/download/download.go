@@ -91,15 +91,19 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 	if subFile != "" {
 		if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: cannot remove the subtitled partial: %v\n", err)
-		} else if tempPath, finalMode, err := createSiblingTemp(outputPath); err != nil {
+		} else if temp, finalMode, err := createSiblingTemp(outputPath); err != nil {
 			lastErr = err
 			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: %v\n", err)
 		} else {
+			tempPath := temp.Name()
 			fmt.Fprintf(os.Stderr, "Skipping the subtitle %s and downloading the video without it\n", subFile)
 			attempts++
 			lastErr = runFFmpegDownload(ffmpegPath, stream, title, "", tempPath)
 			if lastErr == nil {
-				lastErr = os.Chmod(tempPath, finalMode)
+				lastErr = temp.Chmod(finalMode)
+			}
+			if closeErr := temp.Close(); lastErr == nil {
+				lastErr = closeErr
 			}
 			if lastErr == nil {
 				if lastErr = os.Rename(tempPath, outputPath); lastErr == nil {
@@ -115,22 +119,22 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", attempts, lastErr)
 }
 
-func createSiblingTemp(outputPath string) (string, os.FileMode, error) {
+func createSiblingTemp(outputPath string) (*os.File, os.FileMode, error) {
 	name := filepath.Join(filepath.Dir(outputPath), "lobster-nosub-"+strconv.FormatUint(rand.Uint64(), 36)+".part.mkv")
 	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
-		return "", 0, fmt.Errorf("creating a temp file for it: %w", err)
+		return nil, 0, fmt.Errorf("creating a temp file for it: %w", err)
 	}
 	info, err := f.Stat()
-	f.Close()
 	if err == nil {
-		err = os.Chmod(name, info.Mode().Perm()|0o200)
+		err = f.Chmod(info.Mode().Perm() | 0o200)
 	}
 	if err != nil {
+		f.Close()
 		os.Remove(name)
-		return "", 0, fmt.Errorf("creating a temp file for it: %w", err)
+		return nil, 0, fmt.Errorf("creating a temp file for it: %w", err)
 	}
-	return name, info.Mode().Perm(), nil
+	return f, info.Mode().Perm(), nil
 }
 
 // probeDuration returns the duration (in seconds) of a media file using ffprobe.
