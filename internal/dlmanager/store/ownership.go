@@ -141,3 +141,32 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	}
 	return owned, nil
 }
+
+func keyExistingDownloads(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
+	if err != nil {
+		return err
+	}
+	keys := map[int]string{}
+	for rows.Next() {
+		var id int
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			rows.Close()
+			return err
+		}
+		if key, err := DestinationKey(path); err == nil {
+			keys[id] = key
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, key := range keys {
+		if _, err := db.Exec(`UPDATE downloads SET output_key = ? WHERE id = ? AND output_key = ''`, key, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}

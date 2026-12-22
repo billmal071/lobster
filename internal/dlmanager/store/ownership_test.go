@@ -297,51 +297,6 @@ func TestInsertGivesUpWithoutNamingAnOwnerWhenOwnershipKeepsChanging(t *testing.
 	}
 }
 
-func TestInsertRefusesADestinationOwnedByALegacyRowThatCouldNotBeKeyedAtOpen(t *testing.T) {
-	if os.Getuid() == 0 || filepath.Separator == '\\' {
-		t.Skip("needs POSIX permissions enforced")
-	}
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "downloads.db")
-	private := filepath.Join(dir, "private")
-	if err := os.MkdirAll(filepath.Join(private, "sub"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(private, "sub", "Movie.mkv")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(previousReleaseSchema); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
-		VALUES ('Old', 'Old', 'movie', ?, 'paused')`, out); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-
-	if err := os.Chmod(private, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(private, 0755) })
-	s, err := Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if err := os.Chmod(private, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	var legacyID int
-	if err := s.db.QueryRow(`SELECT id FROM downloads WHERE output_path = ?`, out).Scan(&legacyID); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.InsertDownload(downloadAt(out))
-	requireOwnedBy(t, err, legacyID)
-}
-
 func mustKey(t *testing.T, path string) string {
 	t.Helper()
 	key, err := DestinationKey(path)
@@ -532,97 +487,6 @@ func TestDestinationKeyRefusesASymlinkCycle(t *testing.T) {
 	requireUnresolvable(t, filepath.Join(a, "Movie.mkv"))
 }
 
-func TestInsertRefusesWhileAnUnfinishedLegacyRowCannotBeKeyed(t *testing.T) {
-	if os.Getuid() == 0 || filepath.Separator == '\\' {
-		t.Skip("needs POSIX permissions enforced")
-	}
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "downloads.db")
-	real := filepath.Join(dir, "real")
-	private := filepath.Join(dir, "private")
-	for _, d := range []string{real, private} {
-		if err := os.MkdirAll(d, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	symlinkOrSkip(t, real, filepath.Join(private, "link"))
-	legacy := filepath.Join(private, "link", "Movie.mkv")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(previousReleaseSchema); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
-		VALUES ('Old', 'Old', 'movie', ?, 'paused')`, legacy); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-
-	if err := os.Chmod(private, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(private, 0755) })
-	s, err := Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	var legacyID int
-	if err := s.db.QueryRow(`SELECT id FROM downloads WHERE output_path = ?`, legacy).Scan(&legacyID); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := s.ListDownloads()
-	want := fmt.Sprintf("#%d", legacyID)
-	if _, err := s.InsertDownload(downloadAt(filepath.Join(real, "Movie.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
-	}
-	after, _ := s.ListDownloads()
-	if len(after) != len(before) {
-		t.Fatalf("rows = %d, want %d: the new download must not be stored", len(after), len(before))
-	}
-}
-
-func TestInsertIgnoresACompletedLegacyRowThatCannotBeKeyed(t *testing.T) {
-	if os.Getuid() == 0 || filepath.Separator == '\\' {
-		t.Skip("needs POSIX permissions enforced")
-	}
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "downloads.db")
-	private := filepath.Join(dir, "private")
-	if err := os.MkdirAll(filepath.Join(private, "sub"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(previousReleaseSchema); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
-		VALUES ('Old', 'Old', 'movie', ?, 'completed'), ('Blank', 'Blank', 'movie', '', 'paused')`, filepath.Join(private, "sub", "Movie.mkv")); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-
-	if err := os.Chmod(private, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(private, 0755) })
-	s, err := Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "Movie.mkv"))); err != nil {
-		t.Fatalf("insert: %v", err)
-	}
-}
-
 func TestDestinationKeyFollowsAnExistingRelativeDirectorySymlink(t *testing.T) {
 	root := t.TempDir()
 	for _, d := range []string{"real", "dir"} {
@@ -634,154 +498,6 @@ func TestDestinationKeyFollowsAnExistingRelativeDirectorySymlink(t *testing.T) {
 	got := mustKey(t, filepath.Join(root, "dir", "link", "Movie.mkv"))
 	if want := mustKey(t, filepath.Join(root, "real", "Movie.mkv")); got != want {
 		t.Fatalf("key = %q, want %q", got, want)
-	}
-}
-
-func TestInsertDoesNotRefuseForALegacyRowThatFinishedWhileItWasBeingKeyed(t *testing.T) {
-	for name, finish := range map[string]string{
-		"completed": `UPDATE downloads SET status = 'completed' WHERE id = ?`,
-		"removed":   `DELETE FROM downloads WHERE id = ?`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := openTestStore(t)
-			dir := t.TempDir()
-			legacy := filepath.Join(dir, "Old.mkv")
-			res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
-				VALUES ('Old', 'Old', 'movie', ?, '', 'downloading')`, legacy)
-			if err != nil {
-				t.Fatal(err)
-			}
-			legacyID, _ := res.LastInsertId()
-			original := keyLegacyDestination
-			t.Cleanup(func() { keyLegacyDestination = original })
-			keyLegacyDestination = func(path string) (string, error) {
-				if path != legacy {
-					return original(path)
-				}
-				if _, err := s.db.Exec(finish, legacyID); err != nil {
-					t.Fatal(err)
-				}
-				return "", fs.ErrPermission
-			}
-
-			if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err != nil {
-				t.Fatalf("insert: %v; the legacy row was %s before the refusal", err, name)
-			}
-		})
-	}
-}
-
-func TestInsertRefusesForACompletedLegacyRowRequeuedWhileItWasBeingKeyed(t *testing.T) {
-	s := openTestStore(t)
-	dir := t.TempDir()
-	legacy := filepath.Join(dir, "Old.mkv")
-	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
-		VALUES ('Old', 'Old', 'movie', ?, '', 'completed')`, legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyID, _ := res.LastInsertId()
-	original := keyLegacyDestination
-	t.Cleanup(func() { keyLegacyDestination = original })
-	keyLegacyDestination = func(path string) (string, error) {
-		if path != legacy {
-			return original(path)
-		}
-		if err := s.UpdateStatus(int(legacyID), "queued", ""); err != nil {
-			t.Fatal(err)
-		}
-		return "", fs.ErrPermission
-	}
-
-	want := fmt.Sprintf("#%d", legacyID)
-	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
-	}
-}
-
-func TestInsertStillRefusesForALegacyRowThatStaysUnfinishedAndCannotBeKeyed(t *testing.T) {
-	s := openTestStore(t)
-	dir := t.TempDir()
-	legacy := filepath.Join(dir, "Old.mkv")
-	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
-		VALUES ('Old', 'Old', 'movie', ?, '', 'downloading')`, legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyID, _ := res.LastInsertId()
-	original := keyLegacyDestination
-	t.Cleanup(func() { keyLegacyDestination = original })
-	keyLegacyDestination = func(path string) (string, error) {
-		if path != legacy {
-			return original(path)
-		}
-		return "", fs.ErrPermission
-	}
-
-	want := fmt.Sprintf("#%d", legacyID)
-	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
-	}
-}
-
-func TestInsertDoesNotRefuseForALegacyRowThatFinishedWhileLaterRowsWereBeingKeyed(t *testing.T) {
-	for name, finish := range map[string]string{
-		"completed": `UPDATE downloads SET status = 'completed' WHERE id = ?`,
-		"removed":   `DELETE FROM downloads WHERE id = ?`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := openTestStore(t)
-			dir := t.TempDir()
-			blocking := filepath.Join(dir, "Old.mkv")
-			blockingID := insertLegacy(t, s, blocking, "downloading")
-			later := filepath.Join(dir, "Later.mkv")
-			insertLegacy(t, s, later, "completed")
-			original := keyLegacyDestination
-			t.Cleanup(func() { keyLegacyDestination = original })
-			keyLegacyDestination = func(path string) (string, error) {
-				switch path {
-				case blocking:
-					return "", fs.ErrPermission
-				case later:
-					if _, err := s.db.Exec(finish, blockingID); err != nil {
-						t.Fatal(err)
-					}
-				}
-				return original(path)
-			}
-
-			if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err != nil {
-				t.Fatalf("insert: %v; the blocking row was %s while later rows were keyed", err, name)
-			}
-		})
-	}
-}
-
-func TestInsertRefusesForAnotherUnkeyableRowWhenTheFirstFinishedDuringKeying(t *testing.T) {
-	s := openTestStore(t)
-	dir := t.TempDir()
-	first := filepath.Join(dir, "First.mkv")
-	firstID := insertLegacy(t, s, first, "downloading")
-	second := filepath.Join(dir, "Second.mkv")
-	secondID := insertLegacy(t, s, second, "downloading")
-	original := keyLegacyDestination
-	t.Cleanup(func() { keyLegacyDestination = original })
-	keyLegacyDestination = func(path string) (string, error) {
-		switch path {
-		case first:
-			return "", fs.ErrPermission
-		case second:
-			if _, err := s.db.Exec(`DELETE FROM downloads WHERE id = ?`, firstID); err != nil {
-				t.Fatal(err)
-			}
-			return "", fs.ErrPermission
-		}
-		return original(path)
-	}
-
-	want := fmt.Sprintf("#%d", secondID)
-	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %v, want a refusal naming download %s", err, want)
 	}
 }
 
@@ -883,51 +599,6 @@ func TestDestinationKeyRefusesAFolderItCannotRead(t *testing.T) {
 	}
 }
 
-func TestInsertRefusesWhileAnUnfinishedLegacyRowHasADanglingSymlink(t *testing.T) {
-	for _, tc := range []struct {
-		status  string
-		refused bool
-	}{{"paused", true}, {"completed", false}} {
-		t.Run(tc.status, func(t *testing.T) {
-			dir := t.TempDir()
-			dbPath := filepath.Join(dir, "downloads.db")
-			symlinkOrSkip(t, filepath.Join(dir, "gone"), filepath.Join(dir, "link"))
-			db, err := sql.Open("sqlite", dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec(previousReleaseSchema); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
-				VALUES ('Dangling', 'Dangling', 'movie', ?, ?)`, filepath.Join(dir, "link", "Old.mkv"), tc.status); err != nil {
-				t.Fatal(err)
-			}
-			db.Close()
-			s, err := Open(dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			var legacyID int
-			if err := s.db.QueryRow(`SELECT id FROM downloads WHERE title = 'Dangling'`).Scan(&legacyID); err != nil {
-				t.Fatal(err)
-			}
-
-			_, err = s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv")))
-			if !tc.refused {
-				if err != nil {
-					t.Fatalf("insert: %v; a completed legacy row must not block", err)
-				}
-				return
-			}
-			if want := fmt.Sprintf("#%d", legacyID); err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, ErrUnresolvableDestination) {
-				t.Fatalf("err = %v, want an unresolvable-destination refusal naming download %s", err, want)
-			}
-		})
-	}
-}
-
 func insertLegacy(t *testing.T, s *Store, path, status string) int {
 	t.Helper()
 	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
@@ -956,32 +627,6 @@ func danglingPath(t *testing.T) string {
 	link := filepath.Join(dir, "Movie.mkv")
 	symlinkOrSkip(t, filepath.Join(dir, "missing", "Target.mkv"), link)
 	return link
-}
-
-func TestRequeueDuringKeyingCannotHideAnUnkeyableLegacyRowFromInsert(t *testing.T) {
-	s := openTestStore(t)
-	dir := t.TempDir()
-	unkeyable := insertLegacy(t, s, danglingPath(t), "completed")
-	later := filepath.Join(dir, "Later.mkv")
-	insertLegacy(t, s, later, "completed")
-	original := keyLegacyDestination
-	t.Cleanup(func() { keyLegacyDestination = original })
-	var requeueErr error
-	keyLegacyDestination = func(path string) (string, error) {
-		if path == later {
-			requeueErr = s.UpdateStatus(unkeyable, "queued", "")
-		}
-		return original(path)
-	}
-
-	_, insertErr := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv")))
-	if !errors.Is(requeueErr, ErrUnresolvableDestination) {
-		t.Fatalf("requeue err = %v, want ErrUnresolvableDestination", requeueErr)
-	}
-	if insertErr != nil {
-		t.Fatalf("insert: %v", insertErr)
-	}
-	requireStatus(t, s, unkeyable, "completed")
 }
 
 func TestLeavingCompletedOrRequeueingRefusesADestinationThatCannotBeKeyed(t *testing.T) {
@@ -1179,8 +824,8 @@ func TestPauseKeepsAKeyAssignedBetweenTheReadAndTheWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Movie.mkv")
 	legacy := insertLegacy(t, s, path, "downloading")
 	onceBetweenStatusReadAndWrite(t, func(s *Store) {
-		if unkeyed, err := backfillDestinationKeys(s.db); err != nil || unkeyed != nil {
-			t.Fatalf("backfill: %v, %v", unkeyed, err)
+		if err := keyExistingDownloads(s.db); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -1197,7 +842,7 @@ func TestPauseKeepsAKeyAssignedBetweenTheReadAndTheWrite(t *testing.T) {
 	}
 }
 
-func TestOpenKeysKeyableOlderRowsAndInsertRefusesBesideAnUnkeyableOne(t *testing.T) {
+func TestOpenKeysKeyableOlderRowsAndSkipsUnkeyableOnes(t *testing.T) {
 	dir := t.TempDir()
 	keyable := filepath.Join(dir, "Keyable.mkv")
 	dangling := filepath.Join(dir, "Dangling.mkv")
@@ -1225,19 +870,16 @@ func TestOpenKeysKeyableOlderRowsAndInsertRefusesBesideAnUnkeyableOne(t *testing
 	}
 	defer s.Close()
 	keys := map[string]string{}
-	ids := map[string]int{}
-	rows, err := s.db.Query(`SELECT id, output_path, output_key FROM downloads WHERE output_path IN (?, ?)`, keyable, dangling)
+	rows, err := s.db.Query(`SELECT output_path, output_key FROM downloads WHERE output_path IN (?, ?)`, keyable, dangling)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for rows.Next() {
-		var id int
 		var p, k string
-		if err := rows.Scan(&id, &p, &k); err != nil {
+		if err := rows.Scan(&p, &k); err != nil {
 			t.Fatal(err)
 		}
 		keys[p] = k
-		ids[p] = id
 	}
 	rows.Close()
 	if keys[keyable] != mustKey(t, keyable) {
@@ -1247,22 +889,12 @@ func TestOpenKeysKeyableOlderRowsAndInsertRefusesBesideAnUnkeyableOne(t *testing
 		t.Fatalf("unkeyable row key = %q (present %v), want it left empty", k, ok)
 	}
 
-	before, _ := s.ListDownloads()
-	_, err = s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv")))
-	if want := fmt.Sprintf("#%d", ids[dangling]); err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, ErrUnresolvableDestination) {
-		t.Fatalf("insert beside an unkeyable unfinished older row = %v, want an unresolvable-destination refusal naming download %s", err, want)
-	}
-	if after, _ := s.ListDownloads(); len(after) != len(before) {
-		t.Fatalf("rows = %d, want %d: the refused download must not be stored", len(after), len(before))
-	}
-
-	if _, err := s.db.Exec(`UPDATE downloads SET status = 'completed' WHERE id = ?`, ids[dangling]); err != nil {
-		t.Fatal(err)
-	}
 	_, err = s.InsertDownload(downloadAt(keyable))
-	requireOwnedBy(t, err, ids[keyable])
+	if !errors.Is(err, ErrDestinationOwned) {
+		t.Fatalf("insert over the keyed older row = %v, want ErrDestinationOwned", err)
+	}
 	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err != nil {
-		t.Fatalf("insert beside a completed unkeyable older row = %v, want it stored", err)
+		t.Fatalf("insert beside an unkeyable older row = %v, want it stored", err)
 	}
 }
 

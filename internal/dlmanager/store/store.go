@@ -174,7 +174,7 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS downloads_output_key ON downloads(output_key)"); err != nil {
 		return fmt.Errorf("indexing downloads.output_key: %w", err)
 	}
-	if _, err := backfillDestinationKeys(db); err != nil {
+	if err := keyExistingDownloads(db); err != nil {
 		return fmt.Errorf("keying existing downloads: %w", err)
 	}
 	return nil
@@ -221,13 +221,6 @@ func (s *Store) InsertDownload(d *Download) (int, error) {
 	key, err := DestinationKey(d.OutputPath)
 	if err != nil {
 		return 0, err
-	}
-	unkeyed, err := backfillDestinationKeys(s.db)
-	if err != nil {
-		return 0, fmt.Errorf("keying existing downloads: %w", err)
-	}
-	if unkeyed != nil {
-		return 0, unkeyed
 	}
 	for range insertAttempts {
 		id, inserted, err := s.insertUnowned(d, key)
