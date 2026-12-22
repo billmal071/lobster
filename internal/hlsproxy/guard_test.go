@@ -1,37 +1,22 @@
 package hlsproxy
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"lobster/internal/httputil"
 	"lobster/internal/media"
 )
 
 func localClient() Option { return WithClient(&http.Client{}) }
 
 func publicTestClient(public *httptest.Server) *http.Client {
-	return httputil.PublicGuard{
-		Lookup: func(_ context.Context, host string) ([]netip.Addr, error) {
-			if host == "cdn.test" {
-				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-			}
-			return net.DefaultResolver.LookupNetIP(context.Background(), "ip", host)
-		},
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, public.Listener.Addr().String())
-		},
-		Proxy: func(*http.Request) (*url.URL, error) { return nil, nil },
-	}.Client()
+	return multiHostClient(public, "cdn.test")
 }
 
 func TestProxyRefusesALoopbackUpstreamByDefault(t *testing.T) {

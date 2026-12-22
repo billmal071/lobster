@@ -27,8 +27,11 @@ func multiHostClient(public *httptest.Server, hosts ...string) *http.Client {
 			}
 			return net.DefaultResolver.LookupNetIP(context.Background(), "ip", host)
 		},
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, public.Listener.Addr().String())
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, _, _ := net.SplitHostPort(addr); host == "93.184.216.34" {
+				addr = public.Listener.Addr().String()
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		},
 		Proxy: func(*http.Request) (*url.URL, error) { return nil, nil },
 	}.Client()
