@@ -581,23 +581,3 @@ func TestOpenStampsAParkedRowsUpdatedAt(t *testing.T) {
 		t.Fatalf("parked row = %+v, want it failed with updated_at stamped", got)
 	}
 }
-
-func TestRetryQueuesARowParkedBehindAnotherDownloadWithoutItsFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Movie.mkv")
-	s := openPath(t, legacyDB(t,
-		legacyRow{path: path, status: "paused"},
-		legacyRow{path: path, status: "queued"},
-	))
-	parked := rowStates(t, s)[1]
-	requireParked(t, parked, "Retry")
-	if err := s.RetryDownload(parked.ID); err != nil {
-		t.Fatalf("RetryDownload on a parked row = %v, want it queued", err)
-	}
-	states := rowStates(t, s)
-	if states[1].Status != "queued" || states[1].Key != "" || states[1].Error != "" {
-		t.Fatalf("retried row = %+v, want it queued without its file and its error cleared", states[1])
-	}
-	if states[0].Status != "paused" || states[0].Key != mustKey(t, path) {
-		t.Fatalf("owner = %+v, want it still paused and keyed", states[0])
-	}
-}

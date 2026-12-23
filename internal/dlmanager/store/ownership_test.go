@@ -606,31 +606,3 @@ func TestRetryIsNotRefusedByAnotherUnkeyedDownload(t *testing.T) {
 		}
 	}
 }
-
-func TestOtherDestinationOwnerMatchesOnlyAnotherKeyedDownload(t *testing.T) {
-	s := openTestStore(t)
-	dir := t.TempDir()
-	var ids []int
-	for _, name := range []string{"A.mkv", "B.mkv"} {
-		id, err := s.InsertDownload(downloadAt(filepath.Join(dir, name)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	if _, err := s.db.Exec(`UPDATE downloads SET output_key = ''`); err != nil {
-		t.Fatal(err)
-	}
-	if owner, err := s.otherDestinationOwner(ids[0], filepath.Join(dir, "A.mkv")); err != nil || owner != nil {
-		t.Fatalf("otherDestinationOwner beside another unkeyed download = %v, %v; want no owner", owner, err)
-	}
-
-	key := mustKey(t, filepath.Join(dir, "A.mkv"))
-	if _, err := s.db.Exec(`UPDATE downloads SET output_key = ?`, key); err != nil {
-		t.Fatal(err)
-	}
-	owner, err := s.otherDestinationOwner(ids[0], filepath.Join(dir, "A.mkv"))
-	if err != nil || owner == nil || owner.OwnerID != ids[1] {
-		t.Fatalf("otherDestinationOwner beside a download with the same key = %v, %v; want owner %d", owner, err, ids[1])
-	}
-}

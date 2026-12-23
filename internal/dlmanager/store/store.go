@@ -4,7 +4,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -332,81 +331,18 @@ func (s *Store) ListDownloads() ([]Download, error) {
 }
 
 // UpdateStatus sets the status and optional error message for a download.
-// A change that claims the download's destination keys it in the same
-// transaction as the status write: leaving "completed", leaving "failed" for
-// any status but "completed", or queueing a download that has no key. It
-// returns DestinationKey's error when the path cannot be keyed, and a
-// *DestinationOwnedError when another download that has not completed holds
-// the key.
 func (s *Store) UpdateStatus(id int, status, errMsg string) error {
-	var path string
-	err := s.db.QueryRow(`SELECT output_path FROM downloads WHERE id = ?`, id).Scan(&path)
-	if err == sql.ErrNoRows {
-		return fmt.Errorf("download %d %w", id, ErrNotFound)
-	}
+	res, err := s.db.Exec(`
+		UPDATE downloads SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?`, status, errMsg, id)
 	if err != nil {
 		return fmt.Errorf("updating status: %w", err)
 	}
-	pathKey, keyErr := DestinationKey(path)
-	beforeStatusTx(id)
-	return inImmediateTx(s.db, func(c *sql.Conn) error {
-		return setStatus(c, id, status, errMsg, path, pathKey, keyErr)
-	})
-}
-
-var (
-	beforeStatusTx = func(id int) {}
-	whileStatusTx  = func(id int) {}
-)
-
-func setStatus(c *sql.Conn, id int, status, errMsg, path, pathKey string, keyErr error) error {
-	ctx := context.Background()
-	var current, key string
-	err := c.QueryRowContext(ctx, `SELECT status, output_key FROM downloads WHERE id = ?`, id).Scan(&current, &key)
-	if err == sql.ErrNoRows {
+	n, _ := res.RowsAffected()
+	if n == 0 {
 		return fmt.Errorf("download %d %w", id, ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("updating status: %w", err)
-	}
-	whileStatusTx(id)
-	if claimsDestination(current, status, key) {
-		if key == "" {
-			if errors.Is(keyErr, ErrNoDestination) {
-				return fmt.Errorf("download #%d: %w; remove the download", id, keyErr)
-			}
-			if keyErr != nil {
-				return fmt.Errorf("download #%d: %w; fix its access or remove the download", id, keyErr)
-			}
-			key = pathKey
-		}
-		owner, err := ownerOf(c, key, path, id)
-		if err != nil {
-			return err
-		}
-		if owner != nil {
-			return owner
-		}
-	}
-	if _, err := c.ExecContext(ctx, `
-		UPDATE downloads SET status = ?, error = ?, output_key = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`, status, errMsg, key, id); err != nil {
-		return fmt.Errorf("updating status: %w", err)
 	}
 	return nil
-}
-
-func claimsDestination(current, status, key string) bool {
-	switch {
-	case status == "completed":
-		return false
-	case current == "completed":
-		return true
-	case current == "failed":
-		return status != "failed"
-	default:
-		return key == "" && status == "queued"
-	}
 }
 
 // UpdateProgress updates byte and segment progress counters.

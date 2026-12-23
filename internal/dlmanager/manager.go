@@ -184,7 +184,8 @@ func (m *Manager) Pause(id int) error {
 }
 
 // Resume sets a paused download back to queued and notifies workers. It
-// returns store.ErrNotPaused for a download that is not paused.
+// returns store.ErrNotPaused for a download that is not paused, and refuses
+// an output path the store cannot claim as Retry does.
 func (m *Manager) Resume(id int) error {
 	if err := m.store.ResumeDownload(id); err != nil {
 		return err
@@ -209,9 +210,10 @@ func (m *Manager) stopLocked(id int) {
 }
 
 // Retry re-queues a failed download for another attempt, with its stream
-// cleared so it is resolved again. It returns a *store.DestinationOwnedError
-// while another unfinished download owns the output path, and ErrStillStopping
-// while an earlier attempt at it has not stopped.
+// cleared so it is resolved again. It returns the store's error when the
+// output path cannot be resolved, a *store.DestinationOwnedError while another
+// unfinished download owns it, and ErrStillStopping while an earlier attempt
+// at it has not stopped.
 func (m *Manager) Retry(id int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

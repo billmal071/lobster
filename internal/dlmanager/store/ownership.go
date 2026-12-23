@@ -38,12 +38,16 @@ var ErrUnresolvableDestination = errors.New("cannot resolve output path")
 
 // DestinationOwnedError reports that a download's output path already belongs to an unfinished download.
 type DestinationOwnedError struct {
-	Path       string
-	OwnerID    int
-	OwnerTitle string
+	Path        string
+	OwnerID     int
+	OwnerTitle  string
+	OwnerStatus string
 }
 
 func (e *DestinationOwnedError) Error() string {
+	if e.OwnerStatus == "failed" {
+		return fmt.Sprintf("%s belongs to failed download #%d (%s); remove it to free the file", e.Path, e.OwnerID, e.OwnerTitle)
+	}
 	return fmt.Sprintf("%s is already in the download queue as #%d (%s)", e.Path, e.OwnerID, e.OwnerTitle)
 }
 
@@ -145,18 +149,19 @@ func pathElements(rest string) []string {
 var findDestinationOwner = (*Store).destinationOwner
 
 func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, error) {
-	return ownerOf(s.db, key, path, 0)
+	return ownerOf(s.db, key, path, 0, true)
 }
 
 type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func ownerOf(q rowQuerier, key, path string, exceptID int) (*DestinationOwnedError, error) {
+func ownerOf(q rowQuerier, key, path string, exceptID int, failedOwns bool) (*DestinationOwnedError, error) {
 	owned := &DestinationOwnedError{Path: path}
-	err := q.QueryRowContext(context.Background(), `SELECT id, title FROM downloads
-		WHERE output_key = ? AND status <> 'completed' AND id <> ? ORDER BY id LIMIT 1`, key, exceptID).
-		Scan(&owned.OwnerID, &owned.OwnerTitle)
+	err := q.QueryRowContext(context.Background(), `SELECT id, title, status FROM downloads
+		WHERE output_key = ? AND status <> 'completed' AND (? OR status <> 'failed') AND id <> ?
+		ORDER BY id LIMIT 1`, key, failedOwns, exceptID).
+		Scan(&owned.OwnerID, &owned.OwnerTitle, &owned.OwnerStatus)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -296,10 +301,10 @@ func (s *Store) PauseDownload(id int) error {
 	return s.transition(id, "paused", "", "status NOT IN ('completed', 'failed')", ErrNotActive)
 }
 
-// ResumeDownload queues a paused download again. It returns ErrNotPaused for
-// any other download.
+// ResumeDownload queues a paused download again, claiming its output path as
+// RetryDownload does. It returns ErrNotPaused for any other download.
 func (s *Store) ResumeDownload(id int) error {
-	return s.transition(id, "queued", "", "status = 'paused'", ErrNotPaused)
+	return s.requeue(id, "paused", ErrNotPaused, "")
 }
 
 func (s *Store) transition(id int, status, errMsg, from string, refused error) error {
@@ -319,53 +324,66 @@ func (s *Store) transition(id int, status, errMsg, from string, refused error) e
 }
 
 // RetryDownload requeues a failed download with its stream cleared so it is
-// resolved again. In the same statement it refuses the retry while another
-// download that has not completed owns the output path, returning a
-// *DestinationOwnedError. A download that has not failed gets ErrNotFailed.
+// resolved again. It resolves the output path again and, in the same
+// transaction as the status write, keys the download to the result, taking
+// the key from any failed download that holds it. It returns DestinationKey's
+// error when the path cannot be resolved, a *DestinationOwnedError while a
+// download that has not completed or failed holds the key, and ErrNotFailed
+// for a download that has not failed; a refused retry changes nothing.
 func (s *Store) RetryDownload(id int) error {
-	for range insertAttempts {
-		res, err := s.db.Exec(`UPDATE downloads
-			SET status = 'queued', error = '', stream_url = '', stream_type = '', referer = '', user_agent = '',
-				updated_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status = 'failed' AND NOT EXISTS (
-				SELECT 1 FROM downloads AS other
-				WHERE downloads.output_key <> '' AND other.output_key = downloads.output_key AND other.id <> downloads.id AND other.status <> 'completed')`, id)
+	return s.requeue(id, "failed", ErrNotFailed, ", stream_url = '', stream_type = '', referer = '', user_agent = ''")
+}
+
+func (s *Store) requeue(id int, from string, wrongStatus error, alsoSet string) error {
+	var path string
+	err := s.db.QueryRow(`SELECT output_path FROM downloads WHERE id = ?`, id).Scan(&path)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("download %d %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("requeueing download %d: %w", id, err)
+	}
+	key, keyErr := DestinationKey(path)
+	beforeRequeueTx(id)
+	return inImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var status string
+		err := c.QueryRowContext(ctx, `SELECT status FROM downloads WHERE id = ?`, id).Scan(&status)
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("download %d %w", id, ErrNotFound)
+		}
 		if err != nil {
-			return fmt.Errorf("retrying download: %w", err)
+			return fmt.Errorf("requeueing download %d: %w", id, err)
 		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			return err
+		if status != from {
+			return fmt.Errorf("download %d is %s: %w", id, status, wrongStatus)
 		}
-		d, err := s.GetDownload(id)
-		if err != nil {
-			return err
+		whileRequeueTx(id)
+		if errors.Is(keyErr, ErrNoDestination) {
+			return fmt.Errorf("download #%d: %w; remove the download", id, keyErr)
 		}
-		if d.Status != "failed" {
-			return fmt.Errorf("download %d is %s: %w", id, d.Status, ErrNotFailed)
+		if keyErr != nil {
+			return fmt.Errorf("download #%d: %w; fix its access or remove the download", id, keyErr)
 		}
-		owner, err := s.otherDestinationOwner(id, d.OutputPath)
+		owner, err := ownerOf(c, key, path, id, false)
 		if err != nil {
 			return err
 		}
 		if owner != nil {
 			return owner
 		}
-	}
-	return fmt.Errorf("retrying download %d: the owner of its output path kept changing; try again", id)
+		if _, err := c.ExecContext(ctx, `UPDATE downloads SET output_key = '' WHERE output_key = ? AND status = 'failed' AND id <> ?`, key, id); err != nil {
+			return fmt.Errorf("requeueing download %d: %w", id, err)
+		}
+		if _, err := c.ExecContext(ctx, `UPDATE downloads SET status = 'queued', error = '', output_key = ?, updated_at = CURRENT_TIMESTAMP`+alsoSet+`
+			WHERE id = ?`, key, id); err != nil {
+			return fmt.Errorf("requeueing download %d: %w", id, err)
+		}
+		return nil
+	})
 }
 
-func (s *Store) otherDestinationOwner(id int, path string) (*DestinationOwnedError, error) {
-	owned := &DestinationOwnedError{Path: path}
-	err := s.db.QueryRow(`SELECT other.id, other.title FROM downloads AS self
-		JOIN downloads AS other ON other.output_key = self.output_key
-		WHERE self.id = ? AND self.output_key <> '' AND other.id <> self.id AND other.status <> 'completed'
-		ORDER BY other.id LIMIT 1`, id).
-		Scan(&owned.OwnerID, &owned.OwnerTitle)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("finding destination owner: %w", err)
-	}
-	return owned, nil
-}
+var (
+	beforeRequeueTx = func(id int) {}
+	whileRequeueTx  = func(id int) {}
+)
