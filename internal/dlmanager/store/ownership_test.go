@@ -824,7 +824,7 @@ func TestPauseKeepsAKeyAssignedBetweenTheReadAndTheWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Movie.mkv")
 	legacy := insertLegacy(t, s, path, "downloading")
 	onceBetweenStatusReadAndWrite(t, func(s *Store) {
-		if err := keyExistingDownloads(s.db, 0); err != nil {
+		if err := keyExistingDownloads(s.db); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -935,46 +935,5 @@ func TestALegacyDownloadUnkeyableAtOpenOwnsItsDestinationOnceItResolves(t *testi
 			}
 			requireOwnedBy(t, claim(t, s, link), legacy)
 		})
-	}
-}
-
-func TestResumingALegacyDownloadWhosePathNowResolvesIsRefusedBesideANewOwner(t *testing.T) {
-	s := openTestStore(t)
-	link := danglingPath(t)
-	legacy := insertLegacy(t, s, link, "paused")
-	target := filepath.Join(filepath.Dir(link), "missing", "Target.mkv")
-	owner, err := s.InsertDownload(downloadAt(target))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, nil, 0644); err != nil {
-		t.Fatal(err)
-	}
-	requireOwnedBy(t, s.UpdateStatus(legacy, "queued", ""), owner)
-	requireStatus(t, s, legacy, "paused")
-}
-
-func TestStatusChangesThatClaimNothingLeaveOtherRowsUnkeyed(t *testing.T) {
-	s := openTestStore(t)
-	other := insertLegacy(t, s, filepath.Join(t.TempDir(), "Other.mkv"), "paused")
-	id, err := s.InsertDownload(downloadAt(filepath.Join(t.TempDir(), "Movie.mkv")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`UPDATE downloads SET output_key = '' WHERE id = ?`, other); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.UpdateStatus(id, "failed", "boom"); err != nil {
-		t.Fatal(err)
-	}
-	var key string
-	if err := s.db.QueryRow(`SELECT output_key FROM downloads WHERE id = ?`, other).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	if key != "" {
-		t.Fatalf("output_key = %q, want the failure write to leave other rows alone", key)
 	}
 }

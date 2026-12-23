@@ -142,8 +142,8 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	return owned, nil
 }
 
-func keyExistingDownloads(db *sql.DB, exceptID int) error {
-	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = '' AND id <> ?`, exceptID)
+func keyExistingDownloads(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
 	if err != nil {
 		return err
 	}
