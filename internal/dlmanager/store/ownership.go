@@ -320,8 +320,7 @@ func (s *Store) RetryDownload(id int) error {
 			SET status = 'queued', error = '', stream_url = '', stream_type = '', referer = '', user_agent = '',
 				updated_at = CURRENT_TIMESTAMP
 			WHERE id = ? AND status = 'failed' AND NOT EXISTS (
-				SELECT 1 FROM downloads AS other
-				WHERE downloads.output_key <> '' AND other.output_key = downloads.output_key AND other.id <> downloads.id AND other.status <> 'completed')`, id)
+				SELECT 1 FROM downloads AS other WHERE `+otherHolder+`)`, id)
 		if err != nil {
 			return fmt.Errorf("retrying download: %w", err)
 		}
@@ -346,11 +345,16 @@ func (s *Store) RetryDownload(id int) error {
 	return fmt.Errorf("retrying download %d: the owner of its output path kept changing; try again", id)
 }
 
+const otherHolder = `other.id <> downloads.id AND (
+	(downloads.output_key <> '' AND other.output_key = downloads.output_key AND other.status <> 'completed') OR
+	(downloads.output_key = '' AND other.output_key = '' AND other.output_path = downloads.output_path AND
+		other.status NOT IN ('completed', 'failed')))`
+
 func (s *Store) otherDestinationOwner(id int, path string) (*DestinationOwnedError, error) {
 	owned := &DestinationOwnedError{Path: path}
-	err := s.db.QueryRow(`SELECT other.id, other.title FROM downloads AS self
-		JOIN downloads AS other ON other.output_key = self.output_key
-		WHERE self.id = ? AND self.output_key <> '' AND other.id <> self.id AND other.status <> 'completed'
+	err := s.db.QueryRow(`SELECT other.id, other.title FROM downloads
+		JOIN downloads AS other ON `+otherHolder+`
+		WHERE downloads.id = ?
 		ORDER BY other.id LIMIT 1`, id).
 		Scan(&owned.OwnerID, &owned.OwnerTitle)
 	if err == sql.ErrNoRows {

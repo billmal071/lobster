@@ -138,9 +138,11 @@ other download that has not completed has that file. A completed download is
 left as it is.
 
 Retry on a marked download, or on any failed download that does not have its
-file, queues it without its file. Until the next start-up resolves it, it is
-not checked against the other downloads and they are not checked against it,
-so it can download over a file another download has. A later release will
+file, queues it without its file. It is refused while another download that
+has not completed or failed and does not have its file either was queued with
+the same path, as written. Otherwise, until the next start-up resolves it, it
+is not checked against the other downloads and they are not checked against
+it, so it can download over a file another download has. A later release will
 resolve a download when Retry queues it.
 
 Removing a running download waits up to 30 seconds for it to stop; if it has

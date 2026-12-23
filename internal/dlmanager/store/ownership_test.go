@@ -607,7 +607,7 @@ func TestRetryIsNotRefusedByAnotherUnkeyedDownload(t *testing.T) {
 	}
 }
 
-func TestOtherDestinationOwnerMatchesOnlyAnotherKeyedDownload(t *testing.T) {
+func TestOtherDestinationOwnerIgnoresAnUnkeyedDownloadAtAnotherPath(t *testing.T) {
 	s := openTestStore(t)
 	dir := t.TempDir()
 	var ids []int
