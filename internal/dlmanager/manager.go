@@ -72,6 +72,10 @@ type Manager struct {
 	active map[int]*attempt
 
 	removeWait time.Duration
+
+	recordOutcome    func(id, attempt int, status, errMsg string) error
+	outcomeRetries   int
+	outcomeRetryWait time.Duration
 }
 
 type attempt struct {
@@ -91,7 +95,7 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 	if stallTimeout <= 0 {
 		stallTimeout = 60 * time.Second
 	}
-	return &Manager{
+	m := &Manager{
 		store:        s,
 		httpEngine:   httpEng,
 		hlsEngine:    hlsEng,
@@ -102,7 +106,12 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 		notify:       make(chan struct{}, 1),
 		active:       make(map[int]*attempt),
 		removeWait:   30 * time.Second,
+
+		outcomeRetries:   5,
+		outcomeRetryWait: time.Second,
 	}
+	m.recordOutcome = s.FinishAttempt
+	return m
 }
 
 // SetResolver sets the stream resolver used to resolve URLs before downloading.
@@ -365,16 +374,29 @@ func (m *Manager) stillClaimed(dl *store.Download) bool {
 }
 
 func (m *Manager) finish(ctx context.Context, job *attempt, dl *store.Download, status, errMsg string) {
+	for try := 0; ; try++ {
+		if m.tryFinish(ctx, job, dl, status, errMsg) || try == m.outcomeRetries {
+			return
+		}
+		select {
+		case <-time.After(m.outcomeRetryWait):
+		case <-m.ctx.Done():
+		}
+	}
+}
+
+func (m *Manager) tryFinish(ctx context.Context, job *attempt, dl *store.Download, status, errMsg string) (settled bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ctx.Err() != nil && (status != "completed" || job.stopped.Load()) {
 		m.parkIfStoppingLocked(dl)
-		return
+		return true
 	}
-	if m.store.FinishAttempt(dl.ID, dl.Attempt, status, errMsg) != nil {
-		return
+	if err := m.recordOutcome(dl.ID, dl.Attempt, status, errMsg); err != nil {
+		return errors.Is(err, store.ErrAttemptOver)
 	}
 	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: status, Error: errMsg})
+	return true
 }
 
 func (m *Manager) parkIfStoppingLocked(dl *store.Download) {
