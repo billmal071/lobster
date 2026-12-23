@@ -911,3 +911,29 @@ func TestDestinationKeyResolvesADriveRootedPathAgainstTheCurrentDrive(t *testing
 		t.Fatalf("DestinationKey(%q) = %q, want %q", rooted, got, want)
 	}
 }
+
+func TestALegacyDownloadUnkeyableAtOpenOwnsItsDestinationOnceItResolves(t *testing.T) {
+	for name, claim := range map[string]func(t *testing.T, s *Store, link string) error{
+		"insert": func(_ *testing.T, s *Store, link string) error {
+			_, err := s.InsertDownload(downloadAt(link))
+			return err
+		},
+		"requeue": func(t *testing.T, s *Store, link string) error {
+			return s.UpdateStatus(insertLegacy(t, s, link, "completed"), "queued", "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			link := danglingPath(t)
+			legacy := insertLegacy(t, s, link, "paused")
+			target := filepath.Join(filepath.Dir(link), "missing", "Target.mkv")
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+			requireOwnedBy(t, claim(t, s, link), legacy)
+		})
+	}
+}

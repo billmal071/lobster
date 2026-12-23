@@ -222,6 +222,9 @@ func (s *Store) InsertDownload(d *Download) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := keyExistingDownloads(s.db); err != nil {
+		return 0, fmt.Errorf("keying existing downloads: %w", err)
+	}
 	for range insertAttempts {
 		id, inserted, err := s.insertUnowned(d, key)
 		if err != nil || inserted {
@@ -334,6 +337,11 @@ func (s *Store) ListDownloads() ([]Download, error) {
 // path cannot be keyed, and a *DestinationOwnedError when another unfinished
 // download owns it.
 func (s *Store) UpdateStatus(id int, status, errMsg string) error {
+	if status != "completed" {
+		if err := keyExistingDownloads(s.db); err != nil {
+			return fmt.Errorf("keying existing downloads: %w", err)
+		}
+	}
 	for range insertAttempts {
 		var current, path, key string
 		err := s.db.QueryRow(`SELECT status, output_path, output_key FROM downloads WHERE id = ?`, id).Scan(&current, &path, &key)
