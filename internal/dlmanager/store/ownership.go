@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -157,33 +158,121 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	return owned, nil
 }
 
-func keyExistingDownloads(db *sql.DB) error {
-	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
+var (
+	beforeKeyingRow = func(id int) {}
+	whileKeyingRow  = func(id int) {}
+)
+
+type unkeyedDownload struct {
+	id   int
+	path string
+}
+
+func keyOrParkExistingDownloads(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = '' ORDER BY id`)
 	if err != nil {
 		return err
 	}
-	keys := map[int]string{}
+	var pending []unkeyedDownload
 	for rows.Next() {
-		var id int
-		var path string
-		if err := rows.Scan(&id, &path); err != nil {
+		var d unkeyedDownload
+		if err := rows.Scan(&d.id, &d.path); err != nil {
 			rows.Close()
 			return err
 		}
-		if key, err := DestinationKey(path); err == nil {
-			keys[id] = key
-		}
+		pending = append(pending, d)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id, key := range keys {
-		if _, err := db.Exec(`UPDATE downloads SET output_key = ? WHERE id = ? AND output_key = ''`, key, id); err != nil {
+	for _, d := range pending {
+		beforeKeyingRow(d.id)
+		key, keyErr := DestinationKey(d.path)
+		if err := inImmediateTx(db, func(c *sql.Conn) error { return keyOrPark(c, d, key, keyErr) }); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func inImmediateTx(db *sql.DB, fn func(c *sql.Conn) error) error {
+	ctx := context.Background()
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	err = fn(c)
+	if err == nil {
+		_, err = c.ExecContext(ctx, "COMMIT")
+	}
+	if err != nil {
+		c.ExecContext(ctx, "ROLLBACK")
+	}
+	return err
+}
+
+func keyOrPark(c *sql.Conn, d unkeyedDownload, key string, keyErr error) error {
+	ctx := context.Background()
+	var status, current string
+	err := c.QueryRowContext(ctx, `SELECT status, output_key FROM downloads WHERE id = ?`, d.id).Scan(&status, &current)
+	if err == sql.ErrNoRows || (err == nil && current != "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if status == "completed" {
+		if keyErr != nil {
+			return nil
+		}
+		return setKey(c, d.id, key)
+	}
+	if status == "failed" {
+		if keyErr != nil {
+			return nil
+		}
+		var held bool
+		if err := c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM downloads
+			WHERE output_key = ? AND status <> 'completed')`, key).Scan(&held); err != nil || held {
+			return err
+		}
+		return setKey(c, d.id, key)
+	}
+	if keyErr != nil {
+		return park(c, d.id, fmt.Sprintf("%v; Retry it once the path resolves, or remove it", keyErr))
+	}
+	owner := &DestinationOwnedError{Path: d.path}
+	err = c.QueryRowContext(ctx, `SELECT id, title FROM downloads
+		WHERE output_key = ? AND status NOT IN ('failed', 'completed') LIMIT 1`, key).
+		Scan(&owner.OwnerID, &owner.OwnerTitle)
+	if err == nil {
+		return park(c, d.id, fmt.Sprintf("%v; Retry it once #%d completes or is removed", owner, owner.OwnerID))
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
+	if _, err := c.ExecContext(ctx, `UPDATE downloads SET output_key = '' WHERE output_key = ? AND status = 'failed'`, key); err != nil {
+		return err
+	}
+	return setKey(c, d.id, key)
+}
+
+func setKey(c *sql.Conn, id int, key string) error {
+	whileKeyingRow(id)
+	_, err := c.ExecContext(context.Background(), `UPDATE downloads SET output_key = ? WHERE id = ?`, key, id)
+	return err
+}
+
+func park(c *sql.Conn, id int, reason string) error {
+	whileKeyingRow(id)
+	_, err := c.ExecContext(context.Background(),
+		`UPDATE downloads SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, reason, id)
+	return err
 }
 
 // CancelDownload marks a download that has not completed or failed as failed

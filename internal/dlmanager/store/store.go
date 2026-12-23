@@ -176,7 +176,7 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS downloads_output_key ON downloads(output_key)"); err != nil {
 		return fmt.Errorf("indexing downloads.output_key: %w", err)
 	}
-	if err := keyExistingDownloads(db); err != nil {
+	if err := keyOrParkExistingDownloads(db); err != nil {
 		return fmt.Errorf("keying existing downloads: %w", err)
 	}
 	return nil
