@@ -1,0 +1,211 @@
+package download
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"lobster/internal/media"
+)
+
+func TestMain(m *testing.M) {
+	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
+	case "ffmpeg":
+		os.Exit(fakeFFmpeg(os.Args[1:]))
+	case "ffprobe":
+		os.Exit(fakeFFprobe())
+	}
+	os.Exit(m.Run())
+}
+
+func fakeFFmpeg(args []string) int {
+	target := args[len(args)-1]
+	isConcat := slices.Contains(args, "concat")
+	if err := os.WriteFile(target, []byte(os.Getenv("FAKE_FFMPEG_WRITE")), 0o644); err != nil {
+		return 2
+	}
+	if publish := os.Getenv("FAKE_FFMPEG_PUBLISH"); publish != "" && !isConcat {
+		if err := os.WriteFile(publish, []byte("other run"), 0o644); err != nil {
+			return 2
+		}
+	}
+	envKey := "FAKE_FFMPEG_EXIT"
+	if isConcat {
+		envKey = "FAKE_FFMPEG_CONCAT_EXIT"
+	}
+	code, _ := strconv.Atoi(os.Getenv(envKey))
+	return code
+}
+
+func fakeFFprobe() int {
+	d := os.Getenv("FAKE_FFPROBE_DURATION")
+	if d == "" {
+		return 1
+	}
+	_, _ = os.Stdout.WriteString(d + "\n")
+	return 0
+}
+
+func installFakeTools(t *testing.T) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	for _, name := range []string{"ffmpeg", "ffprobe"} {
+		copyFile(t, self, filepath.Join(bin, name+ext))
+	}
+	t.Setenv("PATH", bin)
+	for _, k := range []string{"FAKE_FFMPEG_WRITE", "FAKE_FFMPEG_PUBLISH", "FAKE_FFMPEG_EXIT", "FAKE_FFMPEG_CONCAT_EXIT", "FAKE_FFPROBE_DURATION"} {
+		t.Setenv(k, "")
+	}
+}
+
+func copyFile(t *testing.T, src, dst string) {
+	t.Helper()
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	return string(b)
+}
+
+func assertOnlyFile(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 1 || names[0] != name {
+		t.Fatalf("directory holds %v, want only %s", names, name)
+	}
+}
+
+var testStream = &media.Stream{URL: "https://example.com/v.m3u8"}
+
+func TestDownloadKeepsExistingPartialWhenEveryAttemptFails(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "Title.mkv")
+	if err := os.WriteFile(out, []byte("earlier bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FFPROBE_DURATION", "30")
+	t.Setenv("FAKE_FFMPEG_WRITE", "attempt bytes")
+	t.Setenv("FAKE_FFMPEG_EXIT", "1")
+
+	if _, err := Download(testStream, "Title", dir, ""); err == nil {
+		t.Fatal("Download succeeded, want error")
+	}
+	if got := readFile(t, out); got != "earlier bytes" {
+		t.Fatalf("partial file = %q, want it untouched", got)
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestDownloadFailureLeavesFileAnotherRunPublished(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "Title.mkv")
+	t.Setenv("FAKE_FFMPEG_WRITE", "attempt bytes")
+	t.Setenv("FAKE_FFMPEG_PUBLISH", out)
+	t.Setenv("FAKE_FFMPEG_EXIT", "1")
+
+	if _, err := Download(testStream, "Title", dir, ""); err == nil {
+		t.Fatal("Download succeeded, want error")
+	}
+	if got := readFile(t, out); got != "other run" {
+		t.Fatalf("output = %q, want the other run's file", got)
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestDownloadFreshSuccessPublishesOutput(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	t.Setenv("FAKE_FFMPEG_WRITE", "new bytes")
+
+	got, err := Download(testStream, "Title", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "Title.mkv"); got != want {
+		t.Fatalf("path = %q, want %q", got, want)
+	}
+	if c := readFile(t, got); c != "new bytes" {
+		t.Fatalf("output = %q, want %q", c, "new bytes")
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestDownloadResumeSuccessReplacesPartialWithMerged(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "Title.mkv")
+	if err := os.WriteFile(out, []byte("earlier bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FFPROBE_DURATION", "30")
+	t.Setenv("FAKE_FFMPEG_WRITE", "merged bytes")
+
+	if _, err := Download(testStream, "Title", dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, out); got != "merged bytes" {
+		t.Fatalf("output = %q, want the merged file", got)
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestDownloadConcatFailureKeepsExistingPartial(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "Title.mkv")
+	if err := os.WriteFile(out, []byte("earlier bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FFPROBE_DURATION", "30")
+	t.Setenv("FAKE_FFMPEG_WRITE", "resumed tail")
+	t.Setenv("FAKE_FFMPEG_CONCAT_EXIT", "1")
+
+	if _, err := Download(testStream, "Title", dir, ""); err == nil {
+		t.Fatal("Download succeeded, want error")
+	}
+	if got := readFile(t, out); got != "earlier bytes" {
+		t.Fatalf("partial file = %q, want it untouched", got)
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}

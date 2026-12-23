@@ -77,12 +77,9 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 			return outputPath, nil
 		}
 
-		// Don't delete partial file -- we may resume from it on the next attempt.
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 	}
 
-	// All retries exhausted; clean up partial file.
-	os.Remove(outputPath)
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", maxDownloadRetries, lastErr)
 }
 
@@ -214,19 +211,18 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 	)
 }
 
-// runFFmpegDownload runs a single ffmpeg download attempt. If a partial file
-// already exists at outputPath, it probes its duration and uses -ss to seek
-// past the already-downloaded content, appending to a temporary file and then
-// concatenating the parts.
+// runFFmpegDownload runs a single ffmpeg download attempt into a temporary
+// file. If a partial file already exists at outputPath, it seeks past the
+// already-downloaded content with -ss and concatenates the parts into
+// outputPath; otherwise it renames the temporary file to outputPath.
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
-	// Check if we can resume from a partial download.
 	resumeFromSec := probeDuration(outputPath)
 
-	targetPath := outputPath
-	if resumeFromSec > 0 {
-		// When resuming, write to a temporary file; we'll concatenate after.
-		targetPath = outputPath + ".part"
+	targetPath, err := createTempBeside(outputPath, ".part.mkv")
+	if err != nil {
+		return err
 	}
+	defer os.Remove(targetPath)
 	args := ffmpegDownloadArgs(stream, title, subFile, targetPath, resumeFromSec)
 
 	cmd := exec.Command(ffmpegPath, args...)
@@ -289,8 +285,6 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	}
 
 	if runErr != nil {
-		// Don't delete partial file -- leave it for resume on retry.
-		os.Remove(targetPath) // Remove the .part file on failure though.
 		errOutput := strings.TrimSpace(stderrBuf.String())
 		if errOutput == "" {
 			return fmt.Errorf("ffmpeg failed: %w", runErr)
@@ -298,31 +292,50 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return fmt.Errorf("ffmpeg failed: %w\n%s", runErr, errOutput)
 	}
 
-	// If we were resuming, concatenate the original partial file with the new part.
 	if resumeFromSec > 0 {
 		if err := concatMKVFiles(ffmpegPath, outputPath, targetPath); err != nil {
-			// Concat failed; the .part file has the new segment at least.
-			// Replace the original with just the new part so we don't lose progress.
-			os.Rename(targetPath, outputPath)
 			return fmt.Errorf("concatenating resume parts: %w", err)
 		}
-		os.Remove(targetPath)
+		return nil
 	}
 
+	if err := os.Rename(targetPath, outputPath); err != nil {
+		return fmt.Errorf("publishing download: %w", err)
+	}
 	return nil
 }
 
+func createTempBeside(path, suffix string) (string, error) {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	f, err := os.CreateTemp(filepath.Dir(path), base+".*"+suffix)
+	if err != nil {
+		return "", fmt.Errorf("creating temporary file: %w", err)
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return "", fmt.Errorf("creating temporary file: %w", err)
+	}
+	return name, nil
+}
+
 // concatMKVFiles concatenates two MKV files using ffmpeg's concat demuxer.
-// The result replaces the first file.
+// The result replaces the first file; on failure the first file is untouched.
 func concatMKVFiles(ffmpegPath, file1, file2 string) error {
-	concatList := file1 + ".concat.txt"
+	concatList, err := createTempBeside(file1, ".concat.txt")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(concatList)
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", file1, file2)
 	if err := os.WriteFile(concatList, []byte(content), 0644); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
-	defer os.Remove(concatList)
 
-	merged := file1 + ".merged.mkv"
+	merged, err := createTempBeside(file1, ".merged.mkv")
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(ffmpegPath,
 		"-y",
 		"-f", "concat",
