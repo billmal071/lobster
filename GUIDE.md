@@ -110,7 +110,7 @@ When downloading TV episodes, lobster offers batch options:
 ### The TUI download queue
 
 The TUI's download queue refuses a file that another download in it has not
-completed yet. Spellings of one file count as the
+completed yet, with the exceptions below. Spellings of one file count as the
 same file: letter case, symlinked folders and relative paths are resolved
 first. A path through a symlink that does not resolve (its target is missing,
 or the links loop) is refused when it is queued. That resolution is stored
@@ -120,13 +120,28 @@ stale: the download still counts as owning the old target, and a new download
 of the file the path now leads to is not refused. Do not repoint a symlink
 under a download that is still in the queue. A
 failed or cancelled download keeps its file, because Retry can still
-run it; remove it from the queue (Backspace in the Downloads tab) to free the
+run it, unless start-up passes the file on as described below; remove it from the queue (Backspace in the Downloads tab) to free the
 file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
-A download queued by an older release is checked against new downloads from
-the first start-up that can resolve its path; one whose path cannot be resolved
-is not checked, and resuming or retrying it is refused, naming it, until its
-path can be read again or it is removed.
+A download queued by an older release is resolved at start-up, as is any
+download that does not have its file yet. One that has not completed or failed
+is marked failed, with the reason and a Retry hint in its error, when its path
+cannot be resolved (a folder in it that cannot be read at that moment counts)
+or when another download that has not completed or failed already has its file.
+A download that already has its file keeps it, even one queued later; the
+first queued wins only among downloads that the same start-up resolves onto a
+file no download that has not completed or failed has. A failed download never
+keeps a file from one that has not completed or failed: at start-up the file
+passes to that one. A marked or failed download that does not have its file is
+not checked against new downloads until a start-up resolves its path while no
+other download that has not completed has that file. A completed download is
+left as it is.
+
+Retry on a marked download, or on any failed download that does not have its
+file, queues it without its file. Until the next start-up resolves it, it is
+not checked against the other downloads and they are not checked against it,
+so it can download over a file another download has. A later release will
+resolve a download when Retry queues it.
 
 ## Watch History
 

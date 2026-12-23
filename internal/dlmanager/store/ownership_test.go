@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -182,38 +181,6 @@ func TestVeryLongDestinationIsOwned(t *testing.T) {
 	}
 	_, err = s.InsertDownload(downloadAt(long))
 	requireOwnedBy(t, err, first)
-}
-
-func TestOpenKeepsDuplicateDestinationsFromAnOlderReleaseAndOwnsThem(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "downloads.db")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(previousReleaseSchema); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
-		VALUES ('Dup', 'Old Show', 'tv', '/tmp/old.mkv', 'paused')`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-
-	s, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open with duplicate destinations: %v", err)
-	}
-	defer s.Close()
-	list, err := s.ListDownloads()
-	if err != nil || len(list) != 2 {
-		t.Fatalf("ListDownloads = %d rows, %v; want both old rows", len(list), err)
-	}
-	var unkeyed int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM downloads WHERE output_key = ''`).Scan(&unkeyed); err != nil || unkeyed != 0 {
-		t.Fatalf("unkeyed rows after Open = %d, %v; want every old row keyed", unkeyed, err)
-	}
-	_, err = s.InsertDownload(downloadAt("/tmp/old.mkv"))
-	requireOwnedBy(t, err, list[0].ID)
 }
 
 func TestInsertRefusesADestinationItCannotInspect(t *testing.T) {
@@ -824,7 +791,7 @@ func TestPauseKeepsAKeyAssignedBetweenTheReadAndTheWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Movie.mkv")
 	legacy := insertLegacy(t, s, path, "downloading")
 	onceBetweenStatusReadAndWrite(t, func(s *Store) {
-		if err := keyExistingDownloads(s.db); err != nil {
+		if err := keyOrParkExistingDownloads(s.db); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -839,62 +806,6 @@ func TestPauseKeepsAKeyAssignedBetweenTheReadAndTheWrite(t *testing.T) {
 	}
 	if want := mustKey(t, path); key != want {
 		t.Fatalf("output_key = %q, want %q", key, want)
-	}
-}
-
-func TestOpenKeysKeyableOlderRowsAndSkipsUnkeyableOnes(t *testing.T) {
-	dir := t.TempDir()
-	keyable := filepath.Join(dir, "Keyable.mkv")
-	dangling := filepath.Join(dir, "Dangling.mkv")
-	symlinkOrSkip(t, filepath.Join(dir, "missing", "Target.mkv"), dangling)
-
-	dbPath := filepath.Join(t.TempDir(), "downloads.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(previousReleaseSchema); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{keyable, dangling} {
-		if _, err := db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
-			VALUES ('Legacy', 'Old Show', 'tv', ?, 'paused')`, p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.Close()
-
-	s, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open with an unkeyable older row: %v", err)
-	}
-	defer s.Close()
-	keys := map[string]string{}
-	rows, err := s.db.Query(`SELECT output_path, output_key FROM downloads WHERE output_path IN (?, ?)`, keyable, dangling)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var p, k string
-		if err := rows.Scan(&p, &k); err != nil {
-			t.Fatal(err)
-		}
-		keys[p] = k
-	}
-	rows.Close()
-	if keys[keyable] != mustKey(t, keyable) {
-		t.Fatalf("keyable row key = %q, want %q", keys[keyable], mustKey(t, keyable))
-	}
-	if k, ok := keys[dangling]; !ok || k != "" {
-		t.Fatalf("unkeyable row key = %q (present %v), want it left empty", k, ok)
-	}
-
-	_, err = s.InsertDownload(downloadAt(keyable))
-	if !errors.Is(err, ErrDestinationOwned) {
-		t.Fatalf("insert over the keyed older row = %v, want ErrDestinationOwned", err)
-	}
-	if _, err := s.InsertDownload(downloadAt(filepath.Join(dir, "New.mkv"))); err != nil {
-		t.Fatalf("insert beside an unkeyable older row = %v, want it stored", err)
 	}
 }
 
