@@ -375,7 +375,7 @@ func (m *Manager) stillClaimed(dl *store.Download) bool {
 
 func (m *Manager) finish(ctx context.Context, job *attempt, dl *store.Download, status, errMsg string) {
 	for try := 0; ; try++ {
-		if m.tryFinish(ctx, job, dl, status, errMsg) || try == m.outcomeRetries {
+		if m.tryFinish(ctx, job, dl, status, errMsg) || try == m.outcomeRetries || m.ctx.Err() != nil {
 			return
 		}
 		select {
@@ -392,6 +392,7 @@ func (m *Manager) tryFinish(ctx context.Context, job *attempt, dl *store.Downloa
 		m.parkIfStoppingLocked(dl)
 		return true
 	}
+	// m.mu stays held across the write so Pause, Cancel and Remove land wholly before or after it; each try can block them for the store's 5 s busy timeout.
 	if err := m.recordOutcome(dl.ID, dl.Attempt, status, errMsg); err != nil {
 		return errors.Is(err, store.ErrAttemptOver)
 	}

@@ -99,3 +99,16 @@ func TestShutdownDuringTheWaitBetweenTriesRecordsTheCompletionWithoutWaiting(t *
 	waitFor(t, done, "the attempt")
 	requireStatus(t, mgr, id, "completed")
 }
+
+func TestARecordThatFailsWhileTheManagerIsStoppingIsTriedOnce(t *testing.T) {
+	mgr, eng, id, done := startShutdownableGated(t, nil)
+	f := failOutcomes(mgr, 1000)
+	mgr.outcomeRetryWait = time.Hour
+	mgr.cancel()
+	close(eng.release)
+	waitFor(t, done, "the attempt")
+	if got := f.calls.Load(); got != 1 {
+		t.Fatalf("record tried %d times while stopping, want 1", got)
+	}
+	requireStatus(t, mgr, id, "downloading")
+}
