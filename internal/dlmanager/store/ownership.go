@@ -130,9 +130,17 @@ func pathElements(rest string) []string {
 var findDestinationOwner = (*Store).destinationOwner
 
 func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, error) {
+	return ownerOf(s.db, key, path, 0)
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func ownerOf(q rowQuerier, key, path string, exceptID int) (*DestinationOwnedError, error) {
 	owned := &DestinationOwnedError{Path: path}
-	err := s.db.QueryRow(`SELECT id, title FROM downloads
-		WHERE output_key = ? AND status <> 'completed' ORDER BY id LIMIT 1`, key).
+	err := q.QueryRowContext(context.Background(), `SELECT id, title FROM downloads
+		WHERE output_key = ? AND status <> 'completed' AND id <> ? ORDER BY id LIMIT 1`, key, exceptID).
 		Scan(&owned.OwnerID, &owned.OwnerTitle)
 	if err == sql.ErrNoRows {
 		return nil, nil

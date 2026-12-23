@@ -329,57 +329,82 @@ func (s *Store) ListDownloads() ([]Download, error) {
 }
 
 // UpdateStatus sets the status and optional error message for a download.
-// Moving a download out of "completed", or queueing one with no destination
-// key, first keys its output path. It returns DestinationKey's error when the
-// path cannot be keyed, and a *DestinationOwnedError when another unfinished
-// download owns it.
+// A change that claims the download's destination keys it in the same
+// transaction as the status write: leaving "completed", leaving "failed" for
+// any status but "completed", or queueing a download that has no key. It
+// returns DestinationKey's error when the path cannot be keyed, and a
+// *DestinationOwnedError when another download that has not completed holds
+// the key.
 func (s *Store) UpdateStatus(id int, status, errMsg string) error {
-	for range insertAttempts {
-		var current, path, key string
-		err := s.db.QueryRow(`SELECT status, output_path, output_key FROM downloads WHERE id = ?`, id).Scan(&current, &path, &key)
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("download %d not found", id)
-		}
-		if err != nil {
-			return fmt.Errorf("updating status: %w", err)
-		}
-		claims := (current == "completed" && status != "completed") || (key == "" && status == "queued")
-		newKey := key
-		if claims && key == "" {
-			if newKey, err = DestinationKey(path); err != nil {
-				if errors.Is(err, ErrNoDestination) {
-					return fmt.Errorf("download #%d: %w; remove the download", id, err)
-				}
-				return fmt.Errorf("download #%d: %w; fix its access or remove the download", id, err)
+	var path string
+	err := s.db.QueryRow(`SELECT output_path FROM downloads WHERE id = ?`, id).Scan(&path)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("download %d not found", id)
+	}
+	if err != nil {
+		return fmt.Errorf("updating status: %w", err)
+	}
+	pathKey, keyErr := DestinationKey(path)
+	beforeStatusTx(id)
+	return inImmediateTx(s.db, func(c *sql.Conn) error {
+		return setStatus(c, id, status, errMsg, path, pathKey, keyErr)
+	})
+}
+
+var (
+	beforeStatusTx = func(id int) {}
+	whileStatusTx  = func(id int) {}
+)
+
+func setStatus(c *sql.Conn, id int, status, errMsg, path, pathKey string, keyErr error) error {
+	ctx := context.Background()
+	var current, key string
+	err := c.QueryRowContext(ctx, `SELECT status, output_key FROM downloads WHERE id = ?`, id).Scan(&current, &key)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("download %d not found", id)
+	}
+	if err != nil {
+		return fmt.Errorf("updating status: %w", err)
+	}
+	whileStatusTx(id)
+	if claimsDestination(current, status, key) {
+		if key == "" {
+			if errors.Is(keyErr, ErrNoDestination) {
+				return fmt.Errorf("download #%d: %w; remove the download", id, keyErr)
 			}
+			if keyErr != nil {
+				return fmt.Errorf("download #%d: %w; fix its access or remove the download", id, keyErr)
+			}
+			key = pathKey
 		}
-		betweenStatusReadAndWrite(s)
-		res, err := s.db.Exec(`
-			UPDATE downloads SET status = ?, error = ?, output_key = ?, updated_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status = ? AND output_key = ? AND (NOT ? OR NOT EXISTS (
-				SELECT 1 FROM downloads WHERE output_key = ? AND status <> 'completed'))`,
-			status, errMsg, newKey, id, current, key, claims, newKey)
-		if err != nil {
-			return fmt.Errorf("updating status: %w", err)
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			return nil
-		}
-		if !claims {
-			continue
-		}
-		owner, err := findDestinationOwner(s, newKey, path)
+		owner, err := ownerOf(c, key, path, id)
 		if err != nil {
 			return err
 		}
-		if owner != nil && owner.OwnerID != id {
+		if owner != nil {
 			return owner
 		}
 	}
-	return fmt.Errorf("updating status: download %d kept changing; try again", id)
+	if _, err := c.ExecContext(ctx, `
+		UPDATE downloads SET status = ?, error = ?, output_key = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?`, status, errMsg, key, id); err != nil {
+		return fmt.Errorf("updating status: %w", err)
+	}
+	return nil
 }
 
-var betweenStatusReadAndWrite = func(*Store) {}
+func claimsDestination(current, status, key string) bool {
+	switch {
+	case status == "completed":
+		return false
+	case current == "completed":
+		return true
+	case current == "failed":
+		return status != "failed"
+	default:
+		return key == "" && status == "queued"
+	}
+}
 
 // UpdateProgress updates byte and segment progress counters.
 func (s *Store) UpdateProgress(id int, doneBytes int64, doneSegments int) error {
