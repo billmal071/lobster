@@ -134,14 +134,17 @@ file no download that has not completed or failed has. A failed download never
 keeps a file from one that has not completed or failed: at start-up the file
 passes to that one. A marked or failed download that does not have its file is
 not checked against new downloads until a start-up resolves its path while no
-other download that has not completed has that file. A completed download is
-left as it is.
+other download that has not completed has that file, or until Retry gives it
+its file. A completed download is left as it is.
 
-Retry on a marked download, or on any failed download that does not have its
-file, queues it without its file. Until the next start-up resolves it, it is
-not checked against the other downloads and they are not checked against it,
-so it can download over a file another download has. A later release will
-resolve a download when Retry queues it.
+Retry on a failed download, Resume on a paused one that does not have its
+file yet, and Cancel on a completed one resolve the download's path and take
+its file in the same step as the status change. The change is refused, and the
+download keeps its status, when the path cannot be resolved (the error names
+the download), or when another download that has not completed has the file,
+a failed one included (the error names that download). A download that already
+has its file keeps it. A refused Retry still clears the download's stored
+stream address; the stream is looked up again when the download next runs.
 
 ## Watch History
 
