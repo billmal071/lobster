@@ -29,7 +29,7 @@ func legacyDB(t *testing.T, rows ...legacyRow) string {
 	if _, err := db.Exec(previousReleaseSchema); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`DELETE FROM downloads`); err != nil {
+	if _, err := db.Exec(`DELETE FROM downloads; DELETE FROM sqlite_sequence`); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range rows {
@@ -120,6 +120,20 @@ func TestOpenParksAnUnfinishedOlderRowItCannotKey(t *testing.T) {
 		"empty":      func(t *testing.T) string { return "" },
 		"whitespace": func(t *testing.T) string { return "  \t" },
 		"nul byte":   func(t *testing.T) string { return filepath.Join(t.TempDir(), "Mo\x00vie.mkv") },
+		"unreadable folder": func(t *testing.T) string {
+			if os.Getuid() == 0 || filepath.Separator == '\\' {
+				t.Skip("needs POSIX permissions enforced")
+			}
+			private := filepath.Join(t.TempDir(), "private")
+			if err := os.MkdirAll(filepath.Join(private, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(private, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(private, 0o755) })
+			return filepath.Join(private, "sub", "Movie.mkv")
+		},
 	}
 	for name, mk := range unkeyable {
 		for _, status := range []string{"queued", "downloading", "paused", "pending"} {
@@ -281,4 +295,186 @@ func TestAParkedRowThatResolvesToANewerDownloadsFileStaysUnkeyed(t *testing.T) {
 	requireEveryClaimingRowKeyedOnce(t, s)
 	_, err = s.InsertDownload(downloadAt(path))
 	requireOwnedBy(t, err, newer)
+}
+
+func stubRowHook(t *testing.T, hook *func(int), fn func(int)) {
+	t.Helper()
+	real := *hook
+	*hook = fn
+	t.Cleanup(func() { *hook = real })
+}
+
+func otherWriter(t *testing.T, dbPath string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func insertUnkeyed(t *testing.T, s *Store, path, status string) int {
+	t.Helper()
+	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
+		VALUES ('Legacy', 'Old Show', 'tv', ?, ?)`, path, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(id)
+}
+
+func insertWithStatus(t *testing.T, s *Store, path, status string) int {
+	t.Helper()
+	id, err := s.InsertDownload(downloadAt(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateStatus(id, status, ""); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func stateOf(t *testing.T, s *Store, id int) rowState {
+	t.Helper()
+	for _, r := range rowStates(t, s) {
+		if r.ID == id {
+			return r
+		}
+	}
+	t.Fatalf("row %d not found", id)
+	return rowState{}
+}
+
+func TestOpenKeepsOneOwnerWhenTheOwnerCompletesWhileARowIsKeyed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	dbPath := legacyDB(t, legacyRow{path: path, status: "queued"}, legacyRow{path: path, status: "paused"})
+	other := otherWriter(t, dbPath)
+	stubRowHook(t, &whileKeyingRow, func(id int) {
+		if id == 2 {
+			other.Exec(`UPDATE downloads SET status = 'completed' WHERE id = 1`)
+		}
+	})
+	requireEveryClaimingRowKeyedOnce(t, openPath(t, dbPath))
+}
+
+func TestOpenKeepsOneOwnerWhenAnotherRowTakesTheKeyWhileARowIsKeyed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
+	other := otherWriter(t, dbPath)
+	key := mustKey(t, path)
+	stubRowHook(t, &whileKeyingRow, func(id int) {
+		if id == 1 {
+			other.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
+				VALUES ('Newer', 'Old Show', 'tv', ?, ?, 'queued')`, path, key)
+		}
+	})
+	requireEveryClaimingRowKeyedOnce(t, openPath(t, dbPath))
+}
+
+func TestOpenParksARowWhoseStatusChangedAfterItWasListed(t *testing.T) {
+	path, _ := danglingFolderPath(t)
+	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
+	other := otherWriter(t, dbPath)
+	stubRowHook(t, &beforeKeyingRow, func(id int) {
+		if _, err := other.Exec(`UPDATE downloads SET status = 'queued' WHERE id = ?`, id); err != nil {
+			t.Errorf("resuming row %d: %v", id, err)
+		}
+	})
+	s := openPath(t, dbPath)
+	_, keyErr := DestinationKey(path)
+	requireParked(t, rowStates(t, s)[0], keyErr.Error())
+}
+
+func TestOpenLeavesARowKeyedSinceItWasListedAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Movie.mkv")
+	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
+	other := otherWriter(t, dbPath)
+	key := mustKey(t, path)
+	stubRowHook(t, &beforeKeyingRow, func(id int) {
+		if _, err := other.Exec(`UPDATE downloads SET output_key = ? WHERE id = ?`, key, id); err != nil {
+			t.Errorf("keying row %d: %v", id, err)
+		}
+	})
+	got := rowStates(t, openPath(t, dbPath))[0]
+	if got.Status != "paused" || got.Key != key || got.Error != "" {
+		t.Fatalf("row = %+v, want it left paused and keyed", got)
+	}
+}
+
+func TestOpenGivesAnUnfinishedOlderRowTheKeyOverAFailedOne(t *testing.T) {
+	for name, order := range map[string][]legacyRow{
+		"failed first": {{status: "failed", errText: "cancelled by user"}, {status: "paused"}},
+		"failed last":  {{status: "paused"}, {status: "failed", errText: "cancelled by user"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "Movie.mkv")
+			for i := range order {
+				order[i].path = path
+			}
+			s := openPath(t, legacyDB(t, order...))
+			for i, r := range rowStates(t, s) {
+				want := rowState{ID: r.ID, Status: order[i].status, Error: order[i].errText, UpdatedAt: r.UpdatedAt}
+				if order[i].status == "paused" {
+					want.Key = mustKey(t, path)
+				}
+				if r != want {
+					t.Errorf("row = %+v, want %+v", r, want)
+				}
+			}
+			requireEveryClaimingRowKeyedOnce(t, s)
+		})
+	}
+}
+
+func TestOpenGivesAnUnkeyedUnfinishedRowTheKeyAFailedRowHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "downloads.db")
+	movie := filepath.Join(t.TempDir(), "Movie.mkv")
+	s := openPath(t, path)
+	failed := insertWithStatus(t, s, movie, "failed")
+	retried := insertUnkeyed(t, s, movie, "queued")
+	s.Close()
+
+	s = openPath(t, path)
+	if got := stateOf(t, s, retried); got.Key != mustKey(t, movie) || got.Status != "queued" {
+		t.Fatalf("unfinished row = %+v, want it keyed and still queued", got)
+	}
+	if got := stateOf(t, s, failed); got.Key != "" || got.Status != "failed" {
+		t.Fatalf("failed row = %+v, want it unkeyed and still failed", got)
+	}
+	requireEveryClaimingRowKeyedOnce(t, s)
+}
+
+func TestOpenDoesNotCountACompletedRowAsAnOwner(t *testing.T) {
+	t.Run("older release", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "Movie.mkv")
+		s := openPath(t, legacyDB(t, legacyRow{path: path, status: "completed"}, legacyRow{path: path, status: "queued"}))
+		if got := rowStates(t, s)[1]; got.Key != mustKey(t, path) || got.Status != "queued" {
+			t.Fatalf("queued row = %+v, want it keyed beside the completed one", got)
+		}
+	})
+	for _, status := range []string{"queued", "failed"} {
+		t.Run("keyed completed row/"+status, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "downloads.db")
+			movie := filepath.Join(t.TempDir(), "Movie.mkv")
+			s := openPath(t, path)
+			insertWithStatus(t, s, movie, "completed")
+			id := insertUnkeyed(t, s, movie, status)
+			s.Close()
+
+			s = openPath(t, path)
+			if got := stateOf(t, s, id); got.Key != mustKey(t, movie) || got.Status != status {
+				t.Fatalf("%s row = %+v, want it keyed beside the completed one", status, got)
+			}
+		})
+	}
 }

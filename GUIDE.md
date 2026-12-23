@@ -125,11 +125,14 @@ file. When a season is queued, refused episodes are skipped, the rest are
 queued, and the confirmation gives the number skipped and the first reason.
 A download queued by an older release is resolved at start-up. One that has
 not completed or failed is marked failed, with the reason and a Retry hint in
-its error, when its path cannot be resolved or another unfinished download
-already has its file; of several older downloads of one file, the first queued
-keeps it. A marked download, or a failed one in the same position, is not
-checked against new downloads until a start-up resolves its path while no
-other unfinished download has that file; otherwise it is left as it is.
+its error, when its path cannot be resolved (a folder in it that cannot be read
+at that moment counts) or when another download that has not completed or
+failed already has its file; of several of them on one file, the first queued
+keeps it. A failed download never keeps a file from one that has not completed
+or failed: at start-up the file passes to that one. A marked or failed download
+that does not have its file is not checked against new downloads until a
+start-up resolves its path while no other download that has not completed has
+that file. A completed download is left as it is.
 
 ## Watch History
 
