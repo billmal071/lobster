@@ -142,31 +142,62 @@ func (s *Store) destinationOwner(key, path string) (*DestinationOwnedError, erro
 	return owned, nil
 }
 
-func keyExistingDownloads(db *sql.DB) error {
-	rows, err := db.Query(`SELECT id, output_path FROM downloads WHERE output_key = ''`)
+type unkeyedDownload struct {
+	id           int
+	path, status string
+}
+
+func keyOrParkExistingDownloads(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, output_path, status FROM downloads WHERE output_key = '' ORDER BY id`)
 	if err != nil {
 		return err
 	}
-	keys := map[int]string{}
+	var pending []unkeyedDownload
 	for rows.Next() {
-		var id int
-		var path string
-		if err := rows.Scan(&id, &path); err != nil {
+		var d unkeyedDownload
+		if err := rows.Scan(&d.id, &d.path, &d.status); err != nil {
 			rows.Close()
 			return err
 		}
-		if key, err := DestinationKey(path); err == nil {
-			keys[id] = key
-		}
+		pending = append(pending, d)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id, key := range keys {
-		if _, err := db.Exec(`UPDATE downloads SET output_key = ? WHERE id = ? AND output_key = ''`, key, id); err != nil {
+	for _, d := range pending {
+		if err := keyExistingDownload(db, d); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func keyExistingDownload(db *sql.DB, d unkeyedDownload) error {
+	key, err := DestinationKey(d.path)
+	if err != nil {
+		return parkUnkeyed(db, d, fmt.Sprintf("%v; Retry it once the path resolves, or remove it", err))
+	}
+	res, err := db.Exec(`UPDATE downloads SET output_key = ? WHERE id = ? AND output_key = ''
+		AND (status = 'completed' OR NOT EXISTS (
+			SELECT 1 FROM downloads WHERE output_key = ? AND status <> 'completed' AND id <> ?))`,
+		key, d.id, key, d.id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	owner, err := findDestinationOwner(&Store{db: db}, key, d.path)
+	if err != nil || owner == nil {
+		return err
+	}
+	return parkUnkeyed(db, d, fmt.Sprintf("%v; Retry it once #%d completes or is removed", owner, owner.OwnerID))
+}
+
+func parkUnkeyed(db *sql.DB, d unkeyedDownload, reason string) error {
+	_, err := db.Exec(`UPDATE downloads SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND output_key = '' AND status = ? AND status NOT IN ('failed', 'completed')`,
+		reason, d.id, d.status)
+	return err
 }
