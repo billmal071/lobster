@@ -174,7 +174,7 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS downloads_output_key ON downloads(output_key)"); err != nil {
 		return fmt.Errorf("indexing downloads.output_key: %w", err)
 	}
-	if err := keyExistingDownloads(db); err != nil {
+	if err := keyExistingDownloads(db, 0); err != nil {
 		return fmt.Errorf("keying existing downloads: %w", err)
 	}
 	return nil
@@ -222,7 +222,7 @@ func (s *Store) InsertDownload(d *Download) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := keyExistingDownloads(s.db); err != nil {
+	if err := keyExistingDownloads(s.db, 0); err != nil {
 		return 0, fmt.Errorf("keying existing downloads: %w", err)
 	}
 	for range insertAttempts {
@@ -333,15 +333,11 @@ func (s *Store) ListDownloads() ([]Download, error) {
 
 // UpdateStatus sets the status and optional error message for a download.
 // Moving a download out of "completed", or queueing one with no destination
-// key, first keys its output path. It returns DestinationKey's error when the
+// key, first keys every other unkeyed download whose path now resolves, then
+// keys this one's output path. It returns DestinationKey's error when the
 // path cannot be keyed, and a *DestinationOwnedError when another unfinished
 // download owns it.
 func (s *Store) UpdateStatus(id int, status, errMsg string) error {
-	if status != "completed" {
-		if err := keyExistingDownloads(s.db); err != nil {
-			return fmt.Errorf("keying existing downloads: %w", err)
-		}
-	}
 	for range insertAttempts {
 		var current, path, key string
 		err := s.db.QueryRow(`SELECT status, output_path, output_key FROM downloads WHERE id = ?`, id).Scan(&current, &path, &key)
@@ -352,6 +348,11 @@ func (s *Store) UpdateStatus(id int, status, errMsg string) error {
 			return fmt.Errorf("updating status: %w", err)
 		}
 		claims := (current == "completed" && status != "completed") || (key == "" && status == "queued")
+		if claims {
+			if err := keyExistingDownloads(s.db, id); err != nil {
+				return fmt.Errorf("keying existing downloads: %w", err)
+			}
+		}
 		newKey := key
 		if claims && key == "" {
 			if newKey, err = DestinationKey(path); err != nil {
