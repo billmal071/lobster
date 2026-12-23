@@ -16,8 +16,24 @@ type requeue struct {
 }
 
 var requeues = map[string]requeue{
-	"retry":  {"failed", func(s *Store, id int) error { return s.RetryDownload(id, nil) }},
-	"resume": {"paused", func(s *Store, id int) error { return s.ResumeDownload(id, nil) }},
+	"retry":  {"failed", func(s *Store, id int) error { return retryDownload(s, id, nil) }},
+	"resume": {"paused", func(s *Store, id int) error { return resumeDownload(s, id, nil) }},
+}
+
+func retryDownload(s *Store, id int, running func(int) bool) error {
+	dest, err := s.ResolveDestination(id)
+	if err != nil {
+		return err
+	}
+	return s.RetryDownload(dest, running)
+}
+
+func resumeDownload(s *Store, id int, running func(int) bool) error {
+	dest, err := s.ResolveDestination(id)
+	if err != nil {
+		return err
+	}
+	return s.ResumeDownload(dest, running)
 }
 
 func fileStore(t *testing.T) (*Store, string) {
@@ -225,7 +241,7 @@ func TestRetryKeysAParkedRowOnceItsPathResolves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.RetryDownload(parked.ID, nil); err != nil {
+	if err := retryDownload(s, parked.ID, nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	requireQueuedWithKeyOf(t, s, parked.ID, path)
@@ -237,7 +253,7 @@ func TestRetryOfAParkedRowIsRefusedWhileItsPathCannotBeResolved(t *testing.T) {
 	s := openPath(t, legacyDB(t, legacyRow{path: path, status: "queued"}))
 	parked := requeueStateOf(t, s, rowStates(t, s)[0].ID)
 
-	if err := s.RetryDownload(parked.ID, nil); !errors.Is(err, ErrUnresolvableDestination) {
+	if err := retryDownload(s, parked.ID, nil); !errors.Is(err, ErrUnresolvableDestination) {
 		t.Fatalf("retry = %v, want ErrUnresolvableDestination", err)
 	}
 	requireUnchanged(t, s, parked)
@@ -255,14 +271,14 @@ func TestRetryOfAParkedDuplicateWaitsForTheRowThatOwnsItsFile(t *testing.T) {
 	owner := states[0]
 	parked := requeueStateOf(t, s, states[1].ID)
 
-	requireOwnedBy(t, s.RetryDownload(parked.ID, nil), owner.ID)
+	requireOwnedBy(t, retryDownload(s, parked.ID, nil), owner.ID)
 	requireUnchanged(t, s, parked)
 	requireEveryClaimingRowKeyedOnce(t, s)
 
 	if err := s.UpdateStatus(owner.ID, "completed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryDownload(parked.ID, nil); err != nil {
+	if err := retryDownload(s, parked.ID, nil); err != nil {
 		t.Fatalf("retry once the owner completed: %v", err)
 	}
 	requireQueuedWithKeyOf(t, s, parked.ID, path)
@@ -280,7 +296,7 @@ func TestRetryOfAFailedRowWhoseKeyOpenGaveAwayIsRefused(t *testing.T) {
 		t.Fatalf("failed row = %+v, want Open to have given its key to #%d", stripped, queued)
 	}
 
-	requireOwnedBy(t, s.RetryDownload(failed, nil), queued)
+	requireOwnedBy(t, retryDownload(s, failed, nil), queued)
 	requireUnchanged(t, s, stripped)
 	requireEveryClaimingRowKeyedOnce(t, s)
 }
@@ -308,7 +324,7 @@ func TestARequeueTakesTheFileFromAFailedDownload(t *testing.T) {
 				t.Fatalf("failed holder = %+v, want it still failed with its error and no key", got)
 			}
 			requireEveryClaimingRowKeyedOnce(t, s)
-			requireOwnedBy(t, s.RetryDownload(holder, nil), id)
+			requireOwnedBy(t, retryDownload(s, holder, nil), id)
 		})
 	}
 }
@@ -323,7 +339,7 @@ func TestConcurrentRetriesOfOneDestinationExactlyOneWins(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = s.RetryDownload(id, nil)
+			errs[i] = retryDownload(s, id, nil)
 		}()
 	}
 	wg.Wait()
@@ -373,7 +389,7 @@ func TestARequeueRereadsTheStatusInsideTheTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if err := s.RetryDownload(id, nil); !errors.Is(err, ErrNotFailed) {
+	if err := retryDownload(s, id, nil); !errors.Is(err, ErrNotFailed) {
 		t.Fatalf("retry of a row another process requeued = %v, want ErrNotFailed", err)
 	}
 }
@@ -420,7 +436,7 @@ func TestAnotherProcessCannotFinishTheOwnerWhileARetryDecides(t *testing.T) {
 		requireBusy(t, err)
 	})
 
-	requireOwnedBy(t, s.RetryDownload(retried, nil), owner)
+	requireOwnedBy(t, retryDownload(s, retried, nil), owner)
 	requireFired(t, fired)
 	requireUnchanged(t, s, before)
 	if got := stateOf(t, s, owner); got.Status != "queued" {
@@ -444,8 +460,8 @@ func TestARequeueWaitsForAFailedHolderThatIsStillRunning(t *testing.T) {
 		from string
 		run  func(s *Store, id int, running func(int) bool) error
 	}{
-		"retry":  {"failed", (*Store).RetryDownload},
-		"resume": {"paused", (*Store).ResumeDownload},
+		"retry":  {"failed", retryDownload},
+		"resume": {"paused", resumeDownload},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := openTestStore(t)

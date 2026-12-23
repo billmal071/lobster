@@ -152,3 +152,38 @@ func TestARefusedRequeueReadsRunningAttemptsWhileOthersFinish(t *testing.T) {
 		})
 	}
 }
+
+func TestARequeueResolvesThePathWithoutHoldingTheManagerLock(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  string
+		requeue func(m *Manager, id int) error
+	}{
+		"retry":  {"failed", (*Manager).Retry},
+		"resume": {"paused", (*Manager).Resume},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mgr, _, dir := setupTestManager(t, nil)
+			id := queueStream(t, mgr, "A", filepath.Join(dir, "Movie.mkv"))
+			if err := mgr.Store().UpdateStatus(id, tc.status, ""); err != nil {
+				t.Fatal(err)
+			}
+			resolved := false
+			mgr.resolveDestination = func(id int) (store.Destination, error) {
+				resolved = true
+				if !mgr.mu.TryLock() {
+					t.Error("the path was resolved while the manager lock was held")
+				} else {
+					mgr.mu.Unlock()
+				}
+				return mgr.Store().ResolveDestination(id)
+			}
+			if err := tc.requeue(mgr, id); err != nil {
+				t.Fatal(err)
+			}
+			if !resolved {
+				t.Fatal("the requeue did not resolve the path through the manager")
+			}
+			requireStatus(t, mgr, id, "queued")
+		})
+	}
+}

@@ -304,10 +304,11 @@ func (s *Store) PauseDownload(id int) error {
 	return s.transition(id, "paused", "", "status NOT IN ('completed', 'failed')", ErrNotActive)
 }
 
-// ResumeDownload queues a paused download again, claiming its output path as
-// RetryDownload does. It returns ErrNotPaused for any other download.
-func (s *Store) ResumeDownload(id int, running func(id int) bool) error {
-	return s.requeue(id, "paused", ErrNotPaused, "", running)
+// ResumeDownload queues the paused download dest was resolved for again,
+// claiming its output path as RetryDownload does. It returns ErrNotPaused
+// for any other download.
+func (s *Store) ResumeDownload(dest Destination, running func(id int) bool) error {
+	return s.requeue(dest, "paused", ErrNotPaused, "", running)
 }
 
 func (s *Store) transition(id int, status, errMsg, from string, refused error) error {
@@ -326,28 +327,43 @@ func (s *Store) transition(id int, status, errMsg, from string, refused error) e
 	return fmt.Errorf("download %d is %s: %w", id, d.Status, refused)
 }
 
-// RetryDownload requeues a failed download with its stream cleared so it is
-// resolved again. It resolves the output path again and, in the same
-// transaction as the status write, keys the download to the result, taking
-// the key from any failed download that holds it. It returns DestinationKey's
+// RetryDownload requeues the failed download dest was resolved for, with its
+// stream cleared so it is resolved again. In the same transaction as the
+// status write it keys the download to dest's resolution, taking the key from
+// any failed download that holds it. It returns DestinationKey's
 // error when the path cannot be resolved, a *DestinationOwnedError while a
 // download that has not completed or failed holds the key or while running
 // reports a failed holder as still running, and ErrNotFailed for a download
 // that has not failed; a refused retry changes nothing. running may be nil.
-func (s *Store) RetryDownload(id int, running func(id int) bool) error {
-	return s.requeue(id, "failed", ErrNotFailed, ", stream_url = '', stream_type = '', referer = '', user_agent = ''", running)
+func (s *Store) RetryDownload(dest Destination, running func(id int) bool) error {
+	return s.requeue(dest, "failed", ErrNotFailed, ", stream_url = '', stream_type = '', referer = '', user_agent = ''", running)
 }
 
-func (s *Store) requeue(id int, from string, wrongStatus error, alsoSet string, running func(id int) bool) error {
-	var path string
-	err := s.db.QueryRow(`SELECT output_path FROM downloads WHERE id = ?`, id).Scan(&path)
+// Destination is a download's output path as ResolveDestination resolved it.
+type Destination struct {
+	id        int
+	path, key string
+	keyErr    error
+}
+
+// ResolveDestination reads a download's output path, which never changes
+// after it is queued, and resolves it with DestinationKey for RetryDownload
+// or ResumeDownload. It returns ErrNotFound for an unknown download.
+func (s *Store) ResolveDestination(id int) (Destination, error) {
+	dest := Destination{id: id}
+	err := s.db.QueryRow(`SELECT output_path FROM downloads WHERE id = ?`, id).Scan(&dest.path)
 	if err == sql.ErrNoRows {
-		return fmt.Errorf("download %d %w", id, ErrNotFound)
+		return dest, fmt.Errorf("download %d %w", id, ErrNotFound)
 	}
 	if err != nil {
-		return fmt.Errorf("requeueing download %d: %w", id, err)
+		return dest, fmt.Errorf("resolving download %d: %w", id, err)
 	}
-	key, keyErr := DestinationKey(path)
+	dest.key, dest.keyErr = DestinationKey(dest.path)
+	return dest, nil
+}
+
+func (s *Store) requeue(dest Destination, from string, wrongStatus error, alsoSet string, running func(id int) bool) error {
+	id, path, key, keyErr := dest.id, dest.path, dest.key, dest.keyErr
 	beforeRequeueTx(id)
 	return inImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()

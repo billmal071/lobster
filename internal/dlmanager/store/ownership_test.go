@@ -594,10 +594,10 @@ func TestRetryIsNotRefusedByAnotherUnkeyedDownload(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE downloads SET status = 'failed', output_key = ''`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryDownload(ids[0], nil); err != nil {
+	if err := retryDownload(s, ids[0], nil); err != nil {
 		t.Fatalf("RetryDownload beside another unkeyed failed download = %v, want it queued", err)
 	}
-	if err := s.RetryDownload(ids[1], nil); err != nil {
+	if err := retryDownload(s, ids[1], nil); err != nil {
 		t.Fatalf("RetryDownload beside another unkeyed queued download = %v, want it queued", err)
 	}
 	for _, id := range ids {

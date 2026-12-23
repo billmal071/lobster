@@ -77,6 +77,8 @@ type Manager struct {
 	outcomeRetries   int
 	outcomeRetryWait time.Duration
 	retryTimer       func(time.Duration) <-chan time.Time
+
+	resolveDestination func(id int) (store.Destination, error)
 }
 
 type attempt struct {
@@ -113,6 +115,7 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 		retryTimer:       time.After,
 	}
 	m.recordOutcome = s.FinishAttempt
+	m.resolveDestination = s.ResolveDestination
 	return m
 }
 
@@ -184,12 +187,20 @@ func (m *Manager) Pause(id int) error {
 }
 
 // Resume sets a paused download back to queued and notifies workers. It
-// returns store.ErrNotPaused for a download that is not paused, and refuses
-// an output path the store cannot claim as Retry does.
+// returns store.ErrNotPaused for a download that is not paused, the store's
+// error when the output path cannot be resolved, and a
+// *store.DestinationOwnedError while a download that has not completed or
+// failed owns the path or a failed one holding it is still stopping. Unlike
+// Retry it does not refuse while its own earlier attempt is stopping; the
+// next attempt waits for that one instead.
 func (m *Manager) Resume(id int) error {
+	dest, err := m.resolveDestination(id)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.store.ResumeDownload(id, m.runningLocked); err != nil {
+	if err := m.store.ResumeDownload(dest, m.runningLocked); err != nil {
 		return err
 	}
 	m.poke()
@@ -218,16 +229,22 @@ func (m *Manager) stopLocked(id int) {
 
 // Retry re-queues a failed download for another attempt, with its stream
 // cleared so it is resolved again. It returns the store's error when the
-// output path cannot be resolved, a *store.DestinationOwnedError while another
-// unfinished download owns it or a failed one holding it is still stopping,
-// and ErrStillStopping while an earlier attempt at it has not stopped.
+// output path cannot be resolved, a *store.DestinationOwnedError while a
+// download that has not completed or failed owns it or a failed one holding
+// it is still stopping, and ErrStillStopping while an earlier attempt at it
+// has not stopped. The path is resolved before m.mu is taken, so a slow file
+// system does not hold up the workers, Pause, Cancel or Remove.
 func (m *Manager) Retry(id int) error {
+	dest, err := m.resolveDestination(id)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.runningLocked(id) {
 		return fmt.Errorf("download %d: %w; try again", id, ErrStillStopping)
 	}
-	if err := m.store.RetryDownload(id, m.runningLocked); err != nil {
+	if err := m.store.RetryDownload(dest, m.runningLocked); err != nil {
 		return err
 	}
 	m.poke()
