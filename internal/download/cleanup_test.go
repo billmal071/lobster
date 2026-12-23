@@ -43,14 +43,16 @@ func fakeFFmpeg(args []string) int {
 		}
 	}
 	if ready := os.Getenv("FAKE_FFMPEG_READY"); ready != "" && !isConcat {
+		held, err := os.OpenFile(target, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			return 2
+		}
+		defer held.Close()
 		if err := os.WriteFile(ready, nil, 0o644); err != nil {
 			return 2
 		}
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if _, err := os.Stat(target); err != nil {
-				return 1
-			}
-		}
+		time.Sleep(30 * time.Second)
+		return 1
 	}
 	envKey := "FAKE_FFMPEG_EXIT"
 	if isConcat {
@@ -278,5 +280,80 @@ func TestOwnedTempTruncatesAMultibyteStemOnARuneBoundary(t *testing.T) {
 	}
 	if !strings.HasPrefix(stem, strings.SplitN(name, ".", 2)[0]) {
 		t.Fatalf("temp name %q does not start with a prefix of the stem", name)
+	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", path)
+		}
+	}
+}
+
+func TestDownloadInterruptStopsFFmpegAndRemovesItsTemp(t *testing.T) {
+	installFakeTools(t)
+	exitCode := -1
+	exitProcess = func(code int) { exitCode = code }
+	t.Cleanup(func() { exitProcess = os.Exit })
+	dir := t.TempDir()
+	out := filepath.Join(dir, "Title.mkv")
+	if err := os.WriteFile(out, []byte("earlier bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(t.TempDir(), "ready")
+	t.Setenv("FAKE_FFPROBE_DURATION", "30")
+	t.Setenv("FAKE_FFMPEG_WRITE", "attempt bytes")
+	t.Setenv("FAKE_FFMPEG_READY", ready)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := Download(testStream, "Title", dir, "")
+		errc <- err
+	}()
+	waitForFile(t, ready)
+	interruptDownload(os.Interrupt)
+
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("Download succeeded, want error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Download kept running after the interrupt")
+	}
+	if exitCode != 130 {
+		t.Fatalf("exit code = %d, want 130", exitCode)
+	}
+	if got := readFile(t, out); got != "earlier bytes" {
+		t.Fatalf("partial file = %q, want it untouched", got)
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestOwnedTempDiscardAfterPublishRemovesNothing(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "Title.mkv")
+	tmp, err := createOwnedTemp(dst, ".part.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tmp.publish(dst); err != nil {
+		t.Fatal(err)
+	}
+	reused := tmp.f.Name()
+	if err := os.WriteFile(reused, []byte("someone else"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tmp.discard()
+	if got := readFile(t, reused); got != "someone else" {
+		t.Fatalf("file at the old temp name = %q, want it untouched", got)
+	}
+	if _, err := os.Stat(dst); err != nil {
+		t.Fatalf("published file: %v", err)
 	}
 }

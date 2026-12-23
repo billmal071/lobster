@@ -31,7 +31,9 @@ const maxDownloadRetries = 3
 // Download fetches a stream to a local file using ffmpeg, making up to 3
 // attempts. Each attempt starts over; only a file already at the output path
 // that does not look complete (such as a partial left by an older lobster)
-// is resumed with ffmpeg's -ss flag.
+// is resumed with ffmpeg's -ss flag. While it runs, SIGINT or SIGTERM stops
+// ffmpeg, removes this run's temporary files and exits the process with 130
+// or 143.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -62,7 +64,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		return "", fmt.Errorf("starting de-obfuscation proxy: %w", err)
 	}
 	defer closeProxy()
-	defer removeTempsOnSignal()()
+	defer exitOnSignal()()
 
 	// Skip if file already exists and appears complete.
 	if info, err := os.Stat(outputPath); err == nil && info.Size() > 0 {
@@ -82,6 +84,9 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		lastErr = runFFmpegDownload(ffmpegPath, stream, title, subFile, outputPath)
 		if lastErr == nil {
 			return outputPath, nil
+		}
+		if interrupted() {
+			return "", lastErr
 		}
 
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
@@ -250,9 +255,10 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		fmt.Fprintf(os.Stderr, "Downloading to: %s\n", outputPath)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := startUnlessInterrupted(cmd); err != nil {
 		return fmt.Errorf("starting ffmpeg: %w", err)
 	}
+	defer forgetCmd()
 
 	var stderrBuf bytes.Buffer
 	stderrWriter := &tailLimitedBuffer{
@@ -315,14 +321,10 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 
 const maxTempStemBytes = 100
 
-var ownTemps = struct {
-	sync.Mutex
-	paths map[string]struct{}
-}{paths: map[string]struct{}{}}
-
 type ownedTemp struct {
-	f    *os.File
-	mode os.FileMode
+	f         *os.File
+	mode      os.FileMode
+	published bool
 }
 
 func createOwnedTemp(path, suffix string) (*ownedTemp, error) {
@@ -340,9 +342,6 @@ func createOwnedTemp(path, suffix string) (*ownedTemp, error) {
 		return nil, fmt.Errorf("creating temporary file: %w", err)
 	}
 	t := &ownedTemp{f: f}
-	ownTemps.Lock()
-	ownTemps.paths[name] = struct{}{}
-	ownTemps.Unlock()
 	info, err := f.Stat()
 	if err == nil {
 		t.mode = info.Mode().Perm()
@@ -355,12 +354,6 @@ func createOwnedTemp(path, suffix string) (*ownedTemp, error) {
 	return t, nil
 }
 
-func (t *ownedTemp) untrack() {
-	ownTemps.Lock()
-	delete(ownTemps.paths, t.f.Name())
-	ownTemps.Unlock()
-}
-
 func (t *ownedTemp) publish(dst string) error {
 	err := t.f.Chmod(t.mode)
 	if closeErr := t.f.Close(); err == nil {
@@ -369,42 +362,96 @@ func (t *ownedTemp) publish(dst string) error {
 	if err != nil {
 		return err
 	}
-	t.untrack()
 	if err := os.Rename(t.f.Name(), dst); err != nil {
-		os.Remove(t.f.Name())
 		return err
 	}
+	t.published = true
 	return nil
 }
 
 func (t *ownedTemp) discard() {
 	_ = t.f.Close()
-	t.untrack()
-	os.Remove(t.f.Name())
+	if !t.published {
+		os.Remove(t.f.Name())
+	}
 }
 
-func removeTempsOnSignal() (stop func()) {
+var interruption struct {
+	sync.Mutex
+	sig os.Signal
+	cmd *exec.Cmd
+}
+
+var exitProcess = os.Exit
+
+func startUnlessInterrupted(cmd *exec.Cmd) error {
+	interruption.Lock()
+	defer interruption.Unlock()
+	if interruption.sig != nil {
+		return fmt.Errorf("interrupted by %v", interruption.sig)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	interruption.cmd = cmd
+	return nil
+}
+
+func forgetCmd() {
+	interruption.Lock()
+	interruption.cmd = nil
+	interruption.Unlock()
+}
+
+func interrupted() bool {
+	interruption.Lock()
+	defer interruption.Unlock()
+	return interruption.sig != nil
+}
+
+func interruptDownload(sig os.Signal) {
+	interruption.Lock()
+	defer interruption.Unlock()
+	interruption.sig = sig
+	if interruption.cmd != nil {
+		_ = interruption.cmd.Process.Kill()
+	}
+}
+
+func exitOnSignal() (stop func()) {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	done := make(chan struct{})
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		select {
 		case sig := <-sigs:
-			ownTemps.Lock()
-			for name := range ownTemps.paths {
-				os.Remove(name)
-			}
-			code := 130
-			if sig == syscall.SIGTERM {
-				code = 143
-			}
-			os.Exit(code)
+			interruptDownload(sig)
 		case <-done:
 		}
 	}()
 	return func() {
 		signal.Stop(sigs)
 		close(done)
+		<-watcherDone
+		select {
+		case sig := <-sigs:
+			interruptDownload(sig)
+		default:
+		}
+		interruption.Lock()
+		sig := interruption.sig
+		interruption.sig = nil
+		interruption.Unlock()
+		if sig == nil {
+			return
+		}
+		code := 130
+		if sig == syscall.SIGTERM {
+			code = 143
+		}
+		exitProcess(code)
 	}
 }
 
@@ -439,8 +486,16 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 		"-c", "copy",
 		merged,
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := startUnlessInterrupted(cmd); err != nil {
+		return fmt.Errorf("ffmpeg concat: %w", err)
+	}
+	err = cmd.Wait()
+	forgetCmd()
+	if err != nil {
+		return fmt.Errorf("ffmpeg concat: %w\n%s", err, out.String())
 	}
 	return mergedTemp.publish(file1)
 }
