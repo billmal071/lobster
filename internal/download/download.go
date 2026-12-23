@@ -115,7 +115,7 @@ func probeDuration(path string) float64 {
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		path,
 	)
-	out, err := cmd.Output()
+	out, err := outputUnlessInterrupted(cmd)
 	if err != nil {
 		return 0
 	}
@@ -384,10 +384,10 @@ var interruption struct {
 
 var exitProcess = os.Exit
 
-var beforeStart = func() {}
+var beforeStart = func(*exec.Cmd) {}
 
 func startUnlessInterrupted(cmd *exec.Cmd) error {
-	beforeStart()
+	beforeStart(cmd)
 	interruption.Lock()
 	defer interruption.Unlock()
 	if interruption.sig != nil {
@@ -398,6 +398,17 @@ func startUnlessInterrupted(cmd *exec.Cmd) error {
 	}
 	interruption.cmd = cmd
 	return nil
+}
+
+func outputUnlessInterrupted(cmd *exec.Cmd) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := startUnlessInterrupted(cmd); err != nil {
+		return nil, err
+	}
+	err := cmd.Wait()
+	forgetCmd()
+	return out.Bytes(), err
 }
 
 func forgetCmd() {
@@ -529,7 +540,7 @@ func isCompleteDownload(path string, size int64) bool {
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		path,
 	)
-	out, err := cmd.Output()
+	out, err := outputUnlessInterrupted(cmd)
 	if err != nil {
 		return false
 	}

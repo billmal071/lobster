@@ -1,8 +1,10 @@
 package download
 
 import (
+	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -64,6 +66,13 @@ func fakeFFmpeg(args []string) int {
 }
 
 func fakeFFprobe() int {
+	if ready := os.Getenv("FAKE_FFPROBE_READY"); ready != "" {
+		if err := os.WriteFile(ready, nil, 0o644); err != nil {
+			return 2
+		}
+		time.Sleep(30 * time.Second)
+		return 1
+	}
 	d := os.Getenv("FAKE_FFPROBE_DURATION")
 	if d == "" {
 		return 1
@@ -87,7 +96,7 @@ func installFakeTools(t *testing.T) {
 		copyFile(t, self, filepath.Join(bin, name+ext))
 	}
 	t.Setenv("PATH", bin)
-	for _, k := range []string{"FAKE_FFMPEG_WRITE", "FAKE_FFMPEG_PUBLISH", "FAKE_FFMPEG_EXIT", "FAKE_FFMPEG_CONCAT_EXIT", "FAKE_FFMPEG_READY", "FAKE_FFPROBE_DURATION", "LOBSTER_TEST_DOWNLOAD_INTO"} {
+	for _, k := range []string{"FAKE_FFMPEG_WRITE", "FAKE_FFMPEG_PUBLISH", "FAKE_FFMPEG_EXIT", "FAKE_FFMPEG_CONCAT_EXIT", "FAKE_FFMPEG_READY", "FAKE_FFPROBE_READY", "FAKE_FFPROBE_DURATION", "LOBSTER_TEST_DOWNLOAD_INTO"} {
 		t.Setenv(k, "")
 	}
 }
@@ -311,8 +320,12 @@ func TestDownloadInterruptStopsFFmpegAndRemovesItsTemp(t *testing.T) {
 	t.Setenv("FAKE_FFMPEG_WRITE", "attempt bytes")
 	t.Setenv("FAKE_FFMPEG_READY", ready)
 	var starts atomic.Int32
-	beforeStart = func() { starts.Add(1) }
-	t.Cleanup(func() { beforeStart = func() {} })
+	beforeStart = func(cmd *exec.Cmd) {
+		if isFFmpeg(cmd) {
+			starts.Add(1)
+		}
+	}
+	t.Cleanup(func() { beforeStart = func(*exec.Cmd) {} })
 
 	errc := make(chan error, 1)
 	go func() {
@@ -346,16 +359,14 @@ func TestDownloadInterruptBeforeConcatKeepsThePartial(t *testing.T) {
 	installFakeTools(t)
 	exitCode := -1
 	exitProcess = func(code int) { exitCode = code }
-	starts := 0
-	beforeStart = func() {
-		starts++
-		if starts == 2 {
+	beforeStart = func(cmd *exec.Cmd) {
+		if isFFmpeg(cmd) && slices.Contains(cmd.Args, "concat") {
 			interruptDownload(os.Interrupt)
 		}
 	}
 	t.Cleanup(func() {
 		exitProcess = os.Exit
-		beforeStart = func() {}
+		beforeStart = func(*exec.Cmd) {}
 	})
 	dir := t.TempDir()
 	out := filepath.Join(dir, "Title.mkv")
@@ -412,4 +423,56 @@ func TestOwnedTempDiscardAfterPublishRemovesNothing(t *testing.T) {
 	if _, err := os.Stat(dst); err != nil {
 		t.Fatalf("published file: %v", err)
 	}
+}
+
+func TestDownloadInterruptStopsARunningProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		partial []byte
+	}{
+		{"resume probe", []byte("earlier bytes")},
+		{"completeness probe", bytes.Repeat([]byte("x"), 1<<20)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installFakeTools(t)
+			exitCode := -1
+			exitProcess = func(code int) { exitCode = code }
+			t.Cleanup(func() { exitProcess = os.Exit })
+			dir := t.TempDir()
+			out := filepath.Join(dir, "Title.mkv")
+			if err := os.WriteFile(out, tc.partial, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ready := filepath.Join(t.TempDir(), "ready")
+			t.Setenv("FAKE_FFPROBE_READY", ready)
+
+			errc := make(chan error, 1)
+			go func() {
+				_, err := Download(testStream, "Title", dir, "")
+				errc <- err
+			}()
+			waitForFile(t, ready)
+			interruptDownload(os.Interrupt)
+
+			select {
+			case err := <-errc:
+				if err == nil {
+					t.Fatal("Download succeeded, want error")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Download kept running after the interrupt")
+			}
+			if exitCode != 130 {
+				t.Fatalf("exit code = %d, want 130", exitCode)
+			}
+			if got := readFile(t, out); got != string(tc.partial) {
+				t.Fatal("partial file changed, want it untouched")
+			}
+			assertOnlyFile(t, dir, "Title.mkv")
+		})
+	}
+}
+
+func isFFmpeg(cmd *exec.Cmd) bool {
+	return strings.TrimSuffix(filepath.Base(cmd.Path), ".exe") == "ffmpeg"
 }
