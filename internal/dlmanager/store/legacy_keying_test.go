@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -318,6 +320,20 @@ func otherWriter(t *testing.T, dbPath string) *sql.DB {
 	return db
 }
 
+func requireBusy(t *testing.T, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
+		t.Errorf("write from another connection inside the keying transaction = %v, want SQLITE_BUSY", err)
+	}
+}
+
+func requireFired(t *testing.T, fired bool) {
+	t.Helper()
+	if !fired {
+		t.Fatal("the hook never ran, so the race was not exercised")
+	}
+}
+
 func insertUnkeyed(t *testing.T, s *Store, path, status string) int {
 	t.Helper()
 	res, err := s.db.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, status)
@@ -359,12 +375,16 @@ func TestOpenKeepsOneOwnerWhenTheOwnerCompletesWhileARowIsKeyed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Movie.mkv")
 	dbPath := legacyDB(t, legacyRow{path: path, status: "queued"}, legacyRow{path: path, status: "paused"})
 	other := otherWriter(t, dbPath)
+	fired := false
 	stubRowHook(t, &whileKeyingRow, func(id int) {
 		if id == 2 {
-			other.Exec(`UPDATE downloads SET status = 'completed' WHERE id = 1`)
+			fired = true
+			_, err := other.Exec(`UPDATE downloads SET status = 'completed' WHERE id = 1`)
+			requireBusy(t, err)
 		}
 	})
 	requireEveryClaimingRowKeyedOnce(t, openPath(t, dbPath))
+	requireFired(t, fired)
 }
 
 func TestOpenKeepsOneOwnerWhenAnotherRowTakesTheKeyWhileARowIsKeyed(t *testing.T) {
@@ -372,25 +392,32 @@ func TestOpenKeepsOneOwnerWhenAnotherRowTakesTheKeyWhileARowIsKeyed(t *testing.T
 	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
 	other := otherWriter(t, dbPath)
 	key := mustKey(t, path)
+	fired := false
 	stubRowHook(t, &whileKeyingRow, func(id int) {
 		if id == 1 {
-			other.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
+			fired = true
+			_, err := other.Exec(`INSERT INTO downloads (title, media_title, media_type, output_path, output_key, status)
 				VALUES ('Newer', 'Old Show', 'tv', ?, ?, 'queued')`, path, key)
+			requireBusy(t, err)
 		}
 	})
 	requireEveryClaimingRowKeyedOnce(t, openPath(t, dbPath))
+	requireFired(t, fired)
 }
 
 func TestOpenParksARowWhoseStatusChangedAfterItWasListed(t *testing.T) {
 	path, _ := danglingFolderPath(t)
 	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
 	other := otherWriter(t, dbPath)
+	fired := false
 	stubRowHook(t, &beforeKeyingRow, func(id int) {
+		fired = true
 		if _, err := other.Exec(`UPDATE downloads SET status = 'queued' WHERE id = ?`, id); err != nil {
 			t.Errorf("resuming row %d: %v", id, err)
 		}
 	})
 	s := openPath(t, dbPath)
+	requireFired(t, fired)
 	_, keyErr := DestinationKey(path)
 	requireParked(t, rowStates(t, s)[0], keyErr.Error())
 }
@@ -400,12 +427,15 @@ func TestOpenLeavesARowKeyedSinceItWasListedAlone(t *testing.T) {
 	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
 	other := otherWriter(t, dbPath)
 	key := mustKey(t, path)
+	fired := false
 	stubRowHook(t, &beforeKeyingRow, func(id int) {
+		fired = true
 		if _, err := other.Exec(`UPDATE downloads SET output_key = ? WHERE id = ?`, key, id); err != nil {
 			t.Errorf("keying row %d: %v", id, err)
 		}
 	})
 	got := rowStates(t, openPath(t, dbPath))[0]
+	requireFired(t, fired)
 	if got.Status != "paused" || got.Key != key || got.Error != "" {
 		t.Fatalf("row = %+v, want it left paused and keyed", got)
 	}
@@ -476,5 +506,78 @@ func TestOpenDoesNotCountACompletedRowAsAnOwner(t *testing.T) {
 				t.Fatalf("%s row = %+v, want it keyed beside the completed one", status, got)
 			}
 		})
+	}
+}
+
+func TestOpenLeavesNoHalfKeyedRowWhenKeyingFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "downloads.db")
+	movie := filepath.Join(t.TempDir(), "Movie.mkv")
+	s := openPath(t, path)
+	failed := insertWithStatus(t, s, movie, "failed")
+	queued := insertUnkeyed(t, s, movie, "queued")
+	if _, err := s.db.Exec(`CREATE TRIGGER refuse_new_key BEFORE UPDATE OF output_key ON downloads
+		WHEN NEW.output_key <> '' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	if s, err := Open(path); err == nil {
+		s.Close()
+		t.Fatal("Open succeeded although keying the queued row failed")
+	}
+	s = &Store{db: openRaw(t, path)}
+	if _, err := s.db.Exec(`DROP TRIGGER refuse_new_key`); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(t, s, failed); got.Key != mustKey(t, movie) {
+		t.Fatalf("failed row = %+v, want it to keep its key when the queued row could not take it", got)
+	}
+	if got := stateOf(t, s, queued); got.Key != "" || got.Status != "queued" {
+		t.Fatalf("queued row = %+v, want it untouched", got)
+	}
+}
+
+func openRaw(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestInImmediateTxRollsBackWhenItsWorkFails(t *testing.T) {
+	s := openTestStore(t)
+	id := insertWithStatus(t, s, filepath.Join(t.TempDir(), "Movie.mkv"), "queued")
+	refused := errors.New("refused")
+	err := inImmediateTx(s.db, func(c *sql.Conn) error {
+		if _, err := c.ExecContext(context.Background(), `UPDATE downloads SET status = 'failed' WHERE id = ?`, id); err != nil {
+			return err
+		}
+		return refused
+	})
+	if !errors.Is(err, refused) {
+		t.Fatalf("inImmediateTx = %v, want the work's error", err)
+	}
+	if got := stateOf(t, s, id); got.Status != "queued" {
+		t.Fatalf("row = %+v, want the failed work rolled back", got)
+	}
+	if _, err := s.db.Exec(`BEGIN IMMEDIATE; COMMIT`); err != nil {
+		t.Fatalf("a new transaction after the failed one: %v", err)
+	}
+}
+
+func TestOpenStampsAParkedRowsUpdatedAt(t *testing.T) {
+	path, _ := danglingFolderPath(t)
+	dbPath := legacyDB(t, legacyRow{path: path, status: "paused"})
+	db := openRaw(t, dbPath)
+	if _, err := db.Exec(`UPDATE downloads SET updated_at = '2000-01-01 00:00:00'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	got := rowStates(t, openPath(t, dbPath))[0]
+	if got.Status != "failed" || strings.HasPrefix(got.UpdatedAt, "2000-01-01") {
+		t.Fatalf("parked row = %+v, want it failed with updated_at stamped", got)
 	}
 }
