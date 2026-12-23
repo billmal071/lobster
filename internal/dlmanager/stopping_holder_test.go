@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"lobster/internal/dlmanager/store"
@@ -40,15 +41,17 @@ func TestARequeueCannotTakeTheFileOfACancelledDownloadThatIsStillStopping(t *tes
 				t.Fatal(err)
 			}
 			a := queue("A", filepath.Join(real, "Movie.mkv"))
+			if err := os.Symlink(real, filepath.Join(dir, "lib")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			var release sync.Once
+			t.Cleanup(func() { release.Do(func() { close(eng.release) }) })
 			claimed, err := mgr.Store().ClaimNextQueued()
 			if err != nil || claimed == nil || claimed.ID != a {
 				t.Fatalf("claim = %+v, %v; want #%d", claimed, err, a)
 			}
 			done := run(mgr, claimed)
 			waitFor(t, eng.entered, "the engine")
-			if err := os.Symlink(real, filepath.Join(dir, "lib")); err != nil {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
 			if err := mgr.Cancel(a); err != nil {
 				t.Fatal(err)
 			}
@@ -63,7 +66,7 @@ func TestARequeueCannotTakeTheFileOfACancelledDownloadThatIsStillStopping(t *tes
 				t.Fatalf("queue at the stopping download's file = %v, want ErrDestinationOwned", err)
 			}
 
-			close(eng.release)
+			release.Do(func() { close(eng.release) })
 			waitFor(t, done, "the cancelled attempt")
 			if err := tc.requeue(mgr, b); err != nil {
 				t.Fatalf("requeue once #%d has stopped = %v", a, err)
