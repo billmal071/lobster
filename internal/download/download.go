@@ -8,11 +8,16 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
+	"unicode/utf8"
 
 	"lobster/internal/hlsproxy"
 	"lobster/internal/httputil"
@@ -23,9 +28,10 @@ const maxCapturedFFmpegStderrBytes = 64 * 1024
 
 const maxDownloadRetries = 3
 
-// Download fetches a stream to a local file using ffmpeg.
-// On failure it retries up to 3 times, resuming from the duration
-// already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
+// Download fetches a stream to a local file using ffmpeg, making up to 3
+// attempts. Each attempt starts over; only a file already at the output path
+// that does not look complete (such as a partial left by an older lobster)
+// is resumed with ffmpeg's -ss flag.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -56,6 +62,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		return "", fmt.Errorf("starting de-obfuscation proxy: %w", err)
 	}
 	defer closeProxy()
+	defer removeTempsOnSignal()()
 
 	// Skip if file already exists and appears complete.
 	if info, err := os.Stat(outputPath); err == nil && info.Size() > 0 {
@@ -218,11 +225,12 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
 	resumeFromSec := probeDuration(outputPath)
 
-	targetPath, err := createTempBeside(outputPath, ".part.mkv")
+	target, err := createOwnedTemp(outputPath, ".part.mkv")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(targetPath)
+	defer target.discard()
+	targetPath := target.f.Name()
 	args := ffmpegDownloadArgs(stream, title, subFile, targetPath, resumeFromSec)
 
 	cmd := exec.Command(ffmpegPath, args...)
@@ -299,43 +307,130 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return nil
 	}
 
-	if err := os.Rename(targetPath, outputPath); err != nil {
+	if err := target.publish(outputPath); err != nil {
 		return fmt.Errorf("publishing download: %w", err)
 	}
 	return nil
 }
 
-func createTempBeside(path, suffix string) (string, error) {
-	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	f, err := os.CreateTemp(filepath.Dir(path), base+".*"+suffix)
+const maxTempStemBytes = 100
+
+var ownTemps = struct {
+	sync.Mutex
+	paths map[string]struct{}
+}{paths: map[string]struct{}{}}
+
+type ownedTemp struct {
+	f    *os.File
+	mode os.FileMode
+}
+
+func createOwnedTemp(path, suffix string) (*ownedTemp, error) {
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if len(stem) > maxTempStemBytes {
+		cut := maxTempStemBytes
+		for cut > 0 && !utf8.RuneStart(stem[cut]) {
+			cut--
+		}
+		stem = stem[:cut]
+	}
+	name := filepath.Join(filepath.Dir(path), stem+"."+strconv.FormatUint(rand.Uint64(), 36)+suffix)
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
-		return "", fmt.Errorf("creating temporary file: %w", err)
+		return nil, fmt.Errorf("creating temporary file: %w", err)
 	}
-	name := f.Name()
-	if err := f.Close(); err != nil {
-		os.Remove(name)
-		return "", fmt.Errorf("creating temporary file: %w", err)
+	t := &ownedTemp{f: f}
+	ownTemps.Lock()
+	ownTemps.paths[name] = struct{}{}
+	ownTemps.Unlock()
+	info, err := f.Stat()
+	if err == nil {
+		t.mode = info.Mode().Perm()
+		err = f.Chmod(t.mode | 0o200)
 	}
-	return name, nil
+	if err != nil {
+		t.discard()
+		return nil, fmt.Errorf("creating temporary file: %w", err)
+	}
+	return t, nil
+}
+
+func (t *ownedTemp) untrack() {
+	ownTemps.Lock()
+	delete(ownTemps.paths, t.f.Name())
+	ownTemps.Unlock()
+}
+
+func (t *ownedTemp) publish(dst string) error {
+	err := t.f.Chmod(t.mode)
+	if closeErr := t.f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	t.untrack()
+	if err := os.Rename(t.f.Name(), dst); err != nil {
+		os.Remove(t.f.Name())
+		return err
+	}
+	return nil
+}
+
+func (t *ownedTemp) discard() {
+	_ = t.f.Close()
+	t.untrack()
+	os.Remove(t.f.Name())
+}
+
+func removeTempsOnSignal() (stop func()) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case sig := <-sigs:
+			ownTemps.Lock()
+			for name := range ownTemps.paths {
+				os.Remove(name)
+			}
+			code := 130
+			if sig == syscall.SIGTERM {
+				code = 143
+			}
+			os.Exit(code)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(sigs)
+		close(done)
+	}
 }
 
 // concatMKVFiles concatenates two MKV files using ffmpeg's concat demuxer.
 // The result replaces the first file; on failure the first file is untouched.
 func concatMKVFiles(ffmpegPath, file1, file2 string) error {
-	concatList, err := createTempBeside(file1, ".concat.txt")
+	list, err := createOwnedTemp(file1, ".concat.txt")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(concatList)
+	defer list.discard()
+	concatList := list.f.Name()
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", file1, file2)
-	if err := os.WriteFile(concatList, []byte(content), 0644); err != nil {
+	if _, err := list.f.WriteString(content); err != nil {
+		return fmt.Errorf("writing concat list: %w", err)
+	}
+	if err := list.f.Close(); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
 
-	merged, err := createTempBeside(file1, ".merged.mkv")
+	mergedTemp, err := createOwnedTemp(file1, ".merged.mkv")
 	if err != nil {
 		return err
 	}
+	defer mergedTemp.discard()
+	merged := mergedTemp.f.Name()
 	cmd := exec.Command(ffmpegPath,
 		"-y",
 		"-f", "concat",
@@ -345,17 +440,9 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 		merged,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		os.Remove(merged)
 		return fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
 	}
-
-	// Replace original with merged file.
-	if err := os.Rename(merged, file1); err != nil {
-		os.Remove(merged)
-		return err
-	}
-
-	return nil
+	return mergedTemp.publish(file1)
 }
 
 // isCompleteDownload checks if a downloaded file appears to be complete

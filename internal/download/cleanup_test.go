@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"lobster/internal/media"
 )
@@ -19,6 +21,12 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeFFmpeg(os.Args[1:]))
 	case "ffprobe":
 		os.Exit(fakeFFprobe())
+	}
+	if dir := os.Getenv("LOBSTER_TEST_DOWNLOAD_INTO"); dir != "" {
+		if _, err := Download(testStream, "Title", dir, ""); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -32,6 +40,16 @@ func fakeFFmpeg(args []string) int {
 	if publish := os.Getenv("FAKE_FFMPEG_PUBLISH"); publish != "" && !isConcat {
 		if err := os.WriteFile(publish, []byte("other run"), 0o644); err != nil {
 			return 2
+		}
+	}
+	if ready := os.Getenv("FAKE_FFMPEG_READY"); ready != "" && !isConcat {
+		if err := os.WriteFile(ready, nil, 0o644); err != nil {
+			return 2
+		}
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(target); err != nil {
+				return 1
+			}
 		}
 	}
 	envKey := "FAKE_FFMPEG_EXIT"
@@ -66,7 +84,7 @@ func installFakeTools(t *testing.T) {
 		copyFile(t, self, filepath.Join(bin, name+ext))
 	}
 	t.Setenv("PATH", bin)
-	for _, k := range []string{"FAKE_FFMPEG_WRITE", "FAKE_FFMPEG_PUBLISH", "FAKE_FFMPEG_EXIT", "FAKE_FFMPEG_CONCAT_EXIT", "FAKE_FFPROBE_DURATION"} {
+	for _, k := range []string{"FAKE_FFMPEG_WRITE", "FAKE_FFMPEG_PUBLISH", "FAKE_FFMPEG_EXIT", "FAKE_FFMPEG_CONCAT_EXIT", "FAKE_FFMPEG_READY", "FAKE_FFPROBE_DURATION", "LOBSTER_TEST_DOWNLOAD_INTO"} {
 		t.Setenv(k, "")
 	}
 }
@@ -208,4 +226,57 @@ func TestDownloadConcatFailureKeepsExistingPartial(t *testing.T) {
 		t.Fatalf("partial file = %q, want it untouched", got)
 	}
 	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestDownloadPublishesATitleNearTheFilenameLimit(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	title := strings.Repeat("a", 240)
+	t.Setenv("FAKE_FFMPEG_WRITE", "new bytes")
+
+	got, err := Download(testStream, title, dir, "")
+	if err != nil {
+		t.Fatalf("Download with a %d-byte title: %v", len(title), err)
+	}
+	if c := readFile(t, got); c != "new bytes" {
+		t.Fatalf("output = %q, want %q", c, "new bytes")
+	}
+	assertOnlyFile(t, dir, title+".mkv")
+}
+
+func TestDownloadResumesATitleNearTheFilenameLimit(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	title := strings.Repeat("b", 240)
+	out := filepath.Join(dir, title+".mkv")
+	if err := os.WriteFile(out, []byte("earlier bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FFPROBE_DURATION", "30")
+	t.Setenv("FAKE_FFMPEG_WRITE", "merged bytes")
+
+	if _, err := Download(testStream, title, dir, ""); err != nil {
+		t.Fatalf("Download with a %d-byte title: %v", len(title), err)
+	}
+	if got := readFile(t, out); got != "merged bytes" {
+		t.Fatalf("output = %q, want the merged file", got)
+	}
+	assertOnlyFile(t, dir, title+".mkv")
+}
+
+func TestOwnedTempTruncatesAMultibyteStemOnARuneBoundary(t *testing.T) {
+	dir := t.TempDir()
+	stem := "a" + strings.Repeat("é", 120)
+	tmp, err := createOwnedTemp(filepath.Join(dir, stem+".mkv"), ".part.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmp.discard()
+	name := filepath.Base(tmp.f.Name())
+	if !utf8.ValidString(name) {
+		t.Fatalf("temp name %q is not valid UTF-8", name)
+	}
+	if !strings.HasPrefix(stem, strings.SplitN(name, ".", 2)[0]) {
+		t.Fatalf("temp name %q does not start with a prefix of the stem", name)
+	}
 }
