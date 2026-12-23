@@ -138,10 +138,25 @@ other download that has not completed has that file. A completed download is
 left as it is.
 
 Retry on a marked download, or on any failed download that does not have its
-file, queues it without its file. Until the next start-up resolves it, it is
-not checked against the other downloads and they are not checked against it,
-so it can download over a file another download has. A later release will
+file, queues it without its file. It is refused while another download that
+has not completed or failed and does not have its file either was queued with
+the same path, as written. Otherwise, until the next start-up resolves it, it
+is not checked against the other downloads and they are not checked against
+it, so it can download over a file another download has. A later release will
 resolve a download when Retry queues it.
+
+Removing a running download waits up to 30 seconds for it to stop; if it has
+not stopped by then it stays in the queue, still owning its file, and the
+stopped run cannot complete; remove it again to delete it. A download that
+finishes while you remove it is deleted all the same, even if its result was
+not saved yet; Remove deletes only the queue entry, never a saved file. Retry leaves
+a cancelled download failed until it has stopped. Only downloads running in
+the same lobster process are waited for, so run one lobster at a time on a
+download queue. Choosing something to watch closes the TUI, but its downloads
+keep running until that lobster exits; wait for it before starting another.
+That can be before playback ends: a Live TV channel that plays in the web
+browser returns to lobster's channel menu, and quitting that menu stops the
+downloads while the browser keeps playing.
 
 ## Watch History
 

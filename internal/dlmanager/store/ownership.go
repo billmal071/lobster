@@ -18,6 +18,21 @@ var ErrDestinationOwned = errors.New("destination already owned by another downl
 // ErrNoDestination is returned when a download has no output path.
 var ErrNoDestination = errors.New("download has no output path")
 
+// ErrNotFound is returned for a download id the queue does not hold.
+var ErrNotFound = errors.New("not found")
+
+// ErrNotActive is returned when cancelling or pausing a download that already completed or failed.
+var ErrNotActive = errors.New("download is not active")
+
+// ErrNotPaused is returned when resuming a download that is not paused.
+var ErrNotPaused = errors.New("only a paused download can be resumed")
+
+// ErrNotFailed is returned when retrying a download that has not failed.
+var ErrNotFailed = errors.New("only a failed download can be retried")
+
+// ErrAttemptOver is returned when a worker attempt no longer owns its download's row.
+var ErrAttemptOver = errors.New("attempt no longer owns the download")
+
 // ErrUnresolvableDestination is returned when a download's output path cannot be resolved to one file.
 var ErrUnresolvableDestination = errors.New("cannot resolve output path")
 
@@ -258,4 +273,95 @@ func park(c *sql.Conn, id int, reason string) error {
 	_, err := c.ExecContext(context.Background(),
 		`UPDATE downloads SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, reason, id)
 	return err
+}
+
+// CancelDownload marks a download that has not completed or failed as failed
+// with "cancelled by user". It returns ErrNotActive for a completed or failed
+// download and leaves that row unchanged.
+func (s *Store) CancelDownload(id int) error {
+	return s.transition(id, "failed", "cancelled by user", "status NOT IN ('completed', 'failed')", ErrNotActive)
+}
+
+// PauseDownload marks a download that has not completed or failed as paused.
+// It returns ErrNotActive for a completed or failed download.
+func (s *Store) PauseDownload(id int) error {
+	return s.transition(id, "paused", "", "status NOT IN ('completed', 'failed')", ErrNotActive)
+}
+
+// ResumeDownload queues a paused download again. It returns ErrNotPaused for
+// any other download.
+func (s *Store) ResumeDownload(id int) error {
+	return s.transition(id, "queued", "", "status = 'paused'", ErrNotPaused)
+}
+
+func (s *Store) transition(id int, status, errMsg, from string, refused error) error {
+	res, err := s.db.Exec(`UPDATE downloads SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND `+from, status, errMsg, id)
+	if err != nil {
+		return fmt.Errorf("setting download %d %s: %w", id, status, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	d, err := s.GetDownload(id)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("download %d is %s: %w", id, d.Status, refused)
+}
+
+// RetryDownload requeues a failed download with its stream cleared so it is
+// resolved again. In the same statement it refuses the retry while another
+// download that has not completed owns the output path, returning a
+// *DestinationOwnedError. A download that has not failed gets ErrNotFailed.
+func (s *Store) RetryDownload(id int) error {
+	for range insertAttempts {
+		res, err := s.db.Exec(`UPDATE downloads
+			SET status = 'queued', error = '', stream_url = '', stream_type = '', referer = '', user_agent = '',
+				updated_at = CURRENT_TIMESTAMP
+			WHERE id = ? AND status = 'failed' AND NOT EXISTS (
+				SELECT 1 FROM downloads AS other WHERE `+otherHolder+`)`, id)
+		if err != nil {
+			return fmt.Errorf("retrying download: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		d, err := s.GetDownload(id)
+		if err != nil {
+			return err
+		}
+		if d.Status != "failed" {
+			return fmt.Errorf("download %d is %s: %w", id, d.Status, ErrNotFailed)
+		}
+		owner, err := s.otherDestinationOwner(id, d.OutputPath)
+		if err != nil {
+			return err
+		}
+		if owner != nil {
+			return owner
+		}
+	}
+	return fmt.Errorf("retrying download %d: the owner of its output path kept changing; try again", id)
+}
+
+const otherHolder = `other.id <> downloads.id AND (
+	(downloads.output_key <> '' AND other.output_key = downloads.output_key AND other.status <> 'completed') OR
+	(downloads.output_key = '' AND other.output_key = '' AND other.output_path = downloads.output_path AND
+		other.status NOT IN ('completed', 'failed')))`
+
+func (s *Store) otherDestinationOwner(id int, path string) (*DestinationOwnedError, error) {
+	owned := &DestinationOwnedError{Path: path}
+	err := s.db.QueryRow(`SELECT other.id, other.title FROM downloads
+		JOIN downloads AS other ON `+otherHolder+`
+		WHERE downloads.id = ?
+		ORDER BY other.id LIMIT 1`, id).
+		Scan(&owned.OwnerID, &owned.OwnerTitle)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding destination owner: %w", err)
+	}
+	return owned, nil
 }
