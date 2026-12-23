@@ -384,7 +384,10 @@ var interruption struct {
 
 var exitProcess = os.Exit
 
+var beforeStart = func() {}
+
 func startUnlessInterrupted(cmd *exec.Cmd) error {
+	beforeStart()
 	interruption.Lock()
 	defer interruption.Unlock()
 	if interruption.sig != nil {
@@ -435,24 +438,28 @@ func exitOnSignal() (stop func()) {
 		signal.Stop(sigs)
 		close(done)
 		<-watcherDone
-		select {
-		case sig := <-sigs:
-			interruptDownload(sig)
-		default:
-		}
-		interruption.Lock()
-		sig := interruption.sig
-		interruption.sig = nil
-		interruption.Unlock()
-		if sig == nil {
-			return
-		}
-		code := 130
-		if sig == syscall.SIGTERM {
-			code = 143
-		}
-		exitProcess(code)
+		finishSignals(sigs)
 	}
+}
+
+func finishSignals(sigs <-chan os.Signal) {
+	select {
+	case sig := <-sigs:
+		interruptDownload(sig)
+	default:
+	}
+	interruption.Lock()
+	sig := interruption.sig
+	interruption.sig = nil
+	interruption.Unlock()
+	if sig == nil {
+		return
+	}
+	code := 130
+	if sig == syscall.SIGTERM {
+		code = 143
+	}
+	exitProcess(code)
 }
 
 // concatMKVFiles concatenates two MKV files using ffmpeg's concat demuxer.

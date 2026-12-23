@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -309,6 +310,9 @@ func TestDownloadInterruptStopsFFmpegAndRemovesItsTemp(t *testing.T) {
 	t.Setenv("FAKE_FFPROBE_DURATION", "30")
 	t.Setenv("FAKE_FFMPEG_WRITE", "attempt bytes")
 	t.Setenv("FAKE_FFMPEG_READY", ready)
+	var starts atomic.Int32
+	beforeStart = func() { starts.Add(1) }
+	t.Cleanup(func() { beforeStart = func() {} })
 
 	errc := make(chan error, 1)
 	go func() {
@@ -329,10 +333,62 @@ func TestDownloadInterruptStopsFFmpegAndRemovesItsTemp(t *testing.T) {
 	if exitCode != 130 {
 		t.Fatalf("exit code = %d, want 130", exitCode)
 	}
+	if n := starts.Load(); n != 1 {
+		t.Fatalf("ffmpeg start attempts = %d, want only the interrupted one", n)
+	}
 	if got := readFile(t, out); got != "earlier bytes" {
 		t.Fatalf("partial file = %q, want it untouched", got)
 	}
 	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestDownloadInterruptBeforeConcatKeepsThePartial(t *testing.T) {
+	installFakeTools(t)
+	exitCode := -1
+	exitProcess = func(code int) { exitCode = code }
+	starts := 0
+	beforeStart = func() {
+		starts++
+		if starts == 2 {
+			interruptDownload(os.Interrupt)
+		}
+	}
+	t.Cleanup(func() {
+		exitProcess = os.Exit
+		beforeStart = func() {}
+	})
+	dir := t.TempDir()
+	out := filepath.Join(dir, "Title.mkv")
+	if err := os.WriteFile(out, []byte("earlier bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_FFPROBE_DURATION", "30")
+	t.Setenv("FAKE_FFMPEG_WRITE", "merged bytes")
+
+	if _, err := Download(testStream, "Title", dir, ""); err == nil {
+		t.Fatal("Download succeeded, want error")
+	}
+	if exitCode != 130 {
+		t.Fatalf("exit code = %d, want 130", exitCode)
+	}
+	if got := readFile(t, out); got != "earlier bytes" {
+		t.Fatalf("partial file = %q, want it untouched", got)
+	}
+	assertOnlyFile(t, dir, "Title.mkv")
+}
+
+func TestFinishSignalsHandlesASignalStillQueued(t *testing.T) {
+	exitCode := -1
+	exitProcess = func(code int) { exitCode = code }
+	t.Cleanup(func() { exitProcess = os.Exit })
+	sigs := make(chan os.Signal, 1)
+	sigs <- os.Interrupt
+
+	finishSignals(sigs)
+
+	if exitCode != 130 {
+		t.Fatalf("exit code = %d, want 130", exitCode)
+	}
 }
 
 func TestOwnedTempDiscardAfterPublishRemovesNothing(t *testing.T) {
