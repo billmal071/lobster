@@ -45,6 +45,9 @@ type DestinationOwnedError struct {
 }
 
 func (e *DestinationOwnedError) Error() string {
+	if e.OwnerStatus == "stopping" {
+		return fmt.Sprintf("%s is still in use by download #%d (%s), which is stopping; try again once it has stopped", e.Path, e.OwnerID, e.OwnerTitle)
+	}
 	if e.OwnerStatus == "failed" {
 		return fmt.Sprintf("%s belongs to failed download #%d (%s); remove it to free the file", e.Path, e.OwnerID, e.OwnerTitle)
 	}
@@ -303,8 +306,8 @@ func (s *Store) PauseDownload(id int) error {
 
 // ResumeDownload queues a paused download again, claiming its output path as
 // RetryDownload does. It returns ErrNotPaused for any other download.
-func (s *Store) ResumeDownload(id int) error {
-	return s.requeue(id, "paused", ErrNotPaused, "")
+func (s *Store) ResumeDownload(id int, running func(id int) bool) error {
+	return s.requeue(id, "paused", ErrNotPaused, "", running)
 }
 
 func (s *Store) transition(id int, status, errMsg, from string, refused error) error {
@@ -328,13 +331,14 @@ func (s *Store) transition(id int, status, errMsg, from string, refused error) e
 // transaction as the status write, keys the download to the result, taking
 // the key from any failed download that holds it. It returns DestinationKey's
 // error when the path cannot be resolved, a *DestinationOwnedError while a
-// download that has not completed or failed holds the key, and ErrNotFailed
-// for a download that has not failed; a refused retry changes nothing.
-func (s *Store) RetryDownload(id int) error {
-	return s.requeue(id, "failed", ErrNotFailed, ", stream_url = '', stream_type = '', referer = '', user_agent = ''")
+// download that has not completed or failed holds the key or while running
+// reports a failed holder as still running, and ErrNotFailed for a download
+// that has not failed; a refused retry changes nothing. running may be nil.
+func (s *Store) RetryDownload(id int, running func(id int) bool) error {
+	return s.requeue(id, "failed", ErrNotFailed, ", stream_url = '', stream_type = '', referer = '', user_agent = ''", running)
 }
 
-func (s *Store) requeue(id int, from string, wrongStatus error, alsoSet string) error {
+func (s *Store) requeue(id int, from string, wrongStatus error, alsoSet string, running func(id int) bool) error {
 	var path string
 	err := s.db.QueryRow(`SELECT output_path FROM downloads WHERE id = ?`, id).Scan(&path)
 	if err == sql.ErrNoRows {
@@ -372,6 +376,12 @@ func (s *Store) requeue(id int, from string, wrongStatus error, alsoSet string) 
 		if owner != nil {
 			return owner
 		}
+		if owner, err := runningFailedHolder(c, key, path, id, running); err != nil || owner != nil {
+			if err != nil {
+				return err
+			}
+			return owner
+		}
 		if _, err := c.ExecContext(ctx, `UPDATE downloads SET output_key = '' WHERE output_key = ? AND status = 'failed' AND id <> ?`, key, id); err != nil {
 			return fmt.Errorf("requeueing download %d: %w", id, err)
 		}
@@ -381,6 +391,28 @@ func (s *Store) requeue(id int, from string, wrongStatus error, alsoSet string) 
 		}
 		return nil
 	})
+}
+
+func runningFailedHolder(c *sql.Conn, key, path string, exceptID int, running func(id int) bool) (*DestinationOwnedError, error) {
+	if running == nil {
+		return nil, nil
+	}
+	rows, err := c.QueryContext(context.Background(), `SELECT id, title FROM downloads
+		WHERE output_key = ? AND status = 'failed' AND id <> ? ORDER BY id`, key, exceptID)
+	if err != nil {
+		return nil, fmt.Errorf("finding destination owner: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		holder := &DestinationOwnedError{Path: path, OwnerStatus: "stopping"}
+		if err := rows.Scan(&holder.OwnerID, &holder.OwnerTitle); err != nil {
+			return nil, fmt.Errorf("finding destination owner: %w", err)
+		}
+		if running(holder.OwnerID) {
+			return holder, nil
+		}
+	}
+	return nil, rows.Err()
 }
 
 var (

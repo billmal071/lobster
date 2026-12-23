@@ -144,9 +144,11 @@ change, gives the download the file the path now leads to. It is refused, and
 the download is left exactly as it was, when the path cannot be resolved (the
 error names the download), or when another download that has not completed or
 failed has that file (the error names that download). A failed download that
-has the file loses it to the retried or resumed one. Pause and Cancel work only
-on a download that has not completed or failed, and do not change which file
-it has. A completed download cannot be paused, cancelled, resumed or retried.
+has the file loses it to the retried or resumed one, unless its run is still
+stopping in this lobster; then the change is refused until it has stopped.
+Pause and Cancel work only on a download that has not completed or failed,
+and do not change which file it has. A completed download cannot be paused,
+cancelled, resumed or retried.
 
 Removing a running download waits up to 30 seconds for it to stop; if it has
 not stopped by then it stays in the queue, still owning its file, and the

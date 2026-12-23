@@ -187,11 +187,18 @@ func (m *Manager) Pause(id int) error {
 // returns store.ErrNotPaused for a download that is not paused, and refuses
 // an output path the store cannot claim as Retry does.
 func (m *Manager) Resume(id int) error {
-	if err := m.store.ResumeDownload(id); err != nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.store.ResumeDownload(id, m.runningLocked); err != nil {
 		return err
 	}
 	m.poke()
 	return nil
+}
+
+func (m *Manager) runningLocked(id int) bool {
+	_, running := m.active[id]
+	return running
 }
 
 // Cancel aborts a download and marks it failed. It returns store.ErrNotActive
@@ -212,15 +219,15 @@ func (m *Manager) stopLocked(id int) {
 // Retry re-queues a failed download for another attempt, with its stream
 // cleared so it is resolved again. It returns the store's error when the
 // output path cannot be resolved, a *store.DestinationOwnedError while another
-// unfinished download owns it, and ErrStillStopping while an earlier attempt
-// at it has not stopped.
+// unfinished download owns it or a failed one holding it is still stopping,
+// and ErrStillStopping while an earlier attempt at it has not stopped.
 func (m *Manager) Retry(id int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, running := m.active[id]; running {
+	if m.runningLocked(id) {
 		return fmt.Errorf("download %d: %w; try again", id, ErrStillStopping)
 	}
-	if err := m.store.RetryDownload(id); err != nil {
+	if err := m.store.RetryDownload(id, m.runningLocked); err != nil {
 		return err
 	}
 	m.poke()

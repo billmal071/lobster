@@ -16,8 +16,8 @@ type requeue struct {
 }
 
 var requeues = map[string]requeue{
-	"retry":  {"failed", (*Store).RetryDownload},
-	"resume": {"paused", (*Store).ResumeDownload},
+	"retry":  {"failed", func(s *Store, id int) error { return s.RetryDownload(id, nil) }},
+	"resume": {"paused", func(s *Store, id int) error { return s.ResumeDownload(id, nil) }},
 }
 
 func fileStore(t *testing.T) (*Store, string) {
@@ -114,8 +114,8 @@ func TestARequeueChecksTheStatusBeforeThePath(t *testing.T) {
 		status string
 		want   error
 	}{
-		"retry of a paused row":  {(*Store).RetryDownload, "paused", ErrNotFailed},
-		"resume of a failed row": {(*Store).ResumeDownload, "failed", ErrNotPaused},
+		"retry of a paused row":  {requeues["retry"].run, "paused", ErrNotFailed},
+		"resume of a failed row": {requeues["resume"].run, "failed", ErrNotPaused},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := openTestStore(t)
@@ -225,7 +225,7 @@ func TestRetryKeysAParkedRowOnceItsPathResolves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.RetryDownload(parked.ID); err != nil {
+	if err := s.RetryDownload(parked.ID, nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	requireQueuedWithKeyOf(t, s, parked.ID, path)
@@ -237,7 +237,7 @@ func TestRetryOfAParkedRowIsRefusedWhileItsPathCannotBeResolved(t *testing.T) {
 	s := openPath(t, legacyDB(t, legacyRow{path: path, status: "queued"}))
 	parked := requeueStateOf(t, s, rowStates(t, s)[0].ID)
 
-	if err := s.RetryDownload(parked.ID); !errors.Is(err, ErrUnresolvableDestination) {
+	if err := s.RetryDownload(parked.ID, nil); !errors.Is(err, ErrUnresolvableDestination) {
 		t.Fatalf("retry = %v, want ErrUnresolvableDestination", err)
 	}
 	requireUnchanged(t, s, parked)
@@ -255,14 +255,14 @@ func TestRetryOfAParkedDuplicateWaitsForTheRowThatOwnsItsFile(t *testing.T) {
 	owner := states[0]
 	parked := requeueStateOf(t, s, states[1].ID)
 
-	requireOwnedBy(t, s.RetryDownload(parked.ID), owner.ID)
+	requireOwnedBy(t, s.RetryDownload(parked.ID, nil), owner.ID)
 	requireUnchanged(t, s, parked)
 	requireEveryClaimingRowKeyedOnce(t, s)
 
 	if err := s.UpdateStatus(owner.ID, "completed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryDownload(parked.ID); err != nil {
+	if err := s.RetryDownload(parked.ID, nil); err != nil {
 		t.Fatalf("retry once the owner completed: %v", err)
 	}
 	requireQueuedWithKeyOf(t, s, parked.ID, path)
@@ -280,7 +280,7 @@ func TestRetryOfAFailedRowWhoseKeyOpenGaveAwayIsRefused(t *testing.T) {
 		t.Fatalf("failed row = %+v, want Open to have given its key to #%d", stripped, queued)
 	}
 
-	requireOwnedBy(t, s.RetryDownload(failed), queued)
+	requireOwnedBy(t, s.RetryDownload(failed, nil), queued)
 	requireUnchanged(t, s, stripped)
 	requireEveryClaimingRowKeyedOnce(t, s)
 }
@@ -308,7 +308,7 @@ func TestARequeueTakesTheFileFromAFailedDownload(t *testing.T) {
 				t.Fatalf("failed holder = %+v, want it still failed with its error and no key", got)
 			}
 			requireEveryClaimingRowKeyedOnce(t, s)
-			requireOwnedBy(t, s.RetryDownload(holder), id)
+			requireOwnedBy(t, s.RetryDownload(holder, nil), id)
 		})
 	}
 }
@@ -323,7 +323,7 @@ func TestConcurrentRetriesOfOneDestinationExactlyOneWins(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = s.RetryDownload(id)
+			errs[i] = s.RetryDownload(id, nil)
 		}()
 	}
 	wg.Wait()
@@ -373,7 +373,7 @@ func TestARequeueRereadsTheStatusInsideTheTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if err := s.RetryDownload(id); !errors.Is(err, ErrNotFailed) {
+	if err := s.RetryDownload(id, nil); !errors.Is(err, ErrNotFailed) {
 		t.Fatalf("retry of a row another process requeued = %v, want ErrNotFailed", err)
 	}
 }
@@ -420,7 +420,7 @@ func TestAnotherProcessCannotFinishTheOwnerWhileARetryDecides(t *testing.T) {
 		requireBusy(t, err)
 	})
 
-	requireOwnedBy(t, s.RetryDownload(retried), owner)
+	requireOwnedBy(t, s.RetryDownload(retried, nil), owner)
 	requireFired(t, fired)
 	requireUnchanged(t, s, before)
 	if got := stateOf(t, s, owner); got.Status != "queued" {
@@ -436,5 +436,41 @@ func TestTheRefusalNamesAFailedHolderAsFailed(t *testing.T) {
 	requireOwnedBy(t, err, holder)
 	if msg := err.Error(); strings.Contains(msg, "in the download queue") || !strings.Contains(msg, "failed download") {
 		t.Fatalf("message %q, want it to name #%d as a failed download, not one in the queue", msg, holder)
+	}
+}
+
+func TestARequeueWaitsForAFailedHolderThatIsStillRunning(t *testing.T) {
+	for name, rq := range map[string]struct {
+		from string
+		run  func(s *Store, id int, running func(int) bool) error
+	}{
+		"retry":  {"failed", (*Store).RetryDownload},
+		"resume": {"paused", (*Store).ResumeDownload},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			path := filepath.Join(t.TempDir(), "Movie.mkv")
+			idle := insertWithStatus(t, s, filepath.Join(t.TempDir(), "Other.mkv"), "failed")
+			holder := insertWithStatus(t, s, path, "failed")
+			id := insertUnkeyed(t, s, path, rq.from)
+			before := requeueStateOf(t, s, id)
+			running := map[int]bool{holder: true, idle: true}
+
+			err := rq.run(s, id, func(id int) bool { return running[id] })
+			requireOwnedBy(t, err, holder)
+			if !strings.Contains(err.Error(), "stopping") {
+				t.Fatalf("message %q, want it to say #%d is stopping", err, holder)
+			}
+			requireUnchanged(t, s, before)
+			if got := stateOf(t, s, holder); got.Key != mustKey(t, path) {
+				t.Fatalf("holder = %+v, want it to keep its key while it runs", got)
+			}
+
+			running[holder] = false
+			if err := rq.run(s, id, func(id int) bool { return running[id] }); err != nil {
+				t.Fatalf("requeue once the holder stopped: %v", err)
+			}
+			requireQueuedWithKeyOf(t, s, id, path)
+		})
 	}
 }
