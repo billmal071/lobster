@@ -74,13 +74,28 @@ func TestARecordRefusedBecauseTheAttemptIsOverIsNotRetried(t *testing.T) {
 	requireStatus(t, mgr, id, "failed")
 }
 
+type heldRetryWait struct {
+	entered chan struct{}
+	release chan time.Time
+}
+
+func holdRetryWait(mgr *Manager) *heldRetryWait {
+	h := &heldRetryWait{entered: make(chan struct{}, 16), release: make(chan time.Time)}
+	mgr.retryTimer = func(time.Duration) <-chan time.Time {
+		h.entered <- struct{}{}
+		return h.release
+	}
+	return h
+}
+
 func TestACompletionIsNotRecordedOnceARemoveTimedOutBetweenTries(t *testing.T) {
 	mgr, eng, id, done := startGated(t, nil)
-	f := failOutcomes(mgr, 1)
-	mgr.outcomeRetryWait = 300 * time.Millisecond
+	failOutcomes(mgr, 1)
+	wait := holdRetryWait(mgr)
 	close(eng.release)
-	waitFor(t, f.failed, "the first record to fail")
+	waitFor(t, wait.entered, "the wait after the first record failed")
 	timeOutRemove(t, mgr, id)
+	close(wait.release)
 	waitFor(t, done, "the attempt")
 	requireStatus(t, mgr, id, "downloading")
 	if err := mgr.Remove(id); err != nil {
@@ -91,10 +106,10 @@ func TestACompletionIsNotRecordedOnceARemoveTimedOutBetweenTries(t *testing.T) {
 
 func TestShutdownDuringTheWaitBetweenTriesRecordsTheCompletionWithoutWaiting(t *testing.T) {
 	mgr, eng, id, done := startShutdownableGated(t, nil)
-	f := failOutcomes(mgr, 1)
-	mgr.outcomeRetryWait = time.Hour
+	failOutcomes(mgr, 1)
+	wait := holdRetryWait(mgr)
 	close(eng.release)
-	waitFor(t, f.failed, "the first record to fail")
+	waitFor(t, wait.entered, "the wait after the first record failed")
 	mgr.cancel()
 	waitFor(t, done, "the attempt")
 	requireStatus(t, mgr, id, "completed")

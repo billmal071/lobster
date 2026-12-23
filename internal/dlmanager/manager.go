@@ -76,6 +76,7 @@ type Manager struct {
 	recordOutcome    func(id, attempt int, status, errMsg string) error
 	outcomeRetries   int
 	outcomeRetryWait time.Duration
+	retryTimer       func(time.Duration) <-chan time.Time
 }
 
 type attempt struct {
@@ -109,6 +110,7 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 
 		outcomeRetries:   5,
 		outcomeRetryWait: time.Second,
+		retryTimer:       time.After,
 	}
 	m.recordOutcome = s.FinishAttempt
 	return m
@@ -379,7 +381,7 @@ func (m *Manager) finish(ctx context.Context, job *attempt, dl *store.Download, 
 			return
 		}
 		select {
-		case <-time.After(m.outcomeRetryWait):
+		case <-m.retryTimer(m.outcomeRetryWait):
 		case <-m.ctx.Done():
 		}
 	}
