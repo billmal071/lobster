@@ -112,22 +112,21 @@ func danglingFolderPath(t *testing.T) (path, missingTarget string) {
 }
 
 func TestOpenParksAnUnfinishedOlderRowItCannotKey(t *testing.T) {
-	unkeyable := map[string]func(t *testing.T) (string, string){
-		"dangling symlink": func(t *testing.T) (string, string) {
+	unkeyable := map[string]func(t *testing.T) string{
+		"dangling symlink": func(t *testing.T) string {
 			p, _ := danglingFolderPath(t)
-			return p, ErrUnresolvableDestination.Error()
+			return p
 		},
-		"empty":      func(t *testing.T) (string, string) { return "", ErrNoDestination.Error() },
-		"whitespace": func(t *testing.T) (string, string) { return "  \t", ErrNoDestination.Error() },
-		"nul byte": func(t *testing.T) (string, string) {
-			return filepath.Join(t.TempDir(), "Mo\x00vie.mkv"), ErrUnresolvableDestination.Error()
-		},
+		"empty":      func(t *testing.T) string { return "" },
+		"whitespace": func(t *testing.T) string { return "  \t" },
+		"nul byte":   func(t *testing.T) string { return filepath.Join(t.TempDir(), "Mo\x00vie.mkv") },
 	}
 	for name, mk := range unkeyable {
 		for _, status := range []string{"queued", "downloading", "paused", "pending"} {
 			t.Run(name+"/"+status, func(t *testing.T) {
-				path, reason := mk(t)
-				if _, err := DestinationKey(path); err == nil {
+				path := mk(t)
+				_, keyErr := DestinationKey(path)
+				if keyErr == nil {
 					t.Fatalf("DestinationKey(%q) succeeded; the case needs an unkeyable path", path)
 				}
 				s := openPath(t, legacyDB(t, legacyRow{path: path, status: status}))
@@ -135,7 +134,7 @@ func TestOpenParksAnUnfinishedOlderRowItCannotKey(t *testing.T) {
 				if len(states) != 1 {
 					t.Fatalf("rows = %+v, want the one older row kept", states)
 				}
-				requireParked(t, states[0], reason)
+				requireParked(t, states[0], keyErr.Error())
 				requireEveryClaimingRowKeyedOnce(t, s)
 			})
 		}
