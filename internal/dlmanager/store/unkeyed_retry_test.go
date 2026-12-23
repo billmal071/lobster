@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -24,17 +25,34 @@ func twoDownloadsAtOnePath(t *testing.T, s *Store) (first, second int) {
 }
 
 func TestRetryOfAnUnkeyedDownloadIsRefusedWhileAnotherUnfinishedOneHasItsPath(t *testing.T) {
-	for _, status := range []string{"queued", "downloading", "paused"} {
+	for status, reach := range map[string]func(s *Store, id int) error{
+		"queued": func(*Store, int) error { return nil },
+		"downloading": func(s *Store, id int) error {
+			claimed, err := s.ClaimNextQueued()
+			if err == nil && (claimed == nil || claimed.ID != id) {
+				err = fmt.Errorf("claimed %+v, want #%d", claimed, id)
+			}
+			return err
+		},
+		"paused": (*Store).PauseDownload,
+	} {
 		t.Run(status, func(t *testing.T) {
 			s := openTestStore(t)
 			first, second := twoDownloadsAtOnePath(t, s)
-			if _, err := s.db.Exec(`UPDATE downloads SET status = ? WHERE id = ?`, status, first); err != nil {
+			if err := retryDownload(s, first, nil); err != nil {
 				t.Fatal(err)
 			}
-			requireOwnedBy(t, s.RetryDownload(second), first)
-			if d, _ := s.GetDownload(second); d.Status != "failed" {
-				t.Fatalf("refused download = %s, want failed", d.Status)
+			if err := reach(s, first); err != nil {
+				t.Fatal(err)
 			}
+			if got := stateOf(t, s, first); got.Status != status || got.Key == "" {
+				t.Fatalf("first = %+v, want it %s with its key", got, status)
+			}
+			requireOwnedBy(t, retryDownload(s, second, nil), first)
+			if got := stateOf(t, s, second); got.Status != "failed" || got.Key != "" {
+				t.Fatalf("refused download = %+v, want it failed with no key", got)
+			}
+			requireEveryClaimingRowKeyedOnce(t, s)
 		})
 	}
 }
@@ -47,7 +65,7 @@ func TestRetryOfAnUnkeyedDownloadIsNotRefusedByAFinishedOneWithItsPath(t *testin
 			if _, err := s.db.Exec(`UPDATE downloads SET status = ? WHERE id = ?`, status, first); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.RetryDownload(second); err != nil {
+			if err := retryDownload(s, second, nil); err != nil {
 				t.Fatalf("RetryDownload beside a %s download with its path = %v, want it queued", status, err)
 			}
 		})
