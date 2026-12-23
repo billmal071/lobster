@@ -114,15 +114,16 @@ completed yet, with the exceptions below. Spellings of one file count as the
 same file: letter case, symlinked folders and relative paths are resolved
 first. A path through a symlink that does not resolve (its target is missing,
 or the links loop) is refused when it is queued. That resolution is stored
-with the download and not recomputed, so if a
+with the download and recomputed only by Retry and Resume (below), so if a
 symlink in its path is pointed elsewhere afterwards, the stored resolution goes
-stale: the download still counts as owning the old target, and a new download
-of the file the path now leads to is not refused. Do not repoint a symlink
-under a download that is still in the queue. A
-failed or cancelled download keeps its file, because Retry can still
-run it, unless start-up passes the file on as described below; remove it from the queue (Backspace in the Downloads tab) to free the
-file. When a season is queued, refused episodes are skipped, the rest are
-queued, and the confirmation gives the number skipped and the first reason.
+stale until then: the download still counts as owning the old target, and a
+new download of the file the path now leads to is not refused. Do not repoint
+a symlink under a download that is still in the queue. A failed or cancelled
+download keeps its file, because Retry can still run it, unless start-up or
+a Retry or Resume of another download passes the file on as described below;
+remove it from the queue (Backspace in the Downloads tab) to free the file.
+When a season is queued, refused episodes are skipped, the rest are queued,
+and the confirmation gives the number skipped and the first reason.
 A download queued by an older release is resolved at start-up, as is any
 download that does not have its file yet. One that has not completed or failed
 is marked failed, with the reason and a Retry hint in its error, when its path
@@ -137,14 +138,15 @@ not checked against new downloads until a start-up resolves its path while no
 other download that has not completed has that file, or until Retry gives it
 its file. A completed download is left as it is.
 
-Retry on a failed download, Resume on a paused one that does not have its
-file yet, and Cancel on a completed one resolve the download's path and take
-its file in the same step as the status change. The change is refused, and the
-download keeps its status, when the path cannot be resolved (the error names
-the download), or when another download that has not completed has the file,
-a failed one included (the error names that download). A download that already
-has its file keeps it. A refused Retry still clears the download's stored
-stream address; the stream is looked up again when the download next runs.
+Retry works only on a failed download and Resume only on a paused one. Each
+resolves the download's path again and, in the same step as the status
+change, gives the download the file the path now leads to. It is refused, and
+the download is left exactly as it was, when the path cannot be resolved (the
+error names the download), or when another download that has not completed or
+failed has that file (the error names that download). A failed download that
+has the file loses it to the retried or resumed one. Pause and Cancel work only
+on a download that has not completed or failed, and do not change which file
+it has. A completed download cannot be paused, cancelled, resumed or retried.
 
 Removing a running download waits up to 30 seconds for it to stop; if it has
 not stopped by then it stays in the queue, still owning its file, and the
