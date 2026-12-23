@@ -474,3 +474,21 @@ func TestARequeueWaitsForAFailedHolderThatIsStillRunning(t *testing.T) {
 		})
 	}
 }
+
+func TestARequeueStampsUpdatedAt(t *testing.T) {
+	for name, rq := range requeues {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			id := insertWithStatus(t, s, filepath.Join(t.TempDir(), "Movie.mkv"), rq.from)
+			if _, err := s.db.Exec(`UPDATE downloads SET updated_at = '2000-01-01 00:00:00' WHERE id = ?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := rq.run(s, id); err != nil {
+				t.Fatal(err)
+			}
+			if got := stateOf(t, s, id); strings.HasPrefix(got.UpdatedAt, "2000-01-01") {
+				t.Fatalf("row = %+v, want updated_at stamped by the requeue", got)
+			}
+		})
+	}
+}
