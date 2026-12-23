@@ -9,11 +9,14 @@ import (
 )
 
 func TestACompletedDownloadCannotBeReopenedOverADestinationAnotherDownloadOwns(t *testing.T) {
-	for name, reopen := range map[string]func(m *Manager, id int) error{
-		"cancel": (*Manager).Cancel,
-		"pause":  (*Manager).Pause,
-		"resume": (*Manager).Resume,
-		"retry":  (*Manager).Retry,
+	for name, tc := range map[string]struct {
+		reopen func(m *Manager, id int) error
+		want   error
+	}{
+		"cancel": {(*Manager).Cancel, store.ErrNotActive},
+		"pause":  {(*Manager).Pause, store.ErrNotActive},
+		"resume": {(*Manager).Resume, store.ErrNotPaused},
+		"retry":  {(*Manager).Retry, store.ErrNotFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mgr, _, dir := setupTestManager(t, nil)
@@ -32,13 +35,14 @@ func TestACompletedDownloadCannotBeReopenedOverADestinationAnotherDownloadOwns(t
 				t.Fatal(err)
 			}
 
-			if err := reopen(mgr, done); !errors.Is(err, store.ErrDestinationOwned) {
-				t.Fatalf("%s: err = %v, want ErrDestinationOwned", name, err)
+			if err := tc.reopen(mgr, done); !errors.Is(err, tc.want) {
+				t.Fatalf("%s: err = %v, want %v", name, err, tc.want)
 			}
-			for _, requeue := range []func(int) error{mgr.Retry, mgr.Resume} {
-				if err := requeue(done); !errors.Is(err, store.ErrDestinationOwned) {
-					t.Fatalf("requeue after %s: err = %v, want ErrDestinationOwned", name, err)
-				}
+			if err := mgr.Retry(done); !errors.Is(err, store.ErrNotFailed) {
+				t.Fatalf("retry after %s: err = %v, want ErrNotFailed", name, err)
+			}
+			if err := mgr.Resume(done); !errors.Is(err, store.ErrNotPaused) {
+				t.Fatalf("resume after %s: err = %v, want ErrNotPaused", name, err)
 			}
 
 			all, err := mgr.store.ListDownloads()

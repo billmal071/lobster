@@ -3,8 +3,10 @@ package dlmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lobster/internal/dlmanager/engine"
@@ -66,9 +68,27 @@ type Manager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	cancels map[int]context.CancelFunc // per-download cancel funcs
+	mu     sync.Mutex
+	active map[int]*attempt
+
+	removeWait time.Duration
+
+	recordOutcome    func(id, attempt int, status, errMsg string) error
+	outcomeRetries   int
+	outcomeRetryWait time.Duration
+	retryTimer       func(time.Duration) <-chan time.Time
 }
+
+type attempt struct {
+	cancel  context.CancelFunc
+	done    chan struct{}
+	stopped atomic.Bool
+}
+
+var errAttemptStopped = errors.New("download attempt stopped")
+
+// ErrStillStopping is returned by Remove and Retry while a download's worker has not stopped.
+var ErrStillStopping = errors.New("download is still stopping")
 
 // New creates a Manager. Call Start to begin processing.
 // stallTimeout controls how long before a stalled download is recovered; 0 defaults to 60s.
@@ -76,7 +96,7 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 	if stallTimeout <= 0 {
 		stallTimeout = 60 * time.Second
 	}
-	return &Manager{
+	m := &Manager{
 		store:        s,
 		httpEngine:   httpEng,
 		hlsEngine:    hlsEng,
@@ -85,8 +105,15 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 		pollRate:     500 * time.Millisecond,
 		progress:     make(chan ProgressUpdate, 100),
 		notify:       make(chan struct{}, 1),
-		cancels:      make(map[int]context.CancelFunc),
+		active:       make(map[int]*attempt),
+		removeWait:   30 * time.Second,
+
+		outcomeRetries:   5,
+		outcomeRetryWait: time.Second,
+		retryTimer:       time.After,
 	}
+	m.recordOutcome = s.FinishAttempt
+	return m
 }
 
 // SetResolver sets the stream resolver used to resolve URLs before downloading.
@@ -147,62 +174,81 @@ func (m *Manager) Queue(d *store.Download) (int, error) {
 	return id, nil
 }
 
-// Pause cancels the active download and sets status to paused.
+// Pause cancels the active download and sets status to paused. It returns
+// store.ErrNotActive for a download that already completed or failed.
 func (m *Manager) Pause(id int) error {
 	m.mu.Lock()
-	cancelFn, ok := m.cancels[id]
-	m.mu.Unlock()
-
-	if ok {
-		cancelFn()
-	}
-	return m.store.UpdateStatus(id, "paused", "")
+	defer m.mu.Unlock()
+	m.stopLocked(id)
+	return m.store.PauseDownload(id)
 }
 
-// Resume sets a paused download back to queued and notifies workers.
+// Resume sets a paused download back to queued and notifies workers. It
+// returns store.ErrNotPaused for a download that is not paused.
 func (m *Manager) Resume(id int) error {
-	if err := m.store.UpdateStatus(id, "queued", ""); err != nil {
+	if err := m.store.ResumeDownload(id); err != nil {
 		return err
 	}
 	m.poke()
 	return nil
 }
 
-// Cancel aborts a download and marks it failed.
+// Cancel aborts a download and marks it failed. It returns store.ErrNotActive
+// for a download that already completed or failed, leaving it unchanged.
 func (m *Manager) Cancel(id int) error {
 	m.mu.Lock()
-	cancelFn, ok := m.cancels[id]
-	m.mu.Unlock()
-
-	if ok {
-		cancelFn()
-	}
-	return m.store.UpdateStatus(id, "failed", "cancelled by user")
+	defer m.mu.Unlock()
+	m.stopLocked(id)
+	return m.store.CancelDownload(id)
 }
 
-// Retry re-queues a failed download for another attempt.
-func (m *Manager) Retry(id int) error {
-	// Clear stream info so it gets re-resolved.
-	if err := m.store.UpdateStreamInfo(id, "", "", "", ""); err != nil {
-		return err
+func (m *Manager) stopLocked(id int) {
+	if job, ok := m.active[id]; ok {
+		job.cancel()
 	}
-	if err := m.store.UpdateStatus(id, "queued", ""); err != nil {
+}
+
+// Retry re-queues a failed download for another attempt, with its stream
+// cleared so it is resolved again. It returns a *store.DestinationOwnedError
+// while another unfinished download owns the output path, and ErrStillStopping
+// while an earlier attempt at it has not stopped.
+func (m *Manager) Retry(id int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, running := m.active[id]; running {
+		return fmt.Errorf("download %d: %w; try again", id, ErrStillStopping)
+	}
+	if err := m.store.RetryDownload(id); err != nil {
 		return err
 	}
 	m.poke()
 	return nil
 }
 
-// Remove deletes a download from the store.
+// Remove cancels a download and waits for its worker to stop, then deletes
+// its row. When the worker has not stopped within the manager's wait it
+// returns ErrStillStopping and keeps the row, so the output path stays owned
+// until Remove is tried again.
 func (m *Manager) Remove(id int) error {
-	m.mu.Lock()
-	cancelFn, ok := m.cancels[id]
-	m.mu.Unlock()
+	deadline := time.NewTimer(m.removeWait)
+	defer deadline.Stop()
+	for {
+		m.mu.Lock()
+		job, running := m.active[id]
+		if !running {
+			err := m.store.DeleteDownload(id)
+			m.mu.Unlock()
+			return err
+		}
+		m.mu.Unlock()
 
-	if ok {
-		cancelFn()
+		job.cancel()
+		select {
+		case <-job.done:
+		case <-deadline.C:
+			return fmt.Errorf("download %d: %w; try removing it again", id, ErrStillStopping)
+		}
 	}
-	return m.store.DeleteDownload(id)
 }
 
 // Store returns the underlying store for direct queries.
@@ -237,19 +283,40 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
+// processDownload runs one claimed download to a final state, after any earlier attempt at it has stopped, or skips it when the download was paused, cancelled or removed after the claim. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed only while this attempt still owns the row. A failure after the attempt was stopped, and a success after Pause, Cancel or Remove stopped it, are not recorded; when the manager is stopping, such an attempt leaves a downloading row it still owns paused.
 func (m *Manager) processDownload(dl *store.Download) {
-	dlCtx, dlCancel := context.WithCancel(m.ctx)
+	dlCtx, dlCancel := context.WithCancelCause(m.ctx)
+	job := &attempt{done: make(chan struct{})}
+	job.cancel = func() { job.stopped.Store(true); dlCancel(errAttemptStopped) }
 	m.mu.Lock()
-	m.cancels[dl.ID] = dlCancel
+	if !m.stillClaimed(dl) {
+		m.mu.Unlock()
+		dlCancel(nil)
+		return
+	}
+	previous := m.active[dl.ID]
+	m.active[dl.ID] = job
 	m.mu.Unlock()
 
 	defer func() {
-		dlCancel()
+		dlCancel(nil)
 		m.mu.Lock()
-		delete(m.cancels, dl.ID)
+		if m.active[dl.ID] == job {
+			delete(m.active, dl.ID)
+		}
 		m.mu.Unlock()
+		close(job.done)
 	}()
+
+	if previous != nil {
+		<-previous.done
+		if dlCtx.Err() != nil {
+			m.mu.Lock()
+			m.parkIfStoppingLocked(dl)
+			m.mu.Unlock()
+			return
+		}
+	}
 
 	// Already claimed as "downloading" by ClaimNextQueued.
 	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "downloading"})
@@ -269,8 +336,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 			FromCatalogue: dl.FromCatalogue,
 		})
 		if err != nil {
-			m.store.UpdateStatus(dl.ID, "failed", err.Error())
-			m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "failed", Error: err.Error()})
+			m.finish(dlCtx, job, dl, "failed", err.Error())
 			return
 		}
 		dl.StreamURL = result.URL
@@ -282,8 +348,7 @@ func (m *Manager) processDownload(dl *store.Download) {
 
 	if dl.StreamURL == "" {
 		errMsg := "no stream URL and no resolver configured"
-		m.store.UpdateStatus(dl.ID, "failed", errMsg)
-		m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "failed", Error: errMsg})
+		m.finish(dlCtx, job, dl, "failed", errMsg)
 		return
 	}
 
@@ -298,17 +363,49 @@ func (m *Manager) processDownload(dl *store.Download) {
 	}
 
 	if dlErr != nil {
-		if dlCtx.Err() != nil {
-			// Cancelled/paused — don't overwrite status.
-			return
-		}
-		m.store.UpdateStatus(dl.ID, "failed", dlErr.Error())
-		m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "failed", Error: dlErr.Error()})
+		m.finish(dlCtx, job, dl, "failed", dlErr.Error())
 		return
 	}
 
-	m.store.UpdateStatus(dl.ID, "completed", "")
-	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: "completed"})
+	m.finish(dlCtx, job, dl, "completed", "")
+}
+
+func (m *Manager) stillClaimed(dl *store.Download) bool {
+	current, err := m.store.AttemptIsCurrent(dl.ID, dl.Attempt)
+	return err == nil && current
+}
+
+func (m *Manager) finish(ctx context.Context, job *attempt, dl *store.Download, status, errMsg string) {
+	for try := 0; ; try++ {
+		if m.tryFinish(ctx, job, dl, status, errMsg) || try == m.outcomeRetries || m.ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-m.retryTimer(m.outcomeRetryWait):
+		case <-m.ctx.Done():
+		}
+	}
+}
+
+func (m *Manager) tryFinish(ctx context.Context, job *attempt, dl *store.Download, status, errMsg string) (settled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ctx.Err() != nil && (status != "completed" || job.stopped.Load()) {
+		m.parkIfStoppingLocked(dl)
+		return true
+	}
+	// m.mu stays held across the write so Pause, Cancel and Remove land wholly before or after it; each try can block them for the store's 5 s busy timeout.
+	if err := m.recordOutcome(dl.ID, dl.Attempt, status, errMsg); err != nil {
+		return errors.Is(err, store.ErrAttemptOver)
+	}
+	m.sendProgress(ProgressUpdate{DownloadID: dl.ID, Status: status, Error: errMsg})
+	return true
+}
+
+func (m *Manager) parkIfStoppingLocked(dl *store.Download) {
+	if m.ctx.Err() != nil {
+		m.store.FinishAttempt(dl.ID, dl.Attempt, "paused", "")
+	}
 }
 
 // downloadHTTP downloads dl over the HTTP engine, resuming when bytes were already saved, and records byte progress and speed.

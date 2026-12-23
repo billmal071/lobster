@@ -146,6 +146,16 @@ a failed one included (the error names that download). A download that already
 has its file keeps it. A refused Retry still clears the download's stored
 stream address; the stream is looked up again when the download next runs.
 
+Removing a running download waits up to 30 seconds for it to stop; if it has
+not stopped by then it stays in the queue, still owning its file, and the
+stopped run cannot complete; remove it again to delete it. A download that had already
+finished when you removed it is deleted once its result is saved. Retry leaves
+a cancelled download failed until it has stopped. Only downloads running in
+the same lobster process are waited for, so run one lobster at a time on a
+download queue. Choosing something to watch closes the TUI, but its downloads
+keep running until playback ends and that lobster exits; wait for it before
+starting another.
+
 ## Watch History
 
 Lobster saves your watch position. Resume where you left off:
