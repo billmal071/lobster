@@ -439,3 +439,24 @@ func TestDownloadResumeKeepsConcatListPermissionsUnderAGroupWritableUmask(t *tes
 		t.Fatalf(".concat.txt mode = %o, want 644", got)
 	}
 }
+
+func TestDownloadRemovesThePartWhenFFmpegCannotStart(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ffmpeg, []byte("#!/nonexistent/interp\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	partial := writePartial(t, dir)
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("download succeeded with an ffmpeg that cannot start")
+	}
+	if _, err := os.Lstat(partial + ".part"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".part left behind after ffmpeg failed to start: %v", err)
+	}
+}

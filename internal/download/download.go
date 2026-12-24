@@ -255,10 +255,12 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	cmd.Args = append(cmd.Args, ffmpegDownloadArgs(stream, title, subFile, targetArg, resumeFromSec)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		os.Remove(targetPath)
 		return fmt.Errorf("creating ffmpeg stdout pipe: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		os.Remove(targetPath)
 		return fmt.Errorf("creating ffmpeg stderr pipe: %w", err)
 	}
 
@@ -270,6 +272,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	}
 
 	if err := cmd.Start(); err != nil {
+		os.Remove(targetPath)
 		return fmt.Errorf("starting ffmpeg: %w", err)
 	}
 
