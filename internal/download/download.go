@@ -385,6 +385,7 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 		return fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
 	}
 	if err := finishMerged(); err != nil {
+		os.Remove(merged)
 		return fmt.Errorf("checking concat output: %w", err)
 	}
 

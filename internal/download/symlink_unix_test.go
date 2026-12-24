@@ -325,6 +325,9 @@ func TestDownloadResumeRefusesMergedOutputSwappedWhileFFmpegRan(t *testing.T) {
 	}
 	assertIntact(t, victim)
 	assertPartialKept(t, partial)
+	if _, err := os.Lstat(partial + ".merged.mkv"); !os.IsNotExist(err) {
+		t.Fatalf("the swapped-in .merged.mkv was left behind: %v", err)
+	}
 }
 
 func TestDownloadResumeRefusesMergedOutputSwappedBeforeItsRename(t *testing.T) {
