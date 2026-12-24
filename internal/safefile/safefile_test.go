@@ -172,28 +172,29 @@ func TestOpenAppendRefusesSymlink(t *testing.T) {
 	}
 }
 
-func TestOpenAppendRefusesSymlinkPlantedAfterCheck(t *testing.T) {
+func TestOpenAppendRefusesFileReplacedAfterCheck(t *testing.T) {
 	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
 	path := filepath.Join(dir, "out.mkv.part")
 	writeFile(t, path, "abc")
+	moved := filepath.Join(dir, "moved")
 	withHook(t, func(name string) {
-		_ = os.Remove(name)
-		symlinkOrSkip(t, victim, name)
+		if err := os.Rename(name, moved); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, name, "other")
 	})
 
 	f, err := OpenAppend(path)
 	if err == nil {
 		f.WriteString("x")
 		f.Close()
-		t.Fatal("OpenAppend opened a symlink planted between its check and its open")
+		t.Fatal("OpenAppend opened a file other than the one it checked")
 	}
 	if !errors.Is(err, ErrChanged) {
 		t.Fatalf("err = %v, want ErrChanged", err)
 	}
-	if got := readFile(t, victim); got != "keep me" {
-		t.Fatalf("victim = %q", got)
+	if got := readFile(t, path); got != "other" {
+		t.Fatalf("replacement = %q", got)
 	}
 }
 

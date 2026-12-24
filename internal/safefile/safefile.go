@@ -49,7 +49,7 @@ func OpenAppend(name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrNotRegular}
 	}
 	beforeOpen(name)
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND, 0)
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|appendNoFollow, 0)
 	if err != nil {
 		return nil, err
 	}

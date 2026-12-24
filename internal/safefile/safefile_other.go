@@ -14,4 +14,6 @@ func ChildPath(cmd *exec.Cmd, f *os.File) string {
 	return f.Name()
 }
 
+const appendNoFollow = 0
+
 func linkCount(os.FileInfo) uint64 { return 0 }

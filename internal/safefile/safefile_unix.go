@@ -17,6 +17,8 @@ func ChildPath(cmd *exec.Cmd, f *os.File) string {
 	return "/dev/fd/" + strconv.Itoa(2+len(cmd.ExtraFiles))
 }
 
+const appendNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
 func linkCount(fi os.FileInfo) uint64 {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Nlink)
