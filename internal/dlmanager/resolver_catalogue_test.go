@@ -22,6 +22,7 @@ func TestManagerTellsTheResolverAQueuedRowCameFromTheCatalogue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	mgr.Start(ctx)
+	defer mgr.Stop()
 
 	if _, err := mgr.Queue(&store.Download{
 		Title:         "Some Show S01E01",
