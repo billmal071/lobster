@@ -78,7 +78,7 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 	}
 	if r.SrcKey == "" && sourceKey("") != "" {
 		return emitErr("bad_ref", exitUsage,
-			"%q is an outdated live ref that does not identify its playlist; re-run 'lobster channels' to get a fresh ref", r.Title)
+			"%q is an outdated live ref that does not identify its playlist; run 'lobster channels --search <name>' (or --category <name>) to get a fresh ref", r.Title)
 	}
 	// The sources are discovered before the --detach fork. Discovering them
 	// is cheap beside loading them (config, plus a TBCPL catalog fetch that
@@ -224,7 +224,7 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 			r.Title, r.Source)
 	}
 	return provider.Channel{}, emitErrDetail("no_results", exitNoResults, warningsDetail(tbcplOutageWarnings()),
-		"%q is no longer in your playlists; re-run 'lobster channels' to get a current ref", r.Title)
+		"%q is no longer in your playlists; run 'lobster channels --search <name>' (or --category <name>) to get a current ref", r.Title)
 }
 
 // refSourceInFailedSources reports whether r's playlist is one of the raw

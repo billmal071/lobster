@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,6 +29,11 @@ func TestPlayLiveRefErrorsCarryTheTBCPLOutage(t *testing.T) {
 				t.Fatalf("error = %v, want %s", e, tc.code)
 			}
 			assertOutageWarning(t, e)
+			if tc.code == "no_results" {
+				if msg, _ := e["message"].(string); !strings.Contains(msg, "lobster channels --search") {
+					t.Fatalf("message does not name a command that returns refs: %q", msg)
+				}
+			}
 		})
 	}
 }

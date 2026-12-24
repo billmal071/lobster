@@ -25,7 +25,7 @@ func assertStaleRefRefusal(t *testing.T, err error) {
 	t.Helper()
 	assertExit(t, err, exitUsage)
 	assertErrCode(t, "bad_ref")
-	if !strings.Contains(lastAgentBuf.String(), "lobster channels") {
+	if !strings.Contains(lastAgentBuf.String(), "lobster channels --search") {
 		t.Fatalf("refusal does not say how to get a fresh ref: %s", lastAgentBuf.String())
 	}
 }
