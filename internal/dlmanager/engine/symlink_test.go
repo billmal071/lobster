@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -186,5 +187,25 @@ func TestHTTPDownloadUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	}
 	if string(got) != "0123456789" {
 		t.Fatalf("output = %q", got)
+	}
+}
+
+func TestHLSDirectConcatRefusesSymlinkedSegment(t *testing.T) {
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	partsDir := filepath.Join(dir, "out.mkv.parts")
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plantSymlink(t, victim, filepath.Join(partsDir, "seg_00000.ts"))
+	out := filepath.Join(dir, "out.mkv")
+
+	e := &HLSEngine{}
+	err := e.concatDirect(partsDir, out, 1)
+	if !errors.Is(err, safefile.ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if got, _ := os.ReadFile(out); strings.Contains(string(got), "keep me") {
+		t.Fatalf("output holds the link target's content: %q", got)
 	}
 }

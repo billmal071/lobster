@@ -229,3 +229,34 @@ func TestWriteFileWritesData(t *testing.T) {
 		t.Fatalf("content = %q", got)
 	}
 }
+
+func TestOpenReadsRegularFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seg_00000.ts")
+	writeFile(t, path, "segment")
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b := make([]byte, 16)
+	n, _ := f.Read(b)
+	if string(b[:n]) != "segment" {
+		t.Fatalf("read %q", b[:n])
+	}
+}
+
+func TestOpenRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	path := filepath.Join(dir, "seg_00000.ts")
+	symlinkOrSkip(t, victim, path)
+
+	f, err := Open(path)
+	if err == nil {
+		f.Close()
+	}
+	if !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+}

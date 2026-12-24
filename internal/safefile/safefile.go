@@ -1,5 +1,7 @@
-// Package safefile opens download outputs without following a symlink at the
-// final path component and without writing into a file another name links to.
+// Package safefile creates and opens download files without following a
+// symlink at the final path component. Create never writes into an existing
+// file; Open and OpenAppend refuse a file with more than one link only where
+// the platform reports link counts, which excludes Windows.
 package safefile
 
 import (
@@ -42,6 +44,16 @@ func Create(name string) (*os.File, error) {
 // open, and, where the platform reports link counts, a file with more than one
 // link.
 func OpenAppend(name string) (*os.File, error) {
+	return openExisting(name, os.O_WRONLY|os.O_APPEND)
+}
+
+// Open opens the existing regular file at name for reading, with the same
+// refusals as OpenAppend.
+func Open(name string) (*os.File, error) {
+	return openExisting(name, os.O_RDONLY)
+}
+
+func openExisting(name string, flag int) (*os.File, error) {
 	before, err := os.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -52,7 +64,7 @@ func OpenAppend(name string) (*os.File, error) {
 	// On Windows an Lstat result reads its file ID by path on first SameFile; load it now.
 	os.SameFile(before, before)
 	beforeOpen(name)
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|appendNoFollow, 0)
+	f, err := os.OpenFile(name, flag|existingNoFollow, 0)
 	if err != nil {
 		return nil, err
 	}

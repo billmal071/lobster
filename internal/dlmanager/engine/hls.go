@@ -403,7 +403,7 @@ func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int)
 
 	for i := 0; i < totalSegments; i++ {
 		segPath := filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", i))
-		f, err := os.Open(segPath)
+		f, err := safefile.Open(segPath)
 		if err != nil {
 			return fmt.Errorf("opening segment %d: %w", i, err)
 		}
