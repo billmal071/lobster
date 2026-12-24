@@ -32,7 +32,10 @@ func installFakeFFmpeg(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	argsFile := filepath.Join(bin, "args")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\nfor last; do :; done\nprintf muxed > \"$last\"\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n" +
+		"f1= f2= last=\nfor a; do f1=$f2; f2=$last; last=$a; done\n" +
+		"[ \"$f1 $f2\" = \"-f matroska\" ] || { echo \"Unable to choose an output format for '$last'\" >&2; exit 1; }\n" +
+		"printf muxed > \"$last\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

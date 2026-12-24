@@ -11,21 +11,26 @@ import (
 	"lobster/internal/media"
 )
 
-const fakeFFmpeg = `#!/bin/sh
+const guardFakeFFmpeg = `#!/bin/sh
 printf '%s\n' "$@" >> "$FAKE_ARGS"
 printf -- '--\n' >> "$FAKE_ARGS"
 if [ -n "$FAKE_SWAP" ]; then
 	rm -f "$FAKE_SWAP"
 	ln -s "$FAKE_VICTIM" "$FAKE_SWAP"
 fi
-for last; do :; done
+f1= f2= last=
+for a; do f1=$f2; f2=$last; last=$a; done
+if [ "$f1 $f2" != "-f matroska" ]; then
+	echo "Unable to choose an output format for '$last'" >&2
+	exit 1
+fi
 case " $* " in
 *" concat "*) printf merged > "$last" ;;
 *) printf video > "$last" ;;
 esac
 `
 
-const fakeFFprobe = `#!/bin/sh
+const guardFakeFFprobe = `#!/bin/sh
 if [ -n "$FAKE_DURATION" ]; then echo "$FAKE_DURATION"; else echo N/A; fi
 `
 
@@ -36,7 +41,7 @@ type fakeTools struct {
 func installFakeTools(t *testing.T) fakeTools {
 	t.Helper()
 	bin := t.TempDir()
-	for name, script := range map[string]string{"ffmpeg": fakeFFmpeg, "ffprobe": fakeFFprobe} {
+	for name, script := range map[string]string{"ffmpeg": guardFakeFFmpeg, "ffprobe": guardFakeFFprobe} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
