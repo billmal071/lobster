@@ -6,7 +6,6 @@ package download
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -82,7 +81,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		if lastErr == nil {
 			return outputPath, nil
 		}
-		if errors.Is(lastErr, safefile.ErrNotRegular) {
+		if safefile.Refused(lastErr) {
 			return "", lastErr
 		}
 
@@ -244,7 +243,11 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	defer target.Close()
 
 	cmd := exec.Command(ffmpegPath)
-	cmd.Args = append(cmd.Args, ffmpegDownloadArgs(stream, title, subFile, safefile.ChildPath(cmd, target), resumeFromSec)...)
+	targetArg, finishTarget, err := safefile.ChildPath(cmd, target)
+	if err != nil {
+		return fmt.Errorf("preparing download target: %w", err)
+	}
+	cmd.Args = append(cmd.Args, ffmpegDownloadArgs(stream, title, subFile, targetArg, resumeFromSec)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("creating ffmpeg stdout pipe: %w", err)
@@ -312,11 +315,14 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		}
 		return fmt.Errorf("ffmpeg failed: %w\n%s", runErr, errOutput)
 	}
+	if err := finishTarget(); err != nil {
+		return fmt.Errorf("checking download target: %w", err)
+	}
 
 	// If we were resuming, concatenate the original partial file with the new part.
 	if resumeFromSec > 0 {
 		if err := concatMKVFiles(ffmpegPath, outputPath, targetPath); err != nil {
-			if errors.Is(err, safefile.ErrNotRegular) {
+			if safefile.Refused(err) {
 				os.Remove(targetPath)
 				return fmt.Errorf("concatenating resume parts: %w", err)
 			}
@@ -349,6 +355,10 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 	defer out.Close()
 
 	cmd := exec.Command(ffmpegPath)
+	mergedArg, finishMerged, err := safefile.ChildPath(cmd, out)
+	if err != nil {
+		return fmt.Errorf("preparing concat output: %w", err)
+	}
 	cmd.Args = append(cmd.Args,
 		"-y",
 		"-f", "concat",
@@ -356,11 +366,14 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 		"-i", concatList,
 		"-c", "copy",
 		"-f", "matroska",
-		safefile.ChildPath(cmd, out),
+		mergedArg,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.Remove(merged)
 		return fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
+	}
+	if err := finishMerged(); err != nil {
+		return fmt.Errorf("checking concat output: %w", err)
 	}
 
 	// Replace original with merged file.

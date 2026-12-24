@@ -44,7 +44,11 @@ func TestChildPathHandsTheOpenFileToTheChild(t *testing.T) {
 	defer f.Close()
 
 	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
-	cmd.Args = append(cmd.Args, ChildPath(cmd, f))
+	path2, _, err := ChildPath(cmd, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = append(cmd.Args, path2)
 
 	moved := filepath.Join(dir, "moved.mkv")
 	if err := os.Rename(path, moved); err != nil {
@@ -95,5 +99,101 @@ func TestOpenAppendDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("OpenAppend blocked opening a FIFO with no reader")
+	}
+}
+
+func withUmask(t *testing.T, mask int) {
+	t.Helper()
+	old := syscall.Umask(mask)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+func runChild(t *testing.T, f *os.File) (finish func() error) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
+	arg, finish, err := ChildPath(cmd, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = append(cmd.Args, arg)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	return finish
+}
+
+func TestChildPathLetsTheChildWriteUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.mkv")
+	withUmask(t, 0o277)
+	f, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	finish := runChild(t, f)
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o400 {
+		t.Fatalf("mode after finish = %o, want the umask's 0400", got)
+	}
+	if got := readFile(t, path); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestChildPathFinishRefusesANameReplacedWhileTheChildRan(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.mkv")
+	f, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	finish := runChild(t, f)
+	if err := os.Rename(path, filepath.Join(dir, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "planted")
+	if err := finish(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("finish = %v, want ErrChanged", err)
+	}
+}
+
+func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
+	prev := devFD
+	devFD = filepath.Join(t.TempDir(), "no-dev-fd")
+	t.Cleanup(func() { devFD = prev })
+
+	path := filepath.Join(t.TempDir(), "out.mkv")
+	f, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
+	arg, finish, err := ChildPath(cmd, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arg != path {
+		t.Fatalf("path = %q, want the file's name %q", arg, path)
+	}
+	cmd.Args = append(cmd.Args, arg)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != "video" {
+		t.Fatalf("content = %q", got)
 	}
 }

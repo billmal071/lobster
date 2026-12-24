@@ -3,12 +3,15 @@
 package download
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"lobster/internal/media"
+	"lobster/internal/safefile"
 )
 
 const guardFakeFFmpeg = `#!/bin/sh
@@ -124,7 +127,10 @@ func TestDownloadSurvivesSymlinkSwappedInBeforeFFmpegOpens(t *testing.T) {
 	t.Setenv("FAKE_SWAP", filepath.Join(dir, "Film.mkv"))
 	t.Setenv("FAKE_VICTIM", victim)
 
-	_, _ = Download(testStream(), "Film", dir, "")
+	_, err := Download(testStream(), "Film", dir, "")
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged: the video went to a file no longer at the output path", err)
+	}
 	assertIntact(t, victim)
 }
 
@@ -251,5 +257,48 @@ func TestDownloadResumeConcatenatesThroughHandles(t *testing.T) {
 		if _, err := os.Lstat(partial + leftover); !os.IsNotExist(err) {
 			t.Errorf("%s left behind: %v", leftover, err)
 		}
+	}
+}
+
+func TestDownloadWritesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	old := syscall.Umask(0o277)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o400 {
+		t.Fatalf("mode = %o, want the umask's 0400", got)
+	}
+}
+
+func TestDownloadResumesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	writePartial(t, dir)
+	old := syscall.Umask(0o277)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); string(got) != "merged" {
+		t.Fatalf("output = %q, want the concat result", got)
+	}
+	fi, err := os.Lstat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o400 {
+		t.Fatalf("mode = %o, want the umask's 0400", got)
 	}
 }

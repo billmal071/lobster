@@ -373,13 +373,21 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 		args = append(args, "-c", "copy")
 	}
 
-	args = append(args, "-f", "matroska", safefile.ChildPath(cmd, out))
+	outArg, finish, err := safefile.ChildPath(cmd, out)
+	if err != nil {
+		os.Remove(absOutput)
+		return err
+	}
+	args = append(args, "-f", "matroska", outArg)
 
 	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = partsDir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		os.Remove(absOutput)
 		return fmt.Errorf("ffmpeg mux: %w\n%s", err, string(output))
+	}
+	if err := finish(); err != nil {
+		return fmt.Errorf("checking mux output: %w", err)
 	}
 
 	return nil

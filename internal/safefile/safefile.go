@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 )
 
 var (
@@ -69,6 +70,47 @@ func OpenAppend(name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrLinked}
 	}
 	return f, nil
+}
+
+// Refused reports whether err is one of this package's refusals.
+func Refused(err error) bool {
+	return errors.Is(err, ErrNotRegular) || errors.Is(err, ErrChanged) || errors.Is(err, ErrLinked)
+}
+
+// ChildPath returns the path cmd's process should open to write f, and makes
+// f owner-writable until finish runs. Call finish once the process has exited
+// successfully and before f is published: it restores f's mode and returns
+// ErrChanged if f's name no longer names f.
+func ChildPath(cmd *exec.Cmd, f *os.File) (path string, finish func() error, err error) {
+	created, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	mode := created.Mode().Perm()
+	writable := mode | 0o200
+	if writable != mode {
+		if err := f.Chmod(writable); err != nil {
+			return "", nil, err
+		}
+	}
+	name := f.Name()
+	path = childPath(cmd, f)
+	finish = func() error {
+		if writable != mode {
+			if err := f.Chmod(mode); err != nil {
+				return err
+			}
+		}
+		current, err := os.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(created, current) {
+			return &os.PathError{Op: "check", Path: name, Err: ErrChanged}
+		}
+		return nil
+	}
+	return path, finish, nil
 }
 
 // WriteFile writes data to a new file at name, created as Create does.

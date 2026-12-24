@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -127,5 +128,32 @@ func TestHLSMuxFailureLeavesNoOutput(t *testing.T) {
 	}
 	if _, err := os.Lstat(out); !os.IsNotExist(err) {
 		t.Fatalf("failed mux left %s behind: %v", out, err)
+	}
+}
+
+func TestHLSMuxWritesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
+	installFakeFFmpeg(t)
+	dir := t.TempDir()
+	partsDir := filepath.Join(dir, "out.mkv.parts")
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partsDir, "seg_00000.ts"), []byte("ts"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.mkv")
+	old := syscall.Umask(0o277)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(context.Background(), partsDir, out, 1); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o400 {
+		t.Fatalf("mode = %o, want the umask's 0400", got)
 	}
 }

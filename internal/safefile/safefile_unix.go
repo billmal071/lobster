@@ -9,10 +9,12 @@ import (
 	"syscall"
 )
 
-// ChildPath adds f to cmd's inherited files and returns the /dev/fd path the
-// child opens to reach that same file, so the child never resolves the name
-// f was created under.
-func ChildPath(cmd *exec.Cmd, f *os.File) string {
+var devFD = "/dev/fd"
+
+func childPath(cmd *exec.Cmd, f *os.File) string {
+	if _, err := os.Stat(devFD); err != nil {
+		return f.Name()
+	}
 	cmd.ExtraFiles = append(cmd.ExtraFiles, f)
 	return "/dev/fd/" + strconv.Itoa(2+len(cmd.ExtraFiles))
 }
