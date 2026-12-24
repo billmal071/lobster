@@ -298,7 +298,7 @@ func TestShortenedOutputPathIsStable(t *testing.T) {
 
 func TestTitlesThatSanitiseAlikeShareAPath(t *testing.T) {
 	long := strings.Repeat("a", 300)
-	for _, pair := range [][2]string{{"a:b", "a?b"}, {long + ":", long + "?"}} {
+	for _, pair := range [][2]string{{"Mission: Impossible", "Mission? Impossible"}, {long + ":", long + "?"}} {
 		if a, b := MovieOutputPath("/downloads", pair[0], "2021"), MovieOutputPath("/downloads", pair[1], "2021"); a != b {
 			t.Errorf("%d-byte titles that sanitise alike got %q and %q", len(pair[0]), filepath.Base(a), filepath.Base(b))
 		}
