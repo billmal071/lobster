@@ -28,7 +28,12 @@ if [ "$f1 $f2" != "-f matroska" ]; then
 	exit 1
 fi
 case " $* " in
-*" concat "*) printf merged > "$last" ;;
+*" concat "*)
+	printf merged > "$last"
+	if [ -n "$FAKE_SWAP_CONCAT" ]; then
+		rm -f "$FAKE_SWAP_CONCAT"
+		ln -s "$FAKE_VICTIM" "$FAKE_SWAP_CONCAT"
+	fi ;;
 *) printf video > "$last" ;;
 esac
 `
@@ -53,6 +58,7 @@ func installFakeTools(t *testing.T) fakeTools {
 	args := filepath.Join(bin, "args")
 	t.Setenv("FAKE_ARGS", args)
 	t.Setenv("FAKE_SWAP", "")
+	t.Setenv("FAKE_SWAP_CONCAT", "")
 	t.Setenv("FAKE_VICTIM", "")
 	t.Setenv("FAKE_DURATION", "")
 	return fakeTools{args: args}
@@ -301,4 +307,21 @@ func TestDownloadResumesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	if got := fi.Mode().Perm(); got != 0o400 {
 		t.Fatalf("mode = %o, want the umask's 0400", got)
 	}
+}
+
+func TestDownloadResumeRefusesMergedOutputSwappedWhileFFmpegRan(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	partial := writePartial(t, dir)
+	t.Setenv("FAKE_VICTIM", victim)
+	t.Setenv("FAKE_SWAP_CONCAT", partial+".merged.mkv")
+
+	_, err := Download(testStream(), "Film", dir, "")
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged", err)
+	}
+	assertIntact(t, victim)
+	assertPartialKept(t, partial)
 }

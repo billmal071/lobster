@@ -4,12 +4,15 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"lobster/internal/safefile"
 )
 
 func TestHTTPResumeRefusesHardLinkedPart(t *testing.T) {
@@ -36,11 +39,14 @@ func installFakeFFmpeg(t *testing.T) string {
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n" +
 		"f1= f2= last=\nfor a; do f1=$f2; f2=$last; last=$a; done\n" +
 		"[ \"$f1 $f2\" = \"-f matroska\" ] || { echo \"Unable to choose an output format for '$last'\" >&2; exit 1; }\n" +
-		"printf muxed > \"$last\"\n"
+		"printf muxed > \"$last\"\n" +
+		"if [ -n \"$FAKE_SWAP\" ]; then rm -f \"$FAKE_SWAP\"; ln -s \"$FAKE_VICTIM\" \"$FAKE_SWAP\"; fi\n"
 	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_SWAP", "")
+	t.Setenv("FAKE_VICTIM", "")
 	return argsFile
 }
 
@@ -156,4 +162,22 @@ func TestHLSMuxWritesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	if got := fi.Mode().Perm(); got != 0o400 {
 		t.Fatalf("mode = %o, want the umask's 0400", got)
 	}
+}
+
+func TestHLSMuxRefusesOutputSwappedWhileFFmpegRan(t *testing.T) {
+	installFakeFFmpeg(t)
+	srv := makeHLSServer(t, 2)
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	t.Setenv("FAKE_SWAP", out)
+	t.Setenv("FAKE_VICTIM", victim)
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
+	err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil)
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged", err)
+	}
+	assertVictimIntact(t, victim)
 }
