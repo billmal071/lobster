@@ -214,3 +214,28 @@ func TestChildPathFinishRefusesANameRemovedWhileTheChildRan(t *testing.T) {
 		t.Fatalf("finish = %v, want ErrChanged", err)
 	}
 }
+
+func TestChildPathFallsBackWhenDevFDDoesNotNameTheFile(t *testing.T) {
+	prev := devFD
+	devFD = t.TempDir()
+	t.Cleanup(func() { devFD = prev })
+
+	path := filepath.Join(t.TempDir(), "out.mkv")
+	f, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
+	arg, _, err := ChildPath(cmd, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arg != path {
+		t.Fatalf("path = %q, want the file's name %q when %s/N does not name the file", arg, path, devFD)
+	}
+	if len(cmd.ExtraFiles) != 0 {
+		t.Fatalf("ExtraFiles = %d, want none on the fallback", len(cmd.ExtraFiles))
+	}
+}

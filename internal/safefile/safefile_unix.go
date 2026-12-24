@@ -12,11 +12,25 @@ import (
 var devFD = "/dev/fd"
 
 func childPath(cmd *exec.Cmd, f *os.File) string {
-	if _, err := os.Stat(devFD); err != nil {
+	if !devFDNames(f) {
 		return f.Name()
 	}
 	cmd.ExtraFiles = append(cmd.ExtraFiles, f)
-	return "/dev/fd/" + strconv.Itoa(2+len(cmd.ExtraFiles))
+	return devFD + "/" + strconv.Itoa(2+len(cmd.ExtraFiles))
+}
+
+func devFDNames(f *os.File) bool {
+	want, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	probe, err := os.OpenFile(devFD+"/"+strconv.FormatUint(uint64(f.Fd()), 10), os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer probe.Close()
+	got, err := probe.Stat()
+	return err == nil && os.SameFile(want, got)
 }
 
 const existingNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
