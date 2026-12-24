@@ -378,6 +378,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = partsDir
 	if output, err := cmd.CombinedOutput(); err != nil {
+		os.Remove(absOutput)
 		return fmt.Errorf("ffmpeg mux: %w\n%s", err, string(output))
 	}
 

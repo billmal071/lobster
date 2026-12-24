@@ -107,3 +107,22 @@ func TestHLSMuxRefusesSymlinkedConcatList(t *testing.T) {
 	}
 	assertVictimIntact(t, victim)
 }
+
+func TestHLSMuxFailureLeavesNoOutput(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	srv := makeHLSServer(t, 2)
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+		t.Fatal("mux succeeded with a failing ffmpeg")
+	}
+	if _, err := os.Lstat(out); !os.IsNotExist(err) {
+		t.Fatalf("failed mux left %s behind: %v", out, err)
+	}
+}
