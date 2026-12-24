@@ -8,11 +8,16 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
+	"unicode/utf8"
 
 	"lobster/internal/hlsproxy"
 	"lobster/internal/httputil"
@@ -23,9 +28,12 @@ const maxCapturedFFmpegStderrBytes = 64 * 1024
 
 const maxDownloadRetries = 3
 
-// Download fetches a stream to a local file using ffmpeg.
-// On failure it retries up to 3 times, resuming from the duration
-// already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
+// Download fetches a stream to a local file using ffmpeg, making up to 3
+// attempts. Each attempt starts over; only a file already at the output path
+// that does not look complete (such as a partial left by an older lobster)
+// is resumed with ffmpeg's -ss flag. While it runs, SIGINT or SIGTERM stops
+// ffmpeg, removes this run's temporary files and exits the process with 130
+// or 143.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -56,6 +64,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		return "", fmt.Errorf("starting de-obfuscation proxy: %w", err)
 	}
 	defer closeProxy()
+	defer exitOnSignal()()
 
 	// Skip if file already exists and appears complete.
 	if info, err := os.Stat(outputPath); err == nil && info.Size() > 0 {
@@ -76,13 +85,13 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		if lastErr == nil {
 			return outputPath, nil
 		}
+		if interrupted() {
+			return "", lastErr
+		}
 
-		// Don't delete partial file -- we may resume from it on the next attempt.
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 	}
 
-	// All retries exhausted; clean up partial file.
-	os.Remove(outputPath)
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", maxDownloadRetries, lastErr)
 }
 
@@ -106,7 +115,7 @@ func probeDuration(path string) float64 {
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		path,
 	)
-	out, err := cmd.Output()
+	out, err := outputUnlessInterrupted(cmd)
 	if err != nil {
 		return 0
 	}
@@ -214,19 +223,19 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 	)
 }
 
-// runFFmpegDownload runs a single ffmpeg download attempt. If a partial file
-// already exists at outputPath, it probes its duration and uses -ss to seek
-// past the already-downloaded content, appending to a temporary file and then
-// concatenating the parts.
+// runFFmpegDownload runs a single ffmpeg download attempt into a temporary
+// file. If a partial file already exists at outputPath, it seeks past the
+// already-downloaded content with -ss and concatenates the parts into
+// outputPath; otherwise it renames the temporary file to outputPath.
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
-	// Check if we can resume from a partial download.
 	resumeFromSec := probeDuration(outputPath)
 
-	targetPath := outputPath
-	if resumeFromSec > 0 {
-		// When resuming, write to a temporary file; we'll concatenate after.
-		targetPath = outputPath + ".part"
+	target, err := createOwnedTemp(outputPath, ".part.mkv")
+	if err != nil {
+		return err
 	}
+	defer target.discard()
+	targetPath := target.f.Name()
 	args := ffmpegDownloadArgs(stream, title, subFile, targetPath, resumeFromSec)
 
 	cmd := exec.Command(ffmpegPath, args...)
@@ -246,9 +255,10 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		fmt.Fprintf(os.Stderr, "Downloading to: %s\n", outputPath)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := startUnlessInterrupted(cmd); err != nil {
 		return fmt.Errorf("starting ffmpeg: %w", err)
 	}
+	defer forgetCmd()
 
 	var stderrBuf bytes.Buffer
 	stderrWriter := &tailLimitedBuffer{
@@ -289,8 +299,6 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	}
 
 	if runErr != nil {
-		// Don't delete partial file -- leave it for resume on retry.
-		os.Remove(targetPath) // Remove the .part file on failure though.
 		errOutput := strings.TrimSpace(stderrBuf.String())
 		if errOutput == "" {
 			return fmt.Errorf("ffmpeg failed: %w", runErr)
@@ -298,31 +306,196 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return fmt.Errorf("ffmpeg failed: %w\n%s", runErr, errOutput)
 	}
 
-	// If we were resuming, concatenate the original partial file with the new part.
 	if resumeFromSec > 0 {
 		if err := concatMKVFiles(ffmpegPath, outputPath, targetPath); err != nil {
-			// Concat failed; the .part file has the new segment at least.
-			// Replace the original with just the new part so we don't lose progress.
-			os.Rename(targetPath, outputPath)
 			return fmt.Errorf("concatenating resume parts: %w", err)
 		}
-		os.Remove(targetPath)
+		return nil
 	}
 
+	if err := target.publish(outputPath); err != nil {
+		return fmt.Errorf("publishing download: %w", err)
+	}
 	return nil
 }
 
+const maxTempStemBytes = 100
+
+type ownedTemp struct {
+	f         *os.File
+	mode      os.FileMode
+	published bool
+}
+
+func createOwnedTemp(path, suffix string) (*ownedTemp, error) {
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if len(stem) > maxTempStemBytes {
+		cut := maxTempStemBytes
+		for cut > 0 && !utf8.RuneStart(stem[cut]) {
+			cut--
+		}
+		stem = stem[:cut]
+	}
+	name := filepath.Join(filepath.Dir(path), stem+"."+strconv.FormatUint(rand.Uint64(), 36)+suffix)
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		return nil, fmt.Errorf("creating temporary file: %w", err)
+	}
+	t := &ownedTemp{f: f}
+	info, err := f.Stat()
+	if err == nil {
+		t.mode = info.Mode().Perm()
+		err = f.Chmod(t.mode | 0o200)
+	}
+	if err != nil {
+		t.discard()
+		return nil, fmt.Errorf("creating temporary file: %w", err)
+	}
+	return t, nil
+}
+
+func (t *ownedTemp) publish(dst string) error {
+	err := t.f.Chmod(t.mode)
+	if closeErr := t.f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(t.f.Name(), dst); err != nil {
+		return err
+	}
+	t.published = true
+	return nil
+}
+
+func (t *ownedTemp) discard() {
+	_ = t.f.Close()
+	if !t.published {
+		os.Remove(t.f.Name())
+	}
+}
+
+var interruption struct {
+	sync.Mutex
+	sig os.Signal
+	cmd *exec.Cmd
+}
+
+var exitProcess = os.Exit
+
+var beforeStart = func(*exec.Cmd) {}
+
+func startUnlessInterrupted(cmd *exec.Cmd) error {
+	beforeStart(cmd)
+	interruption.Lock()
+	defer interruption.Unlock()
+	if interruption.sig != nil {
+		return fmt.Errorf("interrupted by %v", interruption.sig)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	interruption.cmd = cmd
+	return nil
+}
+
+func outputUnlessInterrupted(cmd *exec.Cmd) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := startUnlessInterrupted(cmd); err != nil {
+		return nil, err
+	}
+	err := cmd.Wait()
+	forgetCmd()
+	return out.Bytes(), err
+}
+
+func forgetCmd() {
+	interruption.Lock()
+	interruption.cmd = nil
+	interruption.Unlock()
+}
+
+func interrupted() bool {
+	interruption.Lock()
+	defer interruption.Unlock()
+	return interruption.sig != nil
+}
+
+func interruptDownload(sig os.Signal) {
+	interruption.Lock()
+	defer interruption.Unlock()
+	interruption.sig = sig
+	if interruption.cmd != nil {
+		_ = interruption.cmd.Process.Kill()
+	}
+}
+
+func exitOnSignal() (stop func()) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case sig := <-sigs:
+			interruptDownload(sig)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(sigs)
+		close(done)
+		<-watcherDone
+		finishSignals(sigs)
+	}
+}
+
+func finishSignals(sigs <-chan os.Signal) {
+	select {
+	case sig := <-sigs:
+		interruptDownload(sig)
+	default:
+	}
+	interruption.Lock()
+	sig := interruption.sig
+	interruption.sig = nil
+	interruption.Unlock()
+	if sig == nil {
+		return
+	}
+	code := 130
+	if sig == syscall.SIGTERM {
+		code = 143
+	}
+	exitProcess(code)
+}
+
 // concatMKVFiles concatenates two MKV files using ffmpeg's concat demuxer.
-// The result replaces the first file.
+// The result replaces the first file; on failure the first file is untouched.
 func concatMKVFiles(ffmpegPath, file1, file2 string) error {
-	concatList := file1 + ".concat.txt"
+	list, err := createOwnedTemp(file1, ".concat.txt")
+	if err != nil {
+		return err
+	}
+	defer list.discard()
+	concatList := list.f.Name()
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", file1, file2)
-	if err := os.WriteFile(concatList, []byte(content), 0644); err != nil {
+	if _, err := list.f.WriteString(content); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
-	defer os.Remove(concatList)
+	if err := list.f.Close(); err != nil {
+		return fmt.Errorf("writing concat list: %w", err)
+	}
 
-	merged := file1 + ".merged.mkv"
+	mergedTemp, err := createOwnedTemp(file1, ".merged.mkv")
+	if err != nil {
+		return err
+	}
+	defer mergedTemp.discard()
+	merged := mergedTemp.f.Name()
 	cmd := exec.Command(ffmpegPath,
 		"-y",
 		"-f", "concat",
@@ -331,18 +504,18 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 		"-c", "copy",
 		merged,
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		os.Remove(merged)
-		return fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := startUnlessInterrupted(cmd); err != nil {
+		return fmt.Errorf("ffmpeg concat: %w", err)
 	}
-
-	// Replace original with merged file.
-	if err := os.Rename(merged, file1); err != nil {
-		os.Remove(merged)
-		return err
+	err = cmd.Wait()
+	forgetCmd()
+	if err != nil {
+		return fmt.Errorf("ffmpeg concat: %w\n%s", err, out.String())
 	}
-
-	return nil
+	return mergedTemp.publish(file1)
 }
 
 // isCompleteDownload checks if a downloaded file appears to be complete
@@ -367,7 +540,7 @@ func isCompleteDownload(path string, size int64) bool {
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		path,
 	)
-	out, err := cmd.Output()
+	out, err := outputUnlessInterrupted(cmd)
 	if err != nil {
 		return false
 	}

@@ -109,6 +109,8 @@ When downloading TV episodes, lobster offers batch options:
 - **Download all episodes** in the selected season
 - **Download range** — e.g., `1-5`, `3,7,9`, `1-3,7,10-12`
 
+The local proxy that de-obfuscates fake-PNG HLS streams (for playback and `-d`) and the TUI download queue's HLS downloads only fetch public addresses. They refuse a playlist, segment or redirect whose host is `localhost`, a scoped IPv6 literal, or an address that is loopback, private, link-local, carrier-grade NAT, multicast or unspecified (IPv4-mapped IPv6 included), whether written in the URL or resolved from a hostname. A plain `http` segment is fetched, but not after a redirect from `https`. When an `HTTP_PROXY`/`HTTPS_PROXY` environment proxy carries the request, lobster first resolves the host itself and refuses it if any address is local or if the name does not resolve; the proxy may still resolve the name to a different address. The de-obfuscating proxy answers 502 when the upstream fails or returns a non-2xx status, so the player sees an error instead of decoding an error page as video. The queue's non-HLS file downloads are not checked this way.
+
 ## Watch History
 
 Lobster saves your watch position. Resume where you left off:

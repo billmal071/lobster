@@ -49,7 +49,7 @@ func TestForStreamSendsOriginRefererAndUserAgentUpstream(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := forStream(&media.Stream{Referer: "https://player.example/", UserAgent: "ua/1", Origin: "https://player.example"})
+	p, err := forStream(&media.Stream{Referer: "https://player.example/", UserAgent: "ua/1", Origin: "https://player.example"}, localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestProxyOmitsOriginWhenStreamHasNone(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := forStream(&media.Stream{Referer: "https://player.example/"})
+	p, err := forStream(&media.Stream{Referer: "https://player.example/"}, localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestProxyExtractsTSFromPNGDataChunks(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "")
+	p, err := New("", "", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestProxySegmentURIsEndInTSForFFmpegExtensionCheck(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	p, err := New("", "")
+	p, err := New("", "", localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
