@@ -133,7 +133,8 @@ func (m *Manager) Progress() <-chan ProgressUpdate {
 	return m.progress
 }
 
-// Queue inserts a download into the store and notifies workers.
+// Queue inserts a download into the store and notifies workers. It returns a
+// *store.DestinationOwnedError when another unfinished download owns the output path.
 func (m *Manager) Queue(d *store.Download) (int, error) {
 	if d.Status == "" {
 		d.Status = "queued"
