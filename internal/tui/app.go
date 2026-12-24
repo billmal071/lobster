@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strings"
@@ -75,6 +76,8 @@ type AppModel struct {
 	activeTab      tab
 	downloadsModel downloads.Model
 	dlManager      *dlmanager.Manager
+	dlActionErr    error
+	queueErr       error
 	toast          string // transient notification
 
 	// Live TV state
@@ -218,6 +221,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.KeyEnter:
 				m.isSearching = false
 				m.searchInput.Blur()
+				m.queueErr = nil
 				if m.activeTab == tabLiveTV {
 					// Client-side filter of the current level; no network call.
 					// An empty query restores the full list (filterLiveRows returns
@@ -342,7 +346,8 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentItem.Type == media.TV {
 					outputDir, err := m.config.ExpandDownloadDir()
 					if err != nil {
-						m.err = err
+						m.queueErr = err
+						m.toast = ""
 						return m, nil
 					}
 					cmd := m.dlDialog.start(*m.currentItem, m.providerForActiveTab(), m.dlManager, outputDir)
@@ -365,7 +370,12 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case errMsg:
 		m.err = msg.err
+		m.toast = ""
 		m.list.StopSpinner()
+
+	case queueErrMsg:
+		m.queueErr = msg.err
+		m.toast = ""
 
 	case resultsFetchedMsg:
 		m.err = nil
@@ -439,11 +449,22 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, listenProgressCmd(m.dlManager))
 		}
 
+	case downloads.ActionResult:
+		if msg.Visit != m.downloadsModel.Visit() {
+			break
+		}
+		m.dlActionErr = msg.Err
+		if msg.Err != nil && m.activeTab == tabDownloads {
+			m.toast = ""
+		}
+
 	case downloadQueuedMsg:
+		m.queueErr = nil
 		m.toast = fmt.Sprintf("Queued: %s", msg.title)
 		cmds = append(cmds, m.downloadsModel.Init())
 
 	case downloadBatchQueuedMsg:
+		m.queueErr = nil
 		m.toast = fmt.Sprintf("Queued %d episodes: %s", msg.count, msg.title)
 		cmds = append(cmds, m.downloadsModel.Init())
 
@@ -467,6 +488,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.posterReady = false
 			m.posterB64 = ""
 			m.err = nil
+			m.queueErr = nil
 			cmds = append(cmds, fetchDetailCmd(m.providerForActiveTab(), m.currentItem.ID))
 			pw, ph := poster.BoxDims(m.width, 0, 0)
 			cmds = append(cmds, fetchPosterForItemCmd(*m.currentItem, pw, ph, m.posterLookup()))
@@ -530,7 +552,7 @@ func (m *AppModel) queueCurrentDownload() tea.Cmd {
 	return func() tea.Msg {
 		outputDir, err := cfg.ExpandDownloadDir()
 		if err != nil {
-			return errMsg{err}
+			return queueErrMsg{err}
 		}
 
 		// For now, queue with metadata. Stream resolution happens at download time.
@@ -547,7 +569,7 @@ func (m *AppModel) queueCurrentDownload() tea.Cmd {
 
 		id, err := mgr.Queue(d)
 		if err != nil {
-			return errMsg{err}
+			return queueErrMsg{err}
 		}
 		return downloadQueuedMsg{downloadID: id, title: item.Title}
 	}
@@ -596,10 +618,12 @@ func (m AppModel) View() string {
 		Padding(0, 2)
 
 	var footer string
-	if m.toast != "" {
+	if m.activeTab == tabDownloads && m.dlActionErr != nil {
+		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.dlActionErr))
+	} else if m.toast != "" {
 		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B")).Render(m.toast)
-	} else if m.err != nil {
-		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", m.err))
+	} else if err := cmp.Or(m.queueErr, m.err); err != nil {
+		footer = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Render(fmt.Sprintf("Error: %v", err))
 	} else if m.activeTab == tabDownloads {
 		footer = footerStyle.Render("[P] Pause/Resume  [X] Cancel  [R] Retry  [BS] Remove  [C] Clear  [Shift+R] Refresh  [TAB] Browse")
 	} else {
@@ -722,6 +746,8 @@ func (m *AppModel) switchTab(next tab) tea.Cmd {
 	m.currentItem = nil
 	m.currentDetail = nil
 	m.err = nil
+	m.dlActionErr = nil
+	m.queueErr = nil
 
 	if next == tabDownloads {
 		m.downloadsModel.SetFocused(true)

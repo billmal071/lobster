@@ -183,7 +183,7 @@ func queueDownloadCmd(mgr *dlmanager.Manager, d *store.Download) tea.Cmd {
 	return func() tea.Msg {
 		id, err := mgr.Queue(d)
 		if err != nil {
-			return errMsg{err}
+			return queueErrMsg{err}
 		}
 		return downloadQueuedMsg{downloadID: id, title: d.Title}
 	}
@@ -194,7 +194,7 @@ func queueSeasonCmd(mgr *dlmanager.Manager, downloads []*store.Download) tea.Cmd
 	return func() tea.Msg {
 		for _, d := range downloads {
 			if _, err := mgr.Queue(d); err != nil {
-				return errMsg{err}
+				return queueErrMsg{err}
 			}
 		}
 		title := "Unknown"

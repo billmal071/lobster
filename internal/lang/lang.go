@@ -37,6 +37,18 @@ var aliases = map[string][]string{
 	"telugu":     {"tel", "te"},
 	"dutch":      {"dut", "nld", "nl"},
 	"polish":     {"pol", "pl"},
+	"swedish":    {"swe", "sv"},
+	"norwegian":  {"nor", "nob", "nno", "no", "nb", "nn"},
+	"danish":     {"dan", "da"},
+	"finnish":    {"fin", "fi"},
+	"greek":      {"gre", "ell", "el"},
+	"czech":      {"cze", "ces", "cs"},
+	"romanian":   {"rum", "ron", "ro"},
+	"hungarian":  {"hun", "hu"},
+	"hebrew":     {"heb", "he"},
+	"thai":       {"tha", "th"},
+	"indonesian": {"ind", "id"},
+	"vietnamese": {"vie", "vi"},
 }
 
 // Supported returns every language name the table knows.

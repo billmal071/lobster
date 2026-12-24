@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -944,16 +943,10 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 		if torrentstream.IsMagnet(stream.URL) {
 			return jsonMagnetRefusal(title, selected.Type, season, episode)
 		}
-		out := map[string]interface{}{
-			"title":     title,
-			"url":       stream.URL,
-			"quality":   stream.Quality,
-			"subtitles": stream.Subtitles,
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(out)
+		warnQuality(stream)
+		return outputJSON(stream, title)
 	}
+	warnQuality(stream)
 
 	// Download multiple tracks so the user can cycle with 'j' in mpv.
 	var subFiles []string
@@ -1051,7 +1044,7 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 		}
 	}
 
-	result, playErr := p2.Play(stream, title, startPos, subFiles)
+	result, playErr := p2.Play(subtitlesForPlayer(p2, stream, season, episode), title, startPos, subFiles)
 
 	// Save to history before surfacing any player error: Play returns the
 	// tracked position alongside the error, and an abnormal exit (killed,

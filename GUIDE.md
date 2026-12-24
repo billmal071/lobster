@@ -74,6 +74,17 @@ Use `-q` to set your preferred video quality:
 
 Lobster parses the HLS master playlist and selects the variant closest to your preference. If your exact quality isn't available, it picks the closest one that doesn't exceed it.
 
+The quality lobster reports (in `--json` output and the warning below) is what plays, not what you asked for. Where lobster reads the source's HLS ladder (MegaCloud, Vidrock), it reports the height of the variant it chose; when Vidrock plays a master playlist whole, that is the tallest rendition the master lists, which is what mpv picks. Torrent sources report the release's quality label (`1080p`), and Byse, MovieBox, Consumet, AnimeOnsen and VidNest's download links report the height the source states. A source that returns a single media playlist or a bare URL with no resolution (Vidzee, VaPlayer, VidNest's other formats, Netu, VidWish, or a ladder that lists only `BANDWIDTH`) reports an empty quality: lobster does not download segments to measure it.
+
+When you ask for a specific quality with `-q` or `quality` in the config file, and the stream is lower or its height unknown, lobster prints one line on stderr and plays anyway:
+
+```
+lobster: requested 1080p, this source only has 480p
+lobster: requested 1080p, this source does not report its resolution
+```
+
+There is no warning for `best`, when the request is met, or when the quality comes only from the built-in default (1080).
+
 ## Subtitles
 
 Subtitles are enabled by default, matched to your configured language.
@@ -82,6 +93,8 @@ Subtitles are enabled by default, matched to your configured language.
 ./lobster "parasite" -l spanish   # Spanish subtitles
 ./lobster "movie" -n              # disable subtitles
 ```
+
+`-l` takes a language name (`english`) or, for the languages lobster knows, its ISO code (`en`, `eng`). SubDL and OpenSubtitles are searched by the language's two-letter code: a two-letter code lobster does not know (`uk`) is sent unchanged, and any other value it does not know searches English. Only subtitles in that language reach the player, at most three HTTPS tracks in the order the source lists them, skipping any whose URL or label names another episode (`S01E01` while S01E02 plays). A track's language is read from its language tag; when the tag is missing or names no language lobster knows (`und`, `unknown`, `xyz`), from its label; and when the label names none either, from the last language its file name names (`english_1.vtt`; `English.Subs.Spanish.srt` is Spanish), so a track labelled `English` at `es.vtt` is English. In a tag or label a code counts only as the first word, so `SDH-en` is English but `English [HI]` is not Hindi and `Spanish (AR)` is not Arabic; a full language name counts anywhere, and within one word the first language decides, so `eng-Spanish` is English. A region in a tag belongs to its language: `es-AR` is Spanish, never Arabic, and a two-letter uppercase part after the first is always a region, so `ro-AR` is not Arabic either; `-l portuguese` takes `Portuguese-br`, and `-l portuguese-br` takes only tracks tagged that way. When the source lists no track in your language, the player gets none of the source's tracks. With `subs_language = ""` the source's tracks in every language are kept, still at most three. With `-n` the player gets none. mpv is also passed `--slang` so it picks a track in that language. Downloads pick the source's tracks by the same rule, skipping any that are not HTTPS, and try at most three: a track whose download fails is not replaced by a later one.
 
 ## Downloading
 
@@ -118,10 +131,13 @@ Output format:
 {
   "title": "Movie Title",
   "url": "https://...",
-  "quality": "1080",
+  "quality": "720",
+  "quality_warning": "requested 1080p, this source only has 720p",
   "subtitles": [...]
 }
 ```
+
+`quality` is the stream's height as described under [Quality Selection](#quality-selection), or `""` when the source does not report one. `quality_warning` is present only when a quality you requested is not met, and carries the same text as the stderr line.
 
 ## Scripting and Agents
 
@@ -617,6 +633,6 @@ tbcpl_include_untrusted = false
 
 **Subtitles not showing**: Check your player supports VTT subtitles. mpv handles this natively.
 
-**Quality not changing**: Run with `-x` to see debug output. The `-q` flag selects the closest available HLS variant — if only one quality is offered by the server, that's what you get.
+**Quality not changing**: Run with `-x` to see debug output. The `-q` flag selects the closest available HLS variant — if only one quality is offered by the server, that's what you get. When you asked for a specific height with `-q` or the config file and the stream is lower or reports none, lobster says so on stderr (see [Quality Selection](#quality-selection)).
 
 **libncursesw warnings with mpv**: Harmless library version mismatch. Does not affect playback.

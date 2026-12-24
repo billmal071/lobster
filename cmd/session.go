@@ -321,6 +321,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 		if torrentstream.IsMagnet(stream.URL) {
 			return jsonMagnetRefusal(title, sess.Content.Type, sess.CurrentSeason().Number, sess.Current().Number)
 		}
+		warnQuality(stream)
 		return outputJSON(stream, title)
 	}
 
@@ -330,6 +331,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 		if err != nil {
 			return err
 		}
+		warnQuality(stream)
 		stream, closeTorrent, err := serveTorrent(stream)
 		if err != nil {
 			return err
@@ -387,6 +389,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 			}
 			return err
 		}
+		warnQuality(stream)
 
 		subFiles, cleanupSubs := resolveSubtitles(stream, sess.Content.Title, sess.CurrentSeason().Number, sess.Current().Number)
 
@@ -411,7 +414,7 @@ func playCurrentEpisode(sess *playlist.Session) error {
 			debugf("torrent error: %v (server %s excluded)", err, serverName)
 			continue
 		}
-		result, playErr := p.Play(stream, title, startPos, subFiles)
+		result, playErr := p.Play(subtitlesForPlayer(p, stream, sess.CurrentSeason().Number, sess.Current().Number), title, startPos, subFiles)
 		closeTorrent()
 		cleanupSubs()
 		if playErr == nil {
@@ -565,6 +568,9 @@ func outputJSON(stream *media.Stream, title string) error {
 		"url":       stream.URL,
 		"quality":   stream.Quality,
 		"subtitles": stream.Subtitles,
+	}
+	if w := qualityWarning(requestedQuality(), stream.Quality); w != "" {
+		out["quality_warning"] = w
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

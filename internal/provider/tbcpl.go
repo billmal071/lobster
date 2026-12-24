@@ -393,7 +393,7 @@ func (t *TBCPL) WatchAccepting(mediaID, episodeID, server, quality string, accep
 		if ctx.Err() != nil {
 			break
 		}
-		stream, err := t.watchWithServer(ctx, path, srv, quality)
+		stream, err := t.watchWithServer(ctx, path, srv)
 		if err != nil {
 			lastErr = err
 			continue
@@ -601,7 +601,7 @@ func (t *TBCPL) fetchVidzeeLanguages(ctx context.Context, path string) []string 
 }
 
 // watchWithServer asks one Vidzee server for a stream and attaches its subtitles, referer and headers.
-func (t *TBCPL) watchWithServer(ctx context.Context, path string, server tbcplVidzeeSource, quality string) (*media.Stream, error) {
+func (t *TBCPL) watchWithServer(ctx context.Context, path string, server tbcplVidzeeSource) (*media.Stream, error) {
 	values := url.Values{}
 	values.Set("s", server.Link)
 
@@ -623,7 +623,6 @@ func (t *TBCPL) watchWithServer(ctx context.Context, path string, server tbcplVi
 
 	stream := &media.Stream{
 		URL:         resp.URL,
-		Quality:     quality,
 		Subtitles:   t.fetchVidzeeSubtitles(ctx, path),
 		Referer:     t.vidzeeReferer(),
 		Deobfuscate: server.Deobfuscate,
