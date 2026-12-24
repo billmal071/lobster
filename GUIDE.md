@@ -107,6 +107,8 @@ When downloading TV episodes, lobster offers batch options:
 - **Download all episodes** in the selected season
 - **Download range** — e.g., `1-5`, `3,7,9`, `1-3,7,10-12`
 
+A download refuses to write through a symlink at the video's file name or at its working files (`.part`, `.merged.mkv`, `.concat.txt`, and the queue's `.parts` directory and the files in it); the download fails instead. An existing working file is replaced with a new one rather than written into, so a file hard-linked there keeps its content, and the queue refuses to append to a `.part` with more than one link (Linux and macOS). On Linux and macOS ffmpeg writes to the file lobster created through an inherited descriptor, never by name. On Windows ffmpeg opens the file lobster created by name, so swapping the name in that moment is not caught. Symlinks in the directories above the file are followed, including the show and season folders, so keep the download directory where other local accounts cannot write.
+
 ## Watch History
 
 Lobster saves your watch position. Resume where you left off:
