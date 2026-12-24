@@ -26,6 +26,8 @@ const maxDownloadRetries = 3
 
 var beforePublish = func(name string) {}
 
+var childPath = safefile.ChildPath
+
 // Download fetches a stream to a local file using ffmpeg.
 // On failure it retries up to 3 times, resuming from the duration
 // already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
@@ -245,8 +247,9 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	defer target.Close()
 
 	cmd := exec.Command(ffmpegPath)
-	targetArg, finishTarget, err := safefile.ChildPath(cmd, target)
+	targetArg, finishTarget, err := childPath(cmd, target)
 	if err != nil {
+		os.Remove(targetPath)
 		return fmt.Errorf("preparing download target: %w", err)
 	}
 	cmd.Args = append(cmd.Args, ffmpegDownloadArgs(stream, title, subFile, targetArg, resumeFromSec)...)
@@ -363,8 +366,9 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 	}
 
 	cmd := exec.Command(ffmpegPath)
-	mergedArg, finishMerged, err := safefile.ChildPath(cmd, out)
+	mergedArg, finishMerged, err := childPath(cmd, out)
 	if err != nil {
+		os.Remove(merged)
 		return fmt.Errorf("preparing concat output: %w", err)
 	}
 	cmd.Args = append(cmd.Args,

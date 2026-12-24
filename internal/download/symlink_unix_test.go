@@ -5,6 +5,7 @@ package download
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -346,4 +347,46 @@ func TestDownloadResumeRefusesMergedOutputSwappedBeforeItsRename(t *testing.T) {
 		t.Fatalf("Download = %v, want ErrChanged", err)
 	}
 	assertIntact(t, victim)
+}
+
+func failChildPathFor(t *testing.T, suffix string) {
+	t.Helper()
+	prev := childPath
+	childPath = func(cmd *exec.Cmd, f *os.File) (string, func() error, error) {
+		if strings.HasSuffix(f.Name(), suffix) {
+			return "", nil, errors.New("injected ChildPath failure")
+		}
+		return prev(cmd, f)
+	}
+	t.Cleanup(func() { childPath = prev })
+}
+
+func TestDownloadRemovesThePartWhenChildPathFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	partial := writePartial(t, dir)
+	failChildPathFor(t, ".part")
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("Download succeeded with a failing ChildPath")
+	}
+	if _, err := os.Lstat(partial + ".part"); !os.IsNotExist(err) {
+		t.Fatalf(".part left behind: %v", err)
+	}
+}
+
+func TestDownloadRemovesTheMergedFileWhenChildPathFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	partial := writePartial(t, dir)
+	failChildPathFor(t, ".merged.mkv")
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("Download succeeded with a failing ChildPath")
+	}
+	if _, err := os.Lstat(partial + ".merged.mkv"); !os.IsNotExist(err) {
+		t.Fatalf(".merged.mkv left behind: %v", err)
+	}
 }
