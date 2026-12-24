@@ -48,6 +48,8 @@ func OpenAppend(name string) (*os.File, error) {
 	if !before.Mode().IsRegular() {
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrNotRegular}
 	}
+	// On Windows an Lstat result reads its file ID by path on first SameFile; load it now.
+	os.SameFile(before, before)
 	beforeOpen(name)
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|appendNoFollow, 0)
 	if err != nil {
