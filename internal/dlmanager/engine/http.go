@@ -75,6 +75,9 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if safefile.Refused(lastErr) {
+			return lastErr
+		}
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }

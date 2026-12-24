@@ -2,13 +2,17 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"lobster/internal/safefile"
 )
 
 func plantSymlink(t *testing.T, target, link string) {
@@ -141,4 +145,46 @@ func TestHLSRefusesSymlinkAtOutput(t *testing.T) {
 		t.Fatal("download succeeded through a symlinked output")
 	}
 	assertVictimIntact(t, victim)
+}
+
+func TestHTTPRefusalIsNotRetried(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	plantSymlink(t, victim, out+".part")
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
+	err := e.Download(context.Background(), srv.URL, out, Headers{}, nil)
+	if !errors.Is(err, safefile.ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("server saw %d requests, want 1: a refusal was retried", n)
+	}
+}
+
+func TestHTTPDownloadUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
+	srv := rangeServer([]byte("0123456789"))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	restore := setUmask(0o277)
+	defer restore()
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "0123456789" {
+		t.Fatalf("output = %q", got)
+	}
 }
