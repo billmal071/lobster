@@ -30,6 +30,9 @@ func TestOpenAppendRefusesSymlinkPlantedAfterCheck(t *testing.T) {
 	if !errors.Is(err, syscall.ELOOP) {
 		t.Fatalf("err = %v, want ELOOP from a no-follow open", err)
 	}
+	if !Refused(err) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
 	if got := readFile(t, victim); got != "keep me" {
 		t.Fatalf("victim = %q", got)
 	}

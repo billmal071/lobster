@@ -32,9 +32,9 @@ func readFile(t *testing.T, path string) string {
 
 func withHook(t *testing.T, hook func(name string)) {
 	t.Helper()
-	prev := beforeOpen
-	beforeOpen = hook
-	t.Cleanup(func() { beforeOpen = prev })
+	prev := BeforeOpen
+	BeforeOpen = hook
+	t.Cleanup(func() { BeforeOpen = prev })
 }
 
 func TestCreateMakesMissingFile(t *testing.T) {
@@ -132,6 +132,9 @@ func TestCreateRefusesSymlinkPlantedAfterCheck(t *testing.T) {
 	if err == nil {
 		f.Close()
 		t.Fatal("Create opened a symlink planted between its check and its open")
+	}
+	if !Refused(err) {
+		t.Fatalf("err = %v, want a refusal", err)
 	}
 	if got := readFile(t, victim); got != "keep me" {
 		t.Fatalf("victim = %q", got)

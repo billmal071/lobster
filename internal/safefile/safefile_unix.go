@@ -3,6 +3,8 @@
 package safefile
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -40,4 +42,11 @@ func linkCount(fi os.FileInfo) uint64 {
 		return uint64(st.Nlink)
 	}
 	return 0
+}
+
+func refuseSymlink(err error) error {
+	if errors.Is(err, syscall.ELOOP) {
+		return fmt.Errorf("%w: %w", ErrNotRegular, err)
+	}
+	return err
 }

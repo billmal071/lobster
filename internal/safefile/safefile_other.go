@@ -15,3 +15,5 @@ func childPath(cmd *exec.Cmd, f *os.File) string {
 const existingNoFollow = 0
 
 func linkCount(os.FileInfo) uint64 { return 0 }
+
+func refuseSymlink(err error) error { return err }

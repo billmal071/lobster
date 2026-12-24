@@ -393,3 +393,25 @@ func TestDownloadRemovesTheMergedFileWhenChildPathFails(t *testing.T) {
 		t.Fatalf(".merged.mkv left behind: %v", err)
 	}
 }
+
+func TestDownloadResumeKeepsPartialWhenMergedIsCreatedDuringItsOpen(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	partial := writePartial(t, dir)
+	merged := partial + ".merged.mkv"
+	prev := safefile.BeforeOpen
+	safefile.BeforeOpen = func(name string) {
+		if name == merged {
+			if err := os.WriteFile(name, []byte("planted"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { safefile.BeforeOpen = prev })
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("resume succeeded although .merged.mkv appeared during its exclusive create")
+	}
+	assertPartialKept(t, partial)
+}

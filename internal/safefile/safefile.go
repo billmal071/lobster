@@ -17,7 +17,8 @@ var (
 	ErrLinked     = errors.New("file has more than one link")
 )
 
-var beforeOpen = func(name string) {}
+// BeforeOpen runs between the check on name and its open; tests replace it.
+var BeforeOpen = func(name string) {}
 
 // Create returns a new, empty file at name, open for reading and writing.
 // An existing regular file is unlinked first and the new one is created with
@@ -35,8 +36,12 @@ func Create(name string) (*os.File, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
-	beforeOpen(name)
-	return os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	BeforeOpen(name)
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	if errors.Is(err, fs.ErrExist) {
+		return nil, &os.PathError{Op: "create", Path: name, Err: ErrChanged}
+	}
+	return f, err
 }
 
 // OpenAppend opens the existing regular file at name for appending. It refuses
@@ -63,10 +68,10 @@ func openExisting(name string, flag int) (*os.File, error) {
 	}
 	// On Windows an Lstat result reads its file ID by path on first SameFile; load it now.
 	os.SameFile(before, before)
-	beforeOpen(name)
+	BeforeOpen(name)
 	f, err := os.OpenFile(name, flag|existingNoFollow, 0)
 	if err != nil {
-		return nil, err
+		return nil, refuseSymlink(err)
 	}
 	after, err := f.Stat()
 	if err != nil {
