@@ -123,8 +123,8 @@ func probeDuration(path string) float64 {
 	return duration
 }
 
-// ffmpegHeaderArgs builds ffmpeg's -headers option for whatever of Referer and
-// User-Agent the stream requires, or nothing when it requires neither.
+// ffmpegHeaderArgs builds ffmpeg's -headers option for whatever of Referer,
+// User-Agent and Origin the stream requires, or nothing when it requires none.
 //
 // Both go into ONE -headers value. ffmpeg treats -headers as a single option,
 // so a second one replaces the first and drops a header rather than adding to
@@ -147,6 +147,9 @@ func ffmpegHeaderArgs(stream *media.Stream) []string {
 	}
 	if stream.UserAgent != "" {
 		b.WriteString("User-Agent: " + stream.UserAgent + "\r\n")
+	}
+	if o := stream.OriginHeader(); o != "" {
+		b.WriteString("Origin: " + o + "\r\n")
 	}
 	if b.Len() == 0 {
 		return nil

@@ -14,6 +14,7 @@ type ProgressFunc func(doneBytes int64, totalBytes int64)
 type Headers struct {
 	Referer   string
 	UserAgent string
+	Origin    string
 }
 
 // Engine downloads a stream URL to a local file with resume support.
@@ -31,7 +32,7 @@ type Engine interface {
 
 const defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/121.0"
 
-// apply sets the request headers the stream needs: its User-Agent (a default Firefox one when none is given) and its Referer when present.
+// apply sets the request headers the stream needs: its User-Agent (a default Firefox one when none is given), and its Referer and Origin when present.
 func (h Headers) apply(req *http.Request) {
 	ua := h.UserAgent
 	if ua == "" {
@@ -40,5 +41,8 @@ func (h Headers) apply(req *http.Request) {
 	req.Header.Set("User-Agent", ua)
 	if h.Referer != "" {
 		req.Header.Set("Referer", h.Referer)
+	}
+	if h.Origin != "" {
+		req.Header.Set("Origin", h.Origin)
 	}
 }

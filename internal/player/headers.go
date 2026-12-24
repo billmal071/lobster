@@ -1,11 +1,13 @@
 package player
 
 import (
+	"fmt"
+	"io"
 	"lobster/internal/media"
 )
 
-// mpvHeaderArgs builds the mpv args for whatever of Referer and User-Agent a
-// source requires.
+// mpvHeaderArgs builds the mpv args for whatever of Referer, User-Agent and
+// Origin a source requires.
 //
 // These two args are enough on their own, and they reach more than the first
 // request. Measured against a header-logging localhost server with mpv 0.37.0:
@@ -38,6 +40,8 @@ import (
 // #EXTVLCOPT:http-referrer in a playlist the user supplied
 // (internal/provider/m3u.go), so lobster does not control its contents.
 // --referrer is a plain string option and delivered that same value verbatim.
+// mpv has no dedicated Origin option, so Origin does go through
+// --http-header-fields; Stream.OriginHeader rejects commas, so it is one item.
 //
 // To re-measure any of this, run mpv by hand against a logging server, or
 // against the live AnimeOnsen CDN, which 403s without an exact Referer:
@@ -53,6 +57,9 @@ func mpvHeaderArgs(s *media.Stream) []string {
 	}
 	if s.UserAgent != "" {
 		args = append(args, "--user-agent="+s.UserAgent)
+	}
+	if o := s.OriginHeader(); o != "" {
+		args = append(args, "--http-header-fields=Origin: "+o)
 	}
 	return args
 }
@@ -73,3 +80,10 @@ func vlcHeaderArgs(s *media.Stream) []string {
 // mpv's command line. --referrer and --user-agent are both plain mpv core
 // options, so there is nothing to vary here and nothing to keep in sync by hand.
 func genericHeaderArgs(s *media.Stream) []string { return mpvHeaderArgs(s) }
+
+// warnVLCOrigin warns that VLC has no Origin option; a de-obfuscated stream's proxy sends it instead.
+func warnVLCOrigin(w io.Writer, s *media.Stream) {
+	if !s.Deobfuscate && s.OriginHeader() != "" {
+		fmt.Fprintln(w, "Warning: this source needs an Origin header, which VLC cannot send; playback may fail. Use --player mpv if it does.")
+	}
+}
