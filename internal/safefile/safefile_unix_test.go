@@ -197,3 +197,20 @@ func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
 		t.Fatalf("content = %q", got)
 	}
 }
+
+func TestChildPathFinishRefusesANameRemovedWhileTheChildRan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.mkv")
+	f, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	finish := runChild(t, f)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("finish = %v, want ErrChanged", err)
+	}
+}

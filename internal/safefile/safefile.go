@@ -114,10 +114,10 @@ func ChildPath(cmd *exec.Cmd, f *os.File) (path string, finish func() error, err
 			}
 		}
 		current, err := os.Lstat(name)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if !os.SameFile(created, current) {
+		if err != nil || !os.SameFile(created, current) {
 			return &os.PathError{Op: "check", Path: name, Err: ErrChanged}
 		}
 		return nil
