@@ -1,0 +1,109 @@
+//go:build unix
+
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHTTPResumeRefusesHardLinkedPart(t *testing.T) {
+	srv := rangeServer([]byte("0123456789abcdef"))
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, out+".part"); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+		t.Fatal("resume appended to a hard-linked .part")
+	}
+	assertVictimIntact(t, victim)
+}
+
+func installFakeFFmpeg(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	argsFile := filepath.Join(bin, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\nfor last; do :; done\nprintf muxed > \"$last\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return argsFile
+}
+
+func TestHLSMuxWritesThroughTheHandleItCreated(t *testing.T) {
+	argsFile := installFakeFFmpeg(t)
+	srv := makeHLSServer(t, 2)
+	defer srv.Close()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.mkv")
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "muxed" {
+		t.Fatalf("output = %q", got)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "/dev/fd/") {
+		t.Fatalf("ffmpeg output argument = %q, want a /dev/fd path", last)
+	}
+	for _, a := range lines {
+		if a == out {
+			t.Fatalf("ffmpeg was given the output by name:\n%s", args)
+		}
+	}
+}
+
+func TestHLSMuxRefusesSymlinkAtOutput(t *testing.T) {
+	installFakeFFmpeg(t)
+	srv := makeHLSServer(t, 2)
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	plantSymlink(t, victim, out)
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+		t.Fatal("mux succeeded through a symlinked output")
+	}
+	assertVictimIntact(t, victim)
+}
+
+func TestHLSMuxRefusesSymlinkedConcatList(t *testing.T) {
+	installFakeFFmpeg(t)
+	srv := makeHLSServer(t, 2)
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	if err := os.Mkdir(out+".parts", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plantSymlink(t, victim, filepath.Join(out+".parts", "concat.txt"))
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+		t.Fatal("mux succeeded through a symlinked concat list")
+	}
+	assertVictimIntact(t, victim)
+}

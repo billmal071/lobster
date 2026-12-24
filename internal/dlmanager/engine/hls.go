@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"lobster/internal/dlmanager/store"
+	"lobster/internal/safefile"
 )
 
 const defaultSegmentWorkers = 3
@@ -54,6 +55,11 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 	partsDir := outputPath + ".parts"
 	if err := os.MkdirAll(partsDir, 0755); err != nil {
 		return fmt.Errorf("creating parts dir: %w", err)
+	}
+	if fi, err := os.Lstat(partsDir); err != nil {
+		return fmt.Errorf("checking parts dir: %w", err)
+	} else if !fi.IsDir() {
+		return fmt.Errorf("parts dir %s is not a directory", partsDir)
 	}
 
 	// Fetch and parse the m3u8 playlist.
@@ -244,7 +250,7 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(segPath)
+	f, err := safefile.Create(segPath)
 	if err != nil {
 		return err
 	}
@@ -347,10 +353,17 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	for i := 0; i < totalSegments; i++ {
 		lines = append(lines, "file '"+fmt.Sprintf("seg_%05d.ts", i)+"'")
 	}
-	if err := os.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+	if err := writeNewFile(concatPath, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
 		return fmt.Errorf("writing concat file: %w", err)
 	}
 
+	out, err := safefile.Create(absOutput)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	cmd := exec.CommandContext(ctx, ffmpegPath)
 	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", concatPath}
 
 	if e.SubtitleURL != "" {
@@ -360,9 +373,9 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 		args = append(args, "-c", "copy")
 	}
 
-	args = append(args, absOutput)
+	args = append(args, "-f", "matroska", safefile.ChildPath(cmd, out))
 
-	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = partsDir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg mux: %w\n%s", err, string(output))
@@ -373,7 +386,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 
 // concatDirect concatenates .ts files directly when ffmpeg is unavailable.
 func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int) error {
-	out, err := os.Create(outputPath)
+	out, err := safefile.Create(outputPath)
 	if err != nil {
 		return err
 	}
@@ -406,4 +419,16 @@ func parseBandwidth(line string) int {
 		}
 	}
 	return 0
+}
+
+func writeNewFile(name string, data []byte) error {
+	f, err := safefile.Create(name)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

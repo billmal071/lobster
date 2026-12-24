@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"lobster/internal/safefile"
 )
 
 // HTTPEngine downloads files via HTTP with byte-range resume.
@@ -111,16 +113,13 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 		totalBytes = resp.ContentLength + offset
 	}
 
-	// Open file for writing.
-	flag := os.O_WRONLY | os.O_CREATE
+	var f *os.File
 	if offset > 0 && resp.StatusCode == http.StatusPartialContent {
-		flag |= os.O_APPEND
+		f, err = safefile.OpenAppend(partPath)
 	} else {
-		flag |= os.O_TRUNC
 		offset = 0
+		f, err = safefile.Create(partPath)
 	}
-
-	f, err := os.OpenFile(partPath, flag, 0644)
 	if err != nil {
 		return fmt.Errorf("opening part file: %w", err)
 	}
