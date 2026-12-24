@@ -68,3 +68,16 @@ func OpenAppend(name string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// WriteFile writes data to a new file at name, created as Create does.
+func WriteFile(name string, data []byte) error {
+	f, err := Create(name)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}

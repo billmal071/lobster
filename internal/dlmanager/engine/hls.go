@@ -353,7 +353,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	for i := 0; i < totalSegments; i++ {
 		lines = append(lines, "file '"+fmt.Sprintf("seg_%05d.ts", i)+"'")
 	}
-	if err := writeNewFile(concatPath, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
+	if err := safefile.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
 		return fmt.Errorf("writing concat file: %w", err)
 	}
 
@@ -419,16 +419,4 @@ func parseBandwidth(line string) int {
 		}
 	}
 	return 0
-}
-
-func writeNewFile(name string, data []byte) error {
-	f, err := safefile.Create(name)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

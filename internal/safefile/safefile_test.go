@@ -203,3 +203,28 @@ func TestOpenAppendMissingFile(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
 }
+
+func TestWriteFileRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	path := filepath.Join(dir, "concat.txt")
+	symlinkOrSkip(t, victim, path)
+
+	if err := WriteFile(path, []byte("list")); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+}
+
+func TestWriteFileWritesData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concat.txt")
+	if err := WriteFile(path, []byte("list")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != "list" {
+		t.Fatalf("content = %q", got)
+	}
+}
