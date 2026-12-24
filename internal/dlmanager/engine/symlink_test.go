@@ -209,3 +209,34 @@ func TestHLSDirectConcatRefusesSymlinkedSegment(t *testing.T) {
 		t.Fatalf("output holds the link target's content: %q", got)
 	}
 }
+
+func TestHLSSegmentRefusalIsNotRetried(t *testing.T) {
+	var seg0 atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/playlist.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXTINF:10.0,\nseg_00000.ts\n#EXT-X-ENDLIST\n"))
+	})
+	mux.HandleFunc("/seg_00000.ts", func(w http.ResponseWriter, r *http.Request) {
+		seg0.Add(1)
+		w.Write([]byte("ts"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	if err := os.Mkdir(out+".parts", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plantSymlink(t, victim, filepath.Join(out+".parts", "seg_00000.ts"))
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
+	err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil)
+	if !errors.Is(err, safefile.ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if n := seg0.Load(); n != 1 {
+		t.Fatalf("segment fetched %d times, want 1: a refusal was retried", n)
+	}
+	assertVictimIntact(t, victim)
+}

@@ -228,6 +228,9 @@ func (e *HLSEngine) downloadSegment(ctx context.Context, segURL, segPath string,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if safefile.Refused(lastErr) {
+			return lastErr
+		}
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
