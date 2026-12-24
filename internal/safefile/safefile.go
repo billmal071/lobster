@@ -89,10 +89,12 @@ func Refused(err error) bool {
 	return errors.Is(err, ErrNotRegular) || errors.Is(err, ErrChanged) || errors.Is(err, ErrLinked)
 }
 
-// ChildPath returns the path cmd's process should open to write f, and makes
-// f owner-writable until finish runs. Call finish once the process has exited
-// successfully and before f is published: it restores f's mode and returns
-// ErrChanged if f's name no longer names f.
+// ChildPath returns the path cmd's process should open to write f: /dev/fd/N
+// where that reopens f, else f's name. It makes f owner-writable until finish
+// runs. Call finish once the process has exited successfully and before f is
+// published: it restores f's mode and returns ErrChanged if f's name no longer
+// names f. On a failure path finish is not called, f stays owner-writable, and
+// the caller removes it.
 func ChildPath(cmd *exec.Cmd, f *os.File) (path string, finish func() error, err error) {
 	created, err := f.Stat()
 	if err != nil {
