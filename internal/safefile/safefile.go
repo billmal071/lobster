@@ -22,15 +22,16 @@ var BeforeOpen = func(name string) {}
 
 // Create returns a new, empty file at name, open for reading and writing.
 // An existing regular file is unlinked first and the new one is created with
-// O_EXCL and perm, before the umask, so a symlink or hard link at name is never
-// written through. A symlink, directory or other non-regular file at name is
-// refused.
+// O_EXCL and perm, before the umask and no wider than the file it replaces, so
+// a symlink or hard link at name is never written through. A symlink,
+// directory or other non-regular file at name is refused.
 func Create(name string, perm os.FileMode) (*os.File, error) {
 	fi, err := os.Lstat(name)
 	switch {
 	case err == nil && !fi.Mode().IsRegular():
 		return nil, &os.PathError{Op: "create", Path: name, Err: ErrNotRegular}
 	case err == nil:
+		perm &= fi.Mode().Perm()
 		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}

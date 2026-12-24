@@ -242,3 +242,45 @@ func TestChildPathFallsBackWhenDevFDDoesNotNameTheFile(t *testing.T) {
 		t.Fatalf("ExtraFiles = %d, want none on the fallback", len(cmd.ExtraFiles))
 	}
 }
+
+func TestCreateKeepsTheRestrictiveModeOfTheFileItReplaces(t *testing.T) {
+	withUmask(t, 0o022)
+	path := filepath.Join(t.TempDir(), "out.mkv.part")
+	writeFile(t, path, "old")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := Create(path, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode = %o, want 600", got)
+	}
+}
+
+func TestCreateOfAMissingFileUsesTheRequestedModeUnderTheUmask(t *testing.T) {
+	withUmask(t, 0o022)
+	path := filepath.Join(t.TempDir(), "out.mkv.part")
+
+	f, err := Create(path, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o644 {
+		t.Fatalf("mode = %o, want 644", got)
+	}
+}
