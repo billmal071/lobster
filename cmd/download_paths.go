@@ -17,7 +17,7 @@ func resolveDownloadBaseDir(downloadArg string) (string, error) {
 }
 
 func buildTVSeasonDownloadDir(baseDir, showTitle string, seasonNumber int) string {
-	showDir := httputil.SanitizeFilename(showTitle)
+	showDir := httputil.FilenameFromTitle(showTitle)
 	seasonDir := fmt.Sprintf("S%02d", seasonNumber)
 	return filepath.Join(baseDir, showDir, seasonDir)
 }
