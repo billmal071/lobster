@@ -37,7 +37,7 @@ func TestOpenAppendRefusesHardLinkedFile(t *testing.T) {
 func TestChildPathHandsTheOpenFileToTheChild(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.mkv")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func runChild(t *testing.T, f *os.File) (finish func() error) {
 func TestChildPathLetsTheChildWriteUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.mkv")
 	withUmask(t, 0o277)
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestChildPathLetsTheChildWriteUnderAUmaskThatDropsOwnerWrite(t *testing.T) 
 func TestChildPathFinishRefusesANameReplacedWhileTheChildRan(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.mkv")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
 	t.Cleanup(func() { devFD = prev })
 
 	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
 
 func TestChildPathFinishRefusesANameRemovedWhileTheChildRan(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestChildPathFallsBackWhenDevFDDoesNotNameTheFile(t *testing.T) {
 	t.Cleanup(func() { devFD = prev })
 
 	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}

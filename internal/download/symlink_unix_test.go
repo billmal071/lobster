@@ -31,6 +31,7 @@ fi
 case " $* " in
 *" concat "*)
 	printf merged > "$last"
+	if [ -n "$FAKE_KEEP" ]; then cp -p "$7" "$FAKE_KEEP"; fi
 	if [ -n "$FAKE_SWAP_CONCAT" ]; then
 		rm -f "$FAKE_SWAP_CONCAT"
 		ln -s "$FAKE_VICTIM" "$FAKE_SWAP_CONCAT"
@@ -61,6 +62,7 @@ func installFakeTools(t *testing.T) fakeTools {
 	t.Setenv("FAKE_SWAP", "")
 	t.Setenv("FAKE_SWAP_CONCAT", "")
 	t.Setenv("FAKE_VICTIM", "")
+	t.Setenv("FAKE_KEEP", "")
 	t.Setenv("FAKE_DURATION", "")
 	return fakeTools{args: args}
 }
@@ -414,4 +416,26 @@ func TestDownloadResumeKeepsPartialWhenMergedIsCreatedDuringItsOpen(t *testing.T
 		t.Fatal("resume succeeded although .merged.mkv appeared during its exclusive create")
 	}
 	assertPartialKept(t, partial)
+}
+
+func TestDownloadResumeKeepsConcatListPermissionsUnderAGroupWritableUmask(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	kept := filepath.Join(t.TempDir(), "concat-copy")
+	t.Setenv("FAKE_KEEP", kept)
+	writePartial(t, dir)
+	old := syscall.Umask(0o002)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	if _, err := Download(testStream(), "Film", dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o644 {
+		t.Fatalf(".concat.txt mode = %o, want 644", got)
+	}
 }

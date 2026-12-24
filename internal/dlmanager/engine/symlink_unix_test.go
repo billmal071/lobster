@@ -40,12 +40,14 @@ func installFakeFFmpeg(t *testing.T) string {
 		"f1= f2= last=\nfor a; do f1=$f2; f2=$last; last=$a; done\n" +
 		"[ \"$f1 $f2\" = \"-f matroska\" ] || { echo \"Unable to choose an output format for '$last'\" >&2; exit 1; }\n" +
 		"printf muxed > \"$last\"\n" +
+		"if [ -n \"$FAKE_KEEP\" ]; then cp -p \"$7\" \"$FAKE_KEEP\"; fi\n" +
 		"if [ -n \"$FAKE_SWAP\" ]; then rm -f \"$FAKE_SWAP\"; ln -s \"$FAKE_VICTIM\" \"$FAKE_SWAP\"; fi\n"
 	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_SWAP", "")
+	t.Setenv("FAKE_KEEP", "")
 	t.Setenv("FAKE_VICTIM", "")
 	return argsFile
 }
@@ -180,4 +182,46 @@ func TestHLSMuxRefusesOutputSwappedWhileFFmpegRan(t *testing.T) {
 		t.Fatalf("Download = %v, want ErrChanged", err)
 	}
 	assertVictimIntact(t, victim)
+}
+
+func assertPerm(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != want {
+		t.Fatalf("%s mode = %o, want %o", filepath.Base(path), got, want)
+	}
+}
+
+func TestHTTPDownloadKeepsPartPermissionsUnderAGroupWritableUmask(t *testing.T) {
+	srv := rangeServer([]byte("0123456789"))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	t.Cleanup(setUmask(0o002))
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertPerm(t, out, 0o644)
+}
+
+func TestHLSMuxKeepsConcatListPermissionsUnderAGroupWritableUmask(t *testing.T) {
+	installFakeFFmpeg(t)
+	srv := makeHLSServer(t, 2)
+	defer srv.Close()
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "concat-copy")
+	t.Setenv("FAKE_KEEP", kept)
+	out := filepath.Join(dir, "out.mkv")
+	t.Cleanup(setUmask(0o002))
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertPerm(t, kept, 0o644)
+	assertPerm(t, out, 0o664)
 }

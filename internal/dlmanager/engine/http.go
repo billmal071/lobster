@@ -121,7 +121,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 		f, err = safefile.OpenAppend(partPath)
 	} else {
 		offset = 0
-		f, err = safefile.Create(partPath)
+		f, err = safefile.Create(partPath, 0o644)
 	}
 	if err != nil {
 		return fmt.Errorf("opening part file: %w", err)

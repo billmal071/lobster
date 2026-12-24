@@ -22,9 +22,10 @@ var BeforeOpen = func(name string) {}
 
 // Create returns a new, empty file at name, open for reading and writing.
 // An existing regular file is unlinked first and the new one is created with
-// O_EXCL, so a symlink or hard link at name is never written through. A
-// symlink, directory or other non-regular file at name is refused.
-func Create(name string) (*os.File, error) {
+// O_EXCL and perm, before the umask, so a symlink or hard link at name is never
+// written through. A symlink, directory or other non-regular file at name is
+// refused.
+func Create(name string, perm os.FileMode) (*os.File, error) {
 	fi, err := os.Lstat(name)
 	switch {
 	case err == nil && !fi.Mode().IsRegular():
@@ -37,7 +38,7 @@ func Create(name string) (*os.File, error) {
 		return nil, err
 	}
 	BeforeOpen(name)
-	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
 	if errors.Is(err, fs.ErrExist) {
 		return nil, &os.PathError{Op: "create", Path: name, Err: ErrChanged}
 	}
@@ -137,9 +138,9 @@ func Check(name string, want os.FileInfo) error {
 	return nil
 }
 
-// WriteFile writes data to a new file at name, created as Create does.
-func WriteFile(name string, data []byte) error {
-	f, err := Create(name)
+// WriteFile writes data to a new file at name, created as Create does with perm.
+func WriteFile(name string, data []byte, perm os.FileMode) error {
+	f, err := Create(name, perm)
 	if err != nil {
 		return err
 	}

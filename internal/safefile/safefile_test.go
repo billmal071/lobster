@@ -39,7 +39,7 @@ func withHook(t *testing.T, hook func(name string)) {
 
 func TestCreateMakesMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestCreateMakesMissingFile(t *testing.T) {
 func TestCreateReplacesExistingRegularFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.mkv.part")
 	writeFile(t, path, "stale partial")
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestCreateRefusesSymlinkAndLeavesTargetAlone(t *testing.T) {
 	path := filepath.Join(dir, "out.mkv")
 	symlinkOrSkip(t, victim, path)
 
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err == nil {
 		f.Close()
 		t.Fatal("Create followed a symlink at the final component")
@@ -93,7 +93,7 @@ func TestCreateRefusesDirectory(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Create(path); !errors.Is(err, ErrNotRegular) {
+	if _, err := Create(path, 0o666); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}
 }
@@ -106,7 +106,7 @@ func TestCreateKeepsHardLinkedFileIntact(t *testing.T) {
 	if err := os.Link(victim, path); err != nil {
 		t.Skipf("hard links unavailable: %v", err)
 	}
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestCreateRefusesSymlinkPlantedAfterCheck(t *testing.T) {
 		symlinkOrSkip(t, victim, name)
 	})
 
-	f, err := Create(path)
+	f, err := Create(path, 0o666)
 	if err == nil {
 		f.Close()
 		t.Fatal("Create opened a symlink planted between its check and its open")
@@ -215,7 +215,7 @@ func TestWriteFileRefusesSymlink(t *testing.T) {
 	path := filepath.Join(dir, "concat.txt")
 	symlinkOrSkip(t, victim, path)
 
-	if err := WriteFile(path, []byte("list")); !errors.Is(err, ErrNotRegular) {
+	if err := WriteFile(path, []byte("list"), 0o644); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}
 	if got := readFile(t, victim); got != "keep me" {
@@ -225,7 +225,7 @@ func TestWriteFileRefusesSymlink(t *testing.T) {
 
 func TestWriteFileWritesData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "concat.txt")
-	if err := WriteFile(path, []byte("list")); err != nil {
+	if err := WriteFile(path, []byte("list"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "list" {

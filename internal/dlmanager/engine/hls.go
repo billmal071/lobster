@@ -253,7 +253,7 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
-	f, err := safefile.Create(segPath)
+	f, err := safefile.Create(segPath, 0o666)
 	if err != nil {
 		return err
 	}
@@ -356,11 +356,11 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	for i := 0; i < totalSegments; i++ {
 		lines = append(lines, "file '"+fmt.Sprintf("seg_%05d.ts", i)+"'")
 	}
-	if err := safefile.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
+	if err := safefile.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return fmt.Errorf("writing concat file: %w", err)
 	}
 
-	out, err := safefile.Create(absOutput)
+	out, err := safefile.Create(absOutput, 0o666)
 	if err != nil {
 		return err
 	}
@@ -398,7 +398,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 
 // concatDirect concatenates .ts files directly when ffmpeg is unavailable.
 func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int) error {
-	out, err := safefile.Create(outputPath)
+	out, err := safefile.Create(outputPath, 0o666)
 	if err != nil {
 		return err
 	}

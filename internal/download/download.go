@@ -240,7 +240,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		// When resuming, write to a temporary file; we'll concatenate after.
 		targetPath = outputPath + ".part"
 	}
-	target, err := safefile.Create(targetPath)
+	target, err := safefile.Create(targetPath, 0o666)
 	if err != nil {
 		return fmt.Errorf("creating download target: %w", err)
 	}
@@ -347,13 +347,13 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 	concatList := file1 + ".concat.txt"
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", file1, file2)
-	if err := safefile.WriteFile(concatList, []byte(content)); err != nil {
+	if err := safefile.WriteFile(concatList, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)
 
 	merged := file1 + ".merged.mkv"
-	out, err := safefile.Create(merged)
+	out, err := safefile.Create(merged, 0o666)
 	if err != nil {
 		return fmt.Errorf("creating concat output: %w", err)
 	}
