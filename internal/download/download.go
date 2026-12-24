@@ -17,6 +17,7 @@ import (
 	"lobster/internal/hlsproxy"
 	"lobster/internal/httputil"
 	"lobster/internal/media"
+	"lobster/internal/safefile"
 )
 
 const maxCapturedFFmpegStderrBytes = 64 * 1024
@@ -56,6 +57,10 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		return "", fmt.Errorf("starting de-obfuscation proxy: %w", err)
 	}
 	defer closeProxy()
+
+	if fi, err := os.Lstat(outputPath); err == nil && !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("refusing to download to %s: %w", outputPath, safefile.ErrNotRegular)
+	}
 
 	// Skip if file already exists and appears complete.
 	if info, err := os.Stat(outputPath); err == nil && info.Size() > 0 {
@@ -165,7 +170,7 @@ func ffmpegHeaderArgs(stream *media.Stream) []string {
 // no ffmpeg, so running it was never an option either.
 func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string, resumeFromSec float64) []string {
 	args := []string{
-		"-y", // Overwrite output (for partial/empty files)
+		"-y", // the target exists: lobster created it
 	}
 
 	// Pass whatever headers the CDN requires. See ffmpegHeaderArgs: both go
@@ -210,6 +215,7 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 		"-metadata", fmt.Sprintf("title=%s", title),
 		"-progress", "pipe:1",
 		"-nostats",
+		"-f", "matroska",
 		targetPath,
 	)
 }
@@ -227,9 +233,14 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		// When resuming, write to a temporary file; we'll concatenate after.
 		targetPath = outputPath + ".part"
 	}
-	args := ffmpegDownloadArgs(stream, title, subFile, targetPath, resumeFromSec)
+	target, err := safefile.Create(targetPath)
+	if err != nil {
+		return fmt.Errorf("creating download target: %w", err)
+	}
+	defer target.Close()
 
-	cmd := exec.Command(ffmpegPath, args...)
+	cmd := exec.Command(ffmpegPath)
+	cmd.Args = append(cmd.Args, ffmpegDownloadArgs(stream, title, subFile, safefile.ChildPath(cmd, target), resumeFromSec)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("creating ffmpeg stdout pipe: %w", err)
@@ -317,19 +328,27 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 	concatList := file1 + ".concat.txt"
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", file1, file2)
-	if err := os.WriteFile(concatList, []byte(content), 0644); err != nil {
+	if err := safefile.WriteFile(concatList, []byte(content)); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)
 
 	merged := file1 + ".merged.mkv"
-	cmd := exec.Command(ffmpegPath,
+	out, err := safefile.Create(merged)
+	if err != nil {
+		return fmt.Errorf("creating concat output: %w", err)
+	}
+	defer out.Close()
+
+	cmd := exec.Command(ffmpegPath)
+	cmd.Args = append(cmd.Args,
 		"-y",
 		"-f", "concat",
 		"-safe", "0",
 		"-i", concatList,
 		"-c", "copy",
-		merged,
+		"-f", "matroska",
+		safefile.ChildPath(cmd, out),
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.Remove(merged)
