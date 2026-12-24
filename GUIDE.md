@@ -109,6 +109,10 @@ When downloading TV episodes, lobster offers batch options:
 - **Download all episodes** in the selected season
 - **Download range** — e.g., `1-5`, `3,7,9`, `1-3,7,10-12`
 
+A single download embeds the first subtitle lobster staged. If every ffmpeg attempt with it fails (an HTML page saved as `.srt`, say), lobster prints `Skipping the subtitle <file> and downloading the video without it` and tries once more without it, into a new temporary file that replaces the output only when that attempt succeeds; if it cannot remove the partial file or create the temporary file, it says so and the download fails instead. A later download of the same title skips a file that looks complete (at least 1 MiB and, when ffprobe is installed, at least 10 seconds long), so the subtitle is not added then; delete the file to download it again. Batch downloads embed no subtitle.
+
+ffmpeg opens the output file by name, so do not point the download directory at a location other local accounts can write to; one of them could swap a symlink in and have your download overwrite another file you own.
+
 ## Watch History
 
 Lobster saves your watch position. Resume where you left off:

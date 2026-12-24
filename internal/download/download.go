@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +26,12 @@ const maxDownloadRetries = 3
 
 // Download fetches a stream to a local file using ffmpeg.
 // On failure it retries up to 3 times, resuming from the duration
-// already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
+// already downloaded (detected via ffprobe) using ffmpeg's -ss flag. If every
+// attempt with subFile fails, one more attempt runs without it from an empty
+// file, since a partial holding a subtitle stream cannot be joined to one without;
+// that attempt writes to a new sibling temp file and is moved onto the output
+// path only when it succeeds. It is skipped when the partial cannot be removed
+// or the temp file cannot be created.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -80,10 +86,55 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		// Don't delete partial file -- we may resume from it on the next attempt.
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 	}
+	attempts := maxDownloadRetries
 
-	// All retries exhausted; clean up partial file.
+	if subFile != "" {
+		if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: cannot remove the subtitled partial: %v\n", err)
+		} else if temp, finalMode, err := createSiblingTemp(outputPath); err != nil {
+			lastErr = err
+			fmt.Fprintf(os.Stderr, "Not downloading the video without the subtitle: %v\n", err)
+		} else {
+			tempPath := temp.Name()
+			fmt.Fprintf(os.Stderr, "Skipping the subtitle %s and downloading the video without it\n", subFile)
+			attempts++
+			lastErr = runFFmpegDownload(ffmpegPath, stream, title, "", tempPath)
+			if lastErr == nil {
+				lastErr = temp.Chmod(finalMode)
+			}
+			if closeErr := temp.Close(); lastErr == nil {
+				lastErr = closeErr
+			}
+			if lastErr == nil {
+				if lastErr = os.Rename(tempPath, outputPath); lastErr == nil {
+					return outputPath, nil
+				}
+			}
+			os.Remove(tempPath)
+			fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
+		}
+	}
+
 	os.Remove(outputPath)
-	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", maxDownloadRetries, lastErr)
+	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", attempts, lastErr)
+}
+
+func createSiblingTemp(outputPath string) (*os.File, os.FileMode, error) {
+	name := filepath.Join(filepath.Dir(outputPath), "lobster-nosub-"+strconv.FormatUint(rand.Uint64(), 36)+".part.mkv")
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		return nil, 0, fmt.Errorf("creating a temp file for it: %w", err)
+	}
+	info, err := f.Stat()
+	if err == nil {
+		err = f.Chmod(info.Mode().Perm() | 0o200)
+	}
+	if err != nil {
+		f.Close()
+		os.Remove(name)
+		return nil, 0, fmt.Errorf("creating a temp file for it: %w", err)
+	}
+	return f, info.Mode().Perm(), nil
 }
 
 // probeDuration returns the duration (in seconds) of a media file using ffprobe.
