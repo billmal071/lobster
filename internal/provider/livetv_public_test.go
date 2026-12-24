@@ -1,0 +1,665 @@
+package provider
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const publicTestPlaylist = "#EXTM3U\n#EXTINF:-1,Public\nhttp://example.invalid/1.m3u8\n"
+
+func TestNewLiveTVWithConfiguredRefusesUnconfiguredLoopbackPlaylist(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	src := srv.URL + "/list.m3u"
+
+	p := NewLiveTVWithConfigured([]string{src}, nil)
+	if err := p.LoadContext(context.Background()); err == nil {
+		t.Fatalf("LoadContext loaded catalog playlist %s on loopback, want it refused", src)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("loopback server got %d requests, want 0", n)
+	}
+}
+
+func TestNewLiveTVWithConfiguredFetchesConfiguredLoopbackPlaylist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	src := srv.URL + "/list.m3u"
+
+	p := NewLiveTVWithConfigured([]string{src}, []string{src})
+	if err := p.LoadContext(context.Background()); err != nil {
+		t.Fatalf("LoadContext on a configured LAN playlist: %v", err)
+	}
+	if got := len(p.AllChannels()); got != 1 {
+		t.Fatalf("channels = %d, want 1", got)
+	}
+}
+
+type fakeResolver map[string][]string
+
+func (f fakeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	ips, ok := f[host]
+	if !ok {
+		return nil, errors.New("no such host " + host)
+	}
+	var out []net.IPAddr
+	for _, s := range ips {
+		out = append(out, net.IPAddr{IP: net.ParseIP(s)})
+	}
+	return out, nil
+}
+
+type recordingDialer struct {
+	target string
+	mu     sync.Mutex
+	addrs  []string
+}
+
+func (d *recordingDialer) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d.mu.Lock()
+	d.addrs = append(d.addrs, addr)
+	d.mu.Unlock()
+	var nd net.Dialer
+	return nd.DialContext(ctx, network, d.target)
+}
+
+func (d *recordingDialer) dialed() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.addrs...)
+}
+
+func newGuardedTestClient(t *testing.T, h http.Handler, res fakeResolver, proxy func(*http.Request) (*url.URL, error)) (*http.Client, *recordingDialer) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	d := &recordingDialer{target: srv.Listener.Addr().String()}
+	if proxy == nil {
+		proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	}
+	g := &publicOnlyDialer{resolver: res, dial: d.dial, proxyFor: proxy, dialTimeout: publicDialTimeout}
+	return liveTVHTTPClient(tls.VersionTLS13, g), d
+}
+
+var guardTestResolver = fakeResolver{
+	"pub.example":      {"93.184.216.34"},
+	"pub6.example":     {"2606:2800:220:1:248:1893:25c8:1946"},
+	"loop.example":     {"127.0.0.1"},
+	"loop6.example":    {"::1"},
+	"mapped.example":   {"::ffff:127.0.0.1"},
+	"ten.example":      {"10.0.0.5"},
+	"oneseven.example": {"172.16.3.4"},
+	"lan.example":      {"192.168.1.10"},
+	"ula.example":      {"fd00::1"},
+	"meta.example":     {"169.254.169.254"},
+	"ll6.example":      {"fe80::1"},
+	"cgnat.example":    {"100.64.0.1"},
+	"zero.example":     {"0.0.0.0"},
+	"zero6.example":    {"::"},
+	"mixed.example":    {"93.184.216.34", "10.0.0.5"},
+	"proxy.example":    {"127.0.0.1"},
+}
+
+func TestLiveTVPublicOnlyClientRefusesNonPublicAddresses(t *testing.T) {
+	for _, host := range []string{
+		"loop.example", "loop6.example", "mapped.example",
+		"ten.example", "oneseven.example", "lan.example", "ula.example",
+		"meta.example", "ll6.example", "cgnat.example",
+		"zero.example", "zero6.example", "mixed.example",
+		"127.0.0.1", "[::1]", "10.1.2.3", "169.254.169.254",
+	} {
+		c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(publicTestPlaylist))
+		}), guardTestResolver, nil)
+		resp, err := c.Get("http://" + host + "/list.m3u")
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("GET %s succeeded, want it refused", host)
+			continue
+		}
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("GET %s dialed %v, want no dial", host, got)
+		}
+	}
+}
+
+func TestLiveTVPublicOnlyClientFetchesPublicHosts(t *testing.T) {
+	for _, tc := range []struct{ host, dialed string }{
+		{"pub.example", "93.184.216.34:80"},
+		{"pub6.example", "[2606:2800:220:1:248:1893:25c8:1946]:80"},
+		{"93.184.216.34", "93.184.216.34:80"},
+	} {
+		c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(publicTestPlaylist))
+		}), guardTestResolver, nil)
+		resp, err := c.Get("http://" + tc.host + "/list.m3u")
+		if err != nil {
+			t.Errorf("GET %s: %v", tc.host, err)
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", tc.host, resp.StatusCode)
+		}
+		if got := d.dialed(); len(got) != 1 || got[0] != tc.dialed {
+			t.Errorf("GET %s dialed %v, want [%s]", tc.host, got, tc.dialed)
+		}
+	}
+}
+
+func TestLiveTVPublicOnlyClientRefusesRedirectToPrivateHost(t *testing.T) {
+	c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "pub.example" {
+			http.Redirect(w, r, "http://lan.example/list.m3u", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}), guardTestResolver, nil)
+	resp, err := c.Get("http://pub.example/list.m3u")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("redirect to lan.example was followed, want it refused")
+	}
+	if got := d.dialed(); len(got) != 1 || got[0] != "93.184.216.34:80" {
+		t.Fatalf("dialed %v, want only the public host", got)
+	}
+}
+
+func TestLiveTVPublicOnlyClientChecksTargetBehindEnvProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	})
+
+	c, d := newGuardedTestClient(t, h, guardTestResolver, proxy)
+	resp, err := c.Get("http://pub.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET via proxy: %v", err)
+	}
+	resp.Body.Close()
+	if got := d.dialed(); len(got) != 1 || got[0] != "proxy.example:3128" {
+		t.Fatalf("dialed %v, want the proxy", got)
+	}
+
+	c, d = newGuardedTestClient(t, h, guardTestResolver, proxy)
+	resp, err = c.Get("http://lan.example/list.m3u")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("GET lan.example via proxy succeeded, want it refused")
+	}
+	if !strings.Contains(err.Error(), "lan.example") {
+		t.Errorf("error %q does not name the refused host", err)
+	}
+	if got := d.dialed(); len(got) != 0 {
+		t.Fatalf("dialed %v, want no dial", got)
+	}
+}
+
+func TestLiveTVPublicOnlyClientRefusesDirectRequestToAProxyItUsedBefore(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(r *http.Request) (*url.URL, error) {
+		if r.URL.Hostname() == "proxy.example" {
+			return nil, nil
+		}
+		return proxyURL, nil
+	}
+	c, d := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}), guardTestResolver, proxy)
+	resp, err := c.Get("http://pub.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET via proxy: %v", err)
+	}
+	resp.Body.Close()
+
+	resp, err = c.Get("http://proxy.example:3128/list.m3u")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("direct GET to the loopback proxy address succeeded, want it refused")
+	}
+	if got := d.dialed(); len(got) != 1 {
+		t.Fatalf("dialed %v, want only the proxied request's dial", got)
+	}
+}
+
+func TestLiveTVPublicOnlyClientMovesPastAStalledAddress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	t.Cleanup(srv.Close)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var nd net.Dialer
+		return nd.DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: 400 * time.Millisecond,
+	}
+	c := liveTVHTTPClient(tls.VersionTLS13, g)
+	c.Timeout = 2 * time.Second
+	resp, err := c.Get("http://two.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET with a stalled first address: %v", err)
+	}
+	resp.Body.Close()
+}
+
+func TestPublicOnlyDialGivesTheSecondAddressATurnWithinTheCallerBudget(t *testing.T) {
+	var second atomic.Bool
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		second.Store(true)
+		c1, c2 := net.Pipe()
+		t.Cleanup(func() { c1.Close(); c2.Close() })
+		return c1, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	budget := LiveLoadBudget / 30
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	start := time.Now()
+	conn, err := g.dialContext(ctx, "tcp", "two.example:80")
+	if err != nil {
+		t.Fatalf("dial with a black-holed first address and a %v budget: %v (second dialed: %v)", budget, err, second.Load())
+	}
+	conn.Close()
+	if took := time.Since(start); took >= budget {
+		t.Fatalf("dial took %v, want under the %v budget", took, budget)
+	}
+}
+
+func TestLiveTVPublicOnlyClientReachesTheSecondAddressWithinTheRequestBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	t.Cleanup(srv.Close)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var nd net.Dialer
+		return nd.DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://two.example/list.m3u", nil)
+	resp, err := liveTVHTTPClient(tls.VersionTLS13, g).Do(req)
+	if err != nil {
+		t.Fatalf("GET with a black-holed first address and a 2s request budget: %v", err)
+	}
+	resp.Body.Close()
+}
+
+func TestPublicOnlyDialDoesNotCancelTheFirstAddressWhenTheNextOneStarts(t *testing.T) {
+	first, _ := net.Pipe()
+	t.Cleanup(func() { first.Close() })
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			select {
+			case <-time.After(3 * publicFallbackDelay):
+				return first, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	conn, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if err != nil {
+		t.Fatalf("dial with a slow first address and a black-holed second: %v", err)
+	}
+	if conn != first {
+		t.Fatalf("dial returned %v, want the first address's connection", conn)
+	}
+}
+
+func TestPublicOnlyDialReportsTheFirstAddressErrorWhenEveryAddressFails(t *testing.T) {
+	refused := errors.New("connection refused")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			return nil, refused
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicFallbackDelay,
+	}
+	_, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if !errors.Is(err, refused) {
+		t.Fatalf("dial error = %v, want the first address's %q", err, refused)
+	}
+}
+
+func TestPublicOnlyDialClosesTheConnectionsThatLoseTheRace(t *testing.T) {
+	type pipe struct{ local, remote net.Conn }
+	var mu sync.Mutex
+	var pipes []pipe
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		delay := 2 * publicFallbackDelay
+		if strings.HasPrefix(addr, "93.") {
+			delay = publicFallbackDelay / 2
+		}
+		time.Sleep(delay)
+		local, remote := net.Pipe()
+		mu.Lock()
+		pipes = append(pipes, pipe{local, remote})
+		mu.Unlock()
+		return local, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	conn, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	time.Sleep(4 * publicFallbackDelay)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pipes) != 2 {
+		t.Fatalf("dialed %d addresses, want both", len(pipes))
+	}
+	for _, p := range pipes {
+		if p.local == conn {
+			continue
+		}
+		_ = p.remote.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := p.remote.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("losing connection read = %v, want EOF from a closed connection", err)
+		}
+	}
+}
+
+func TestLiveTVPublicOnlyClientChecksAUnicodeHostBehindEnvProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	})
+	res := fakeResolver{
+		"xn--bcher-kva.example":  {"93.184.216.34"},
+		"xn--priv-epa.example":   {"10.0.0.5"},
+		"xn--tsh.example":        {"93.184.216.34"},
+		"xn---bcher-4ya.example": {"93.184.216.34"},
+	}
+
+	c, d := newGuardedTestClient(t, h, res, proxy)
+	resp, err := c.Get("http://bücher.example/list.m3u")
+	if err != nil {
+		t.Fatalf("GET a public Unicode host via proxy: %v", err)
+	}
+	resp.Body.Close()
+	if got := d.dialed(); len(got) != 1 || got[0] != "proxy.example:3128" {
+		t.Fatalf("dialed %v, want the proxy", got)
+	}
+
+	for _, host := range []string{"privé.example", "⒈.example", "-bücher.example"} {
+		c, d := newGuardedTestClient(t, h, res, proxy)
+		resp, err := c.Get("http://" + host + "/list.m3u")
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("GET %s via proxy succeeded, want it refused", host)
+			continue
+		}
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("GET %s dialed %v, want no dial", host, got)
+		}
+	}
+}
+
+func TestNewLiveTVWithConfiguredMatchesSchemeAndHostCaseInsensitively(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	src := fmt.Sprintf("http://localhost:%d/list.m3u", port)
+
+	for _, configured := range []string{
+		fmt.Sprintf("HTTP://localhost:%d/list.m3u", port),
+		fmt.Sprintf("http://LocalHost:%d/list.m3u", port),
+		fmt.Sprintf("Http://LOCALHOST:%d/list.m3u", port),
+	} {
+		p := NewLiveTVWithConfigured([]string{src}, []string{configured})
+		if err := p.LoadContext(context.Background()); err != nil {
+			t.Fatalf("configured %s, source %s: %v", configured, src, err)
+		}
+	}
+}
+
+func TestNewLiveTVWithConfiguredFetchesAnUpperCaseSchemeOverHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+	src := "HTTP://" + strings.TrimPrefix(srv.URL, "http://") + "/list.m3u"
+
+	p := NewLiveTVWithConfigured([]string{src}, []string{src})
+	if err := p.LoadContext(context.Background()); err != nil {
+		t.Fatalf("LoadContext on configured %s: %v", src, err)
+	}
+}
+
+func TestNewLiveTVWithConfiguredKeepsPathCaseInTheSourceIdentity(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}))
+	defer srv.Close()
+
+	p := NewLiveTVWithConfigured([]string{srv.URL + "/list.m3u"}, []string{srv.URL + "/LIST.m3u"})
+	if err := p.LoadContext(context.Background()); err == nil {
+		t.Fatal("LoadContext fetched an unconfigured loopback path, want it refused")
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("loopback server got %d requests, want 0", n)
+	}
+}
+
+func TestIsPublicIPRefusesEverySpecialPurposeRange(t *testing.T) {
+	for _, tc := range []struct {
+		addr   string
+		public bool
+	}{
+		{"8.8.8.8", true},
+		{"1.1.1.1", true},
+		{"93.184.216.34", true},
+		{"2606:4700:4700::1111", true},
+		{"0.1.2.3", false},
+		{"0.0.0.0", false},
+		{"10.0.0.1", false},
+		{"100.64.0.1", false},
+		{"100.127.255.255", false},
+		{"100.128.0.0", true},
+		{"127.0.0.1", false},
+		{"169.254.169.254", false},
+		{"172.16.0.1", false},
+		{"172.32.0.0", true},
+		{"192.0.0.1", false},
+		{"192.0.2.1", false},
+		{"192.88.99.1", false},
+		{"192.168.1.1", false},
+		{"198.17.255.255", true},
+		{"198.18.0.0", false},
+		{"198.18.0.1", false},
+		{"198.19.255.255", false},
+		{"198.20.0.0", true},
+		{"198.51.100.1", false},
+		{"203.0.113.1", false},
+		{"224.0.0.1", false},
+		{"239.255.255.250", false},
+		{"240.0.0.1", false},
+		{"255.255.255.255", false},
+		{"::", false},
+		{"::1", false},
+		{"::ffff:8.8.8.8", true},
+		{"::ffff:127.0.0.1", false},
+		{"::ffff:198.18.0.1", false},
+		{"64:ff9b::808:808", true},
+		{"64:ff9b::a00:1", false},
+		{"64:ff9b::c612:1", false},
+		{"64:ff9b:1::1", false},
+		{"100::1", false},
+		{"100:0:0:1::1", false},
+		{"2001:2::1", false},
+		{"2001:db8::1", false},
+		{"2001:10::1", false},
+		{"2002:808:808::1", true},
+		{"2002:a00:1::1", false},
+		{"2002:7f00:1::1", false},
+		{"2002:c0a8:101::1", false},
+		{"2002:808:a00:1::1", true},
+		{"2002:a00:808:808::1", false},
+		{"64:ff9b::c0a8:101", false},
+		{"64:ff9b::101:101", true},
+		{"3fff::1", false},
+		{"5f00::1", false},
+		{"fc00::1", false},
+		{"fd00::1", false},
+		{"fe80::1", false},
+		{"fec0::1", false},
+		{"ff02::1", false},
+	} {
+		ip := net.ParseIP(tc.addr)
+		if ip == nil {
+			t.Fatalf("bad test address %q", tc.addr)
+		}
+		if got := isPublicIP(ip); got != tc.public {
+			t.Errorf("isPublicIP(%s) = %v, want %v", tc.addr, got, tc.public)
+		}
+	}
+}
+
+func TestIsPublicIPAcceptsTheNeighboursOfEverySpecialPurposeRange(t *testing.T) {
+	for _, addr := range []string{
+		"1.0.0.0",
+		"9.255.255.255",
+		"11.0.0.0",
+		"100.63.255.255",
+		"126.255.255.255",
+		"128.0.0.0",
+		"169.253.255.255",
+		"169.255.0.0",
+		"172.15.255.255",
+		"191.255.255.255",
+		"192.0.1.1",
+		"192.0.1.255",
+		"192.0.3.0",
+		"192.88.98.255",
+		"192.88.100.0",
+		"192.167.255.255",
+		"192.169.0.0",
+		"198.51.99.255",
+		"198.51.101.1",
+		"203.0.112.255",
+		"203.0.114.1",
+		"223.255.255.255",
+		"64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff",
+		"64:ff9b::1:0:0",
+		"64:ff9b:0:ffff:ffff:ffff:ffff:ffff",
+		"64:ff9b:2::1",
+		"ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"100:0:0:2::1",
+		"2001:1::1",
+		"2001:3::1",
+		"2001:20::1",
+		"2001:4860:4860::8888",
+		"2001:db7:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2001:db9::1",
+		"2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2003::1",
+		"3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"3fff:1000::1",
+		"5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"5f01::1",
+		"fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"fe00::1",
+		"fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+	} {
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			t.Fatalf("bad test address %q", addr)
+		}
+		if !isPublicIP(ip) {
+			t.Errorf("isPublicIP(%s) = false, want true", addr)
+		}
+	}
+}
+
+func TestPublicOnlyDialReportsTheEarliestAddressErrorWhenALaterOneFailsFirst(t *testing.T) {
+	firstErr := errors.New("first address: connection reset")
+	secondErr := errors.New("second address: connection refused")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			time.Sleep(3 * publicFallbackDelay)
+			return nil, firstErr
+		}
+		return nil, secondErr
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"two.example": {"2606:2800:220:1:248:1893:25c8:1946", "93.184.216.34"}},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	_, err := g.dialContext(context.Background(), "tcp", "two.example:80")
+	if !errors.Is(err, firstErr) {
+		t.Fatalf("dial error = %v, want the first address's %q", err, firstErr)
+	}
+}

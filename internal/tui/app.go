@@ -121,7 +121,7 @@ var (
 )
 
 // StartApp launches the TUI. If mgr is nil, download features are disabled.
-func StartApp(p provider.Provider, cfg *config.Config, liveSources []string, mgr *dlmanager.Manager, fallbacks ...provider.Provider) (*media.SearchResult, []media.SearchResult, int, provider.Provider, error) {
+func StartApp(p provider.Provider, cfg *config.Config, liveTV *provider.LiveTV, mgr *dlmanager.Manager, fallbacks ...provider.Provider) (*media.SearchResult, []media.SearchResult, int, provider.Provider, error) {
 	ti := textinput.New()
 	ti.Placeholder = "Search..."
 	ti.CharLimit = 156
@@ -143,7 +143,7 @@ func StartApp(p provider.Provider, cfg *config.Config, liveSources []string, mgr
 		provider: p,
 		// AnimeOnsen is the one anime source still standing (config.retiredBases).
 		animeProvider:     provider.NewAnimeOnsen(),
-		liveTVProvider:    provider.NewLiveTV(liveSources),
+		liveTVProvider:    liveTV,
 		fallbackProviders: fallbacks,
 		config:            cfg,
 		list:              l,

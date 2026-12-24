@@ -576,7 +576,41 @@ naming the value you typed.
 
 ### TBCPL catalog feed
 
-Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. The catalog is cached for 12 hours with an embedded offline snapshot as a fallback.
+Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. The catalog is cached for 12 hours with an embedded offline snapshot as a fallback. Only `http://` and `https://` playlist URLs with a host and no user name are taken from the catalog's live-TV entries; an entry naming a local file or any other scheme is ignored. A catalog playlist is fetched only from a public address: one whose host, or any redirect's host, resolves to an address in any of these ranges is refused (an IPv4-mapped IPv6 address `::ffff:a.b.c.d` is checked as the IPv4 address it carries). Behind an `HTTP_PROXY`/`HTTPS_PROXY` the host is checked with your own DNS before the request goes to the proxy, but the proxy resolves it again itself, so the check there is only as good as the proxy's DNS agreeing with yours. Every source `[live_tv]` turns on skips this check, and so does every redirect it follows: your `playlists`, the `[live_tv.xtream]` URL, and the built-in iptv-org playlist and 1ball.pk feed, which are on by default (`iptv_org` and `oneball`) whether or not you list their URLs, so any of these can reach a local-network address. Only `playlists` entries are ever read from disk.
+
+| Range | What it is |
+|-------|------------|
+| `0.0.0.0/8` | "This network", including the unspecified `0.0.0.0` |
+| `10.0.0.0/8` | Private |
+| `100.64.0.0/10` | Carrier-grade NAT |
+| `127.0.0.0/8` | Loopback |
+| `169.254.0.0/16` | Link-local, including cloud metadata `169.254.169.254` |
+| `172.16.0.0/12` | Private |
+| `192.0.0.0/24` | IETF protocol assignments, including the globally reachable anycast `192.0.0.9` and `192.0.0.10`, which serve no playlists |
+| `192.0.2.0/24` | Documentation (TEST-NET-1) |
+| `192.88.99.0/24` | Deprecated 6to4 relay anycast |
+| `192.168.0.0/16` | Private |
+| `198.18.0.0/15` | Benchmarking |
+| `198.51.100.0/24` | Documentation (TEST-NET-2) |
+| `203.0.113.0/24` | Documentation (TEST-NET-3) |
+| `224.0.0.0/4` | Multicast |
+| `240.0.0.0/4` | Reserved, including the broadcast address `255.255.255.255` |
+| `::/128` | Unspecified |
+| `::1/128` | Loopback |
+| `64:ff9b::/96` | NAT64 well-known prefix: refused only when the IPv4 address in its last 32 bits is in this table |
+| `64:ff9b:1::/48` | Local-use NAT64 |
+| `100::/64` | Discard-only |
+| `100:0:0:1::/64` | Dummy IPv6 prefix |
+| `2001:2::/48` | Benchmarking |
+| `2001:10::/28` | Deprecated ORCHID |
+| `2001:db8::/32` | Documentation |
+| `2002::/16` | 6to4: refused only when the IPv4 address in bits 16 to 47 is in this table |
+| `3fff::/20` | Documentation |
+| `5f00::/16` | Segment Routing (SRv6) SIDs |
+| `fc00::/7` | Unique local |
+| `fe80::/10` | Link-local |
+| `fec0::/10` | Deprecated site-local |
+| `ff00::/8` | Multicast |
 
 ```toml
 # Participate in the TBCPL catalog feed (default: true)

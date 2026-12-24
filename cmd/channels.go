@@ -19,7 +19,7 @@ var (
 
 // agentLiveTV builds the Live TV provider. A package var so tests can supply
 // one over a temp-file playlist instead of one that reaches the network.
-var agentLiveTV = func(sources []string) *provider.LiveTV { return provider.NewLiveTV(sources) }
+var agentLiveTV = newLiveTV
 
 // agentLiveSources is the configured source list, seamed for the same reason.
 // It takes the load's context because discovering the sources can itself

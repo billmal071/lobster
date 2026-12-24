@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"strings"
 
@@ -179,9 +180,21 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 // case (a stable tvg-id) correctly after a reorder, using more of the ref's
 // own identity rather than picking by position. Two channels sharing BOTH
 // tvg-id and title remain genuinely ambiguous and still refuse below.
+//
+// A ref without src_key is refused as stale when any match comes from an
+// http(s) playlist whose display Source drops userinfo, query or fragment:
+// that Source cannot tell the ref's own playlist from another at the same
+// address, including one that has since been dropped. Re-running channels
+// then mints a ref with src_key. Where no ref key can be persisted, refs
+// never carry src_key and display Source matching is kept as before.
 func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 	matches := p.Lookup(provider.ChannelKey{TVGID: r.TVGID, Name: r.Title})
 	matches = filterBySource(matches, r)
+	if r.SrcKey == "" && len(refSourceSecret()) > 0 && anyLossySource(matches) {
+		return provider.Channel{}, emitErr("no_results", exitNoResults,
+			"%q's ref is stale: it has no src_key, and its playlist (%s) cannot be told apart from other playlists at that address; "+
+				"re-run 'lobster channels' to get a current ref", r.Title, r.Source)
+	}
 
 	if r.TVGID != "" && len(matches) > 1 {
 		matches = filterByExactTitle(matches, r.Title)
@@ -285,6 +298,24 @@ func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 		}
 	}
 	return out
+}
+
+func anyLossySource(chs []provider.Channel) bool {
+	for _, ch := range chs {
+		if sourceDisplayIsLossy(ch.Source) {
+			return true
+		}
+	}
+	return false
+}
+
+func sourceDisplayIsLossy(raw string) bool {
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != ""
 }
 
 // filterByExactTitle narrows chs to those whose Name case/whitespace-folds to

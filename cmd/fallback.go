@@ -78,10 +78,7 @@ func liveTVSources() []string { return liveTVSourcesContext(context.Background()
 // bounds the playlist load, so the deadline they advertise covers discovering
 // the sources as well as loading them.
 func liveTVSourcesContext(ctx context.Context) []string {
-	var sources []string
-	if cfg != nil {
-		sources = cfg.LiveTV.Sources()
-	}
+	sources := configuredLiveSources()
 	cat := tbcplCatalogContext(ctx)
 	if cat == nil {
 		return sources
@@ -89,15 +86,26 @@ func liveTVSourcesContext(ctx context.Context) []string {
 	include := cfg != nil && cfg.TBCPLIncludeUntrusted
 	seen := map[string]bool{}
 	for _, s := range sources {
-		seen[s] = true
+		seen[provider.LiveSourceKey(s)] = true
 	}
 	for _, pl := range cat.LivePlaylists(include) {
-		if !seen[pl] {
+		if key := provider.LiveSourceKey(pl); !seen[key] {
 			sources = append(sources, pl)
-			seen[pl] = true
+			seen[key] = true
 		}
 	}
 	return sources
+}
+
+func configuredLiveSources() []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.LiveTV.Sources()
+}
+
+func newLiveTV(sources []string) *provider.LiveTV {
+	return provider.NewLiveTVWithConfigured(sources, configuredLiveSources())
 }
 
 func sharedHealth() *resolver.HealthStore {

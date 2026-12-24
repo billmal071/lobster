@@ -92,3 +92,62 @@ func TestMirrorDomainsSchemelessURL(t *testing.T) {
 		t.Fatalf("MirrorDomains = %+v, want %+v", got, want)
 	}
 }
+
+func TestLivePlaylistsAcceptsOnlyRemoteHTTPURLs(t *testing.T) {
+	cases := []struct {
+		url  string
+		want string
+	}{
+		{"/home/u/secret.m3u", ""},
+		{`C:\Users\u\secret.m3u`, ""},
+		{"file:///home/u/secret.m3u", ""},
+		{"file:/home/u/secret.m3u", ""},
+		{"ftp://host.example/list.m3u", ""},
+		{"https://user@host.example/list.m3u", ""},
+		{"https://user:pw@host.example/list.m3u", ""},
+		{"//host.example/list.m3u", ""},
+		{"host.example/list.m3u", ""},
+		{"https:///list.m3u", ""},
+		{"https://:8080/list.m3u", ""},
+		{"https://host.example/li st.m3u", ""},
+		{" https://host.example/list.m3u", ""},
+		{"https://host.example/list.m3u\n", ""},
+		{"https://host.example/\x7flist.m3u", ""},
+		{"https://host.example/li\u00a0st.m3u", ""},
+		{"https://host.example/li\u2028st.m3u", ""},
+		{"https://host.example/li\u2029st.m3u", ""},
+		{"https://host.example/li\u0085st.m3u", ""},
+		{"https://host.example/li\u009bst.m3u", ""},
+		{"https://host.example/li\u3000st.m3u", ""},
+		{"https://host.example/li\u200bst.m3u", ""},
+		{"https://host.example/li\ufeffst.m3u", ""},
+		{"https://host.example/li\u200est.m3u", ""},
+		{"https://host.example/li\u200fst.m3u", ""},
+		{"https://host.example/\u202egpj.m3u", ""},
+		{"https://host.example/\u2066list.m3u", ""},
+		{"https://host.example/li\xffst.m3u", ""},
+		{"https://host.example/li\xc3st.m3u", ""},
+		{"https://host.example/li\xed\xa0\x80st.m3u", ""},
+		{"https://host.example/list\xc3.m3u", ""},
+		{"https://host.example/li\ufffdst.m3u", "https://host.example/li\ufffdst.m3u"},
+		{"https://host.example/li\xef\xbf\xbdst.m3u", "https://host.example/li\ufffdst.m3u"},
+		{"https://host.example/k\u00fcche.m3u", "https://host.example/k\u00fcche.m3u"},
+		{"https://host.example/list.m3u", "https://host.example/list.m3u"},
+		{"http://host.example:8080/get.php?type=m3u", "http://host.example:8080/get.php?type=m3u"},
+		{"HTTP://host.example/list.m3u8", "http://host.example/list.m3u8"},
+		{"HttpS://host.example/list.m3u8", "https://host.example/list.m3u8"},
+	}
+	for _, tc := range cases {
+		c := &Catalog{Sites: []Site{{URL: tc.url, Category: "livetv", Enabled: true, Status: "trusted"}}}
+		got := c.LivePlaylists(false)
+		if tc.want == "" {
+			if len(got) != 0 {
+				t.Errorf("LivePlaylists kept %q as %q, want it refused", tc.url, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("LivePlaylists(%q) = %q, want [%q]", tc.url, got, tc.want)
+		}
+	}
+}
