@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"lobster/internal/safefile"
+	"lobster/internal/safefile/devfdtest"
 )
 
 func TestHTTPResumeRefusesHardLinkedPart(t *testing.T) {
@@ -53,6 +54,7 @@ func installFakeFFmpeg(t *testing.T) string {
 }
 
 func TestHLSMuxWritesThroughTheHandleItCreated(t *testing.T) {
+	devfdtest.Require(t)
 	argsFile := installFakeFFmpeg(t)
 	srv := makeHLSServer(t, 2)
 	defer srv.Close()

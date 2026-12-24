@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"lobster/internal/safefile/devfdtest"
 )
 
 func TestOpenAppendRefusesHardLinkedFile(t *testing.T) {
@@ -35,6 +37,7 @@ func TestOpenAppendRefusesHardLinkedFile(t *testing.T) {
 }
 
 func TestChildPathHandsTheOpenFileToTheChild(t *testing.T) {
+	devfdtest.Require(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.mkv")
 	f, err := Create(path, 0o666)

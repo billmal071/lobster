@@ -13,6 +13,7 @@ import (
 
 	"lobster/internal/media"
 	"lobster/internal/safefile"
+	"lobster/internal/safefile/devfdtest"
 )
 
 const guardFakeFFmpeg = `#!/bin/sh
@@ -110,6 +111,7 @@ func testStream() *media.Stream {
 }
 
 func TestDownloadHandsFFmpegTheFileItCreated(t *testing.T) {
+	devfdtest.Require(t)
 	tools := installFakeTools(t)
 	dir := t.TempDir()
 
@@ -130,6 +132,7 @@ func TestDownloadHandsFFmpegTheFileItCreated(t *testing.T) {
 }
 
 func TestDownloadSurvivesSymlinkSwappedInBeforeFFmpegOpens(t *testing.T) {
+	devfdtest.Require(t)
 	installFakeTools(t)
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
@@ -243,6 +246,7 @@ func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
 }
 
 func TestDownloadResumeConcatenatesThroughHandles(t *testing.T) {
+	devfdtest.Require(t)
 	tools := installFakeTools(t)
 	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
