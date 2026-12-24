@@ -1,0 +1,112 @@
+package cmd
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func unkeyedLiveRef(t *testing.T, r playRef) string {
+	t.Helper()
+	r.ID, r.Type, r.SrcKey = "x", liveRefType, ""
+	ref, err := encodeRef(r)
+	if err != nil {
+		t.Fatalf("encoding ref: %v", err)
+	}
+	return ref
+}
+
+func assertStaleRefRefusal(t *testing.T, err error) {
+	t.Helper()
+	assertExit(t, err, exitUsage)
+	assertErrCode(t, "bad_ref")
+	if !strings.Contains(lastAgentBuf.String(), "lobster channels") {
+		t.Fatalf("refusal does not say how to get a fresh ref: %s", lastAgentBuf.String())
+	}
+}
+
+func TestPlayLiveRefRefusesSourceOnlyRefRatherThanPickAnotherPlaylist(t *testing.T) {
+	const withChannel = "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n"
+	const withoutChannel = "#EXTM3U\n#EXTINF:-1 tvg-id=\"other.hd\",Other HD\nhttp://example.invalid/other.m3u8\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("list") == "A" {
+			_, _ = io.WriteString(w, withoutChannel)
+			return
+		}
+		_, _ = io.WriteString(w, withChannel)
+	}))
+	t.Cleanup(srv.Close)
+	listA, listB := srv.URL+"/get.php?list=A", srv.URL+"/get.php?list=B"
+
+	useSources(t, listA, listB)
+	var played string
+	stubLivePlayer(t, &played)
+
+	ref := unkeyedLiveRef(t, playRef{Title: "News HD", TVGID: "news.hd", Source: displaySource(listA)})
+	assertStaleRefRefusal(t, runAgentCmdErr(t, playCmd, "--ref", ref))
+	if played != "" {
+		t.Fatalf("played %q from another playlist for a ref that cannot name its own", played)
+	}
+}
+
+func TestPlayLiveRefRefusesRefWithNoPlaylistIdentity(t *testing.T) {
+	var played string
+	stubLivePlayer(t, &played)
+	usePlaylist(t, "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n")
+
+	ref := unkeyedLiveRef(t, playRef{Title: "News HD", TVGID: "news.hd"})
+	assertStaleRefRefusal(t, runAgentCmdErr(t, playCmd, "--ref", ref))
+	if played != "" {
+		t.Fatalf("played %q for a ref with no playlist identity", played)
+	}
+}
+
+func TestPlayLiveRefRefusesSourceOnlyRefBeforeDetaching(t *testing.T) {
+	usePlaylist(t, "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n")
+	forked := false
+	prev := detachExecutable
+	detachExecutable = func() (string, error) {
+		forked = true
+		return "", errors.New("detach must not be reached")
+	}
+	t.Cleanup(func() { detachExecutable = prev })
+
+	ref := unkeyedLiveRef(t, playRef{Title: "News HD", TVGID: "news.hd", Source: displaySource(liveTestFile(t))})
+	assertStaleRefRefusal(t, runAgentCmdErr(t, playCmd, "--ref", ref, "--detach"))
+	if forked {
+		t.Fatal("forked a background player for a ref that is refused")
+	}
+}
+
+func TestPlayLiveRefSourceOnlyRefStillPlaysWhenNoRefKeyCanBePersisted(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing blocker: %v", err)
+	}
+	t.Setenv("XDG_DATA_HOME", filepath.Join(blocked, "lobster"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(blocked, "lobster"))
+	resetRefKey(t)
+
+	body := "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n"
+	ref := refFromPlaylist(t, body, "News HD")
+	decoded, err := decodeRef(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.SrcKey != "" || decoded.Source == "" {
+		t.Fatalf("fixture is broken: want a source-only ref, got %+v", decoded)
+	}
+	usePlaylist(t, body)
+	var played string
+	stubLivePlayer(t, &played)
+
+	_ = runAgentCmd(t, playCmd, "--ref", ref)
+	if played != "http://example.invalid/news.m3u8" {
+		t.Fatalf("played %q, want the channel's own stream", played)
+	}
+}

@@ -110,7 +110,7 @@ func detachedEnvelope(t *testing.T, r cliRun) map[string]any {
 func browserLiveRef(t *testing.T) string {
 	t.Helper()
 	ref, err := encodeRef(playRef{ID: "x", Title: "No Such Channel", Type: liveRefType,
-		Source: "gone.m3u", BrowserBacked: true})
+		Source: "gone.m3u", SrcKey: sourceKey("gone.m3u"), BrowserBacked: true})
 	if err != nil {
 		t.Fatal(err)
 	}
