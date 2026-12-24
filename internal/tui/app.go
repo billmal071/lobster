@@ -466,6 +466,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case downloadBatchQueuedMsg:
 		m.queueErr = nil
 		m.toast = fmt.Sprintf("Queued %d episodes: %s", msg.count, msg.title)
+		if len(msg.skipped) > 0 {
+			m.toast += fmt.Sprintf("; skipped %d: %v", len(msg.skipped), msg.skipped[0])
+		}
 		cmds = append(cmds, m.downloadsModel.Init())
 
 	case posterDrawMsg:
