@@ -113,16 +113,21 @@ func ChildPath(cmd *exec.Cmd, f *os.File) (path string, finish func() error, err
 				return err
 			}
 		}
-		current, err := os.Lstat(name)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err != nil || !os.SameFile(created, current) {
-			return &os.PathError{Op: "check", Path: name, Err: ErrChanged}
-		}
-		return nil
+		return Check(name, created)
 	}
 	return path, finish, nil
+}
+
+// Check returns ErrChanged unless name names the file described by want.
+func Check(name string, want os.FileInfo) error {
+	current, err := os.Lstat(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err != nil || !os.SameFile(want, current) {
+		return &os.PathError{Op: "check", Path: name, Err: ErrChanged}
+	}
+	return nil
 }
 
 // WriteFile writes data to a new file at name, created as Create does.

@@ -325,3 +325,25 @@ func TestDownloadResumeRefusesMergedOutputSwappedWhileFFmpegRan(t *testing.T) {
 	assertIntact(t, victim)
 	assertPartialKept(t, partial)
 }
+
+func TestDownloadResumeRefusesMergedOutputSwappedBeforeItsRename(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	writePartial(t, dir)
+	prev := beforePublish
+	beforePublish = func(name string) {
+		_ = os.Remove(name)
+		if err := os.Symlink(victim, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { beforePublish = prev })
+
+	_, err := Download(testStream(), "Film", dir, "")
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged", err)
+	}
+	assertIntact(t, victim)
+}

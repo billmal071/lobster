@@ -24,6 +24,8 @@ const maxCapturedFFmpegStderrBytes = 64 * 1024
 
 const maxDownloadRetries = 3
 
+var beforePublish = func(name string) {}
+
 // Download fetches a stream to a local file using ffmpeg.
 // On failure it retries up to 3 times, resuming from the duration
 // already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
@@ -354,6 +356,12 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 	}
 	defer out.Close()
 
+	created, err := out.Stat()
+	if err != nil {
+		os.Remove(merged)
+		return fmt.Errorf("creating concat output: %w", err)
+	}
+
 	cmd := exec.Command(ffmpegPath)
 	mergedArg, finishMerged, err := safefile.ChildPath(cmd, out)
 	if err != nil {
@@ -376,10 +384,14 @@ func concatMKVFiles(ffmpegPath, file1, file2 string) error {
 		return fmt.Errorf("checking concat output: %w", err)
 	}
 
+	beforePublish(merged)
 	// Replace original with merged file.
 	if err := os.Rename(merged, file1); err != nil {
 		os.Remove(merged)
 		return err
+	}
+	if err := safefile.Check(file1, created); err != nil {
+		return fmt.Errorf("checking the published download: %w", err)
 	}
 
 	return nil
