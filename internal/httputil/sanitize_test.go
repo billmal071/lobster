@@ -1,6 +1,7 @@
 package httputil
 
 import (
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -189,10 +190,7 @@ func TestSanitizeFilenameWindowsRules(t *testing.T) {
 		{"reserved superscript COM port", "COM¹", "_COM¹", "COM¹"},
 		{"reserved superscript LPT port with extension", "lpt³.mkv", "_lpt³.mkv", "lpt³.mkv"},
 		{"reserved name before a spaced extension", "AUX .mkv", "_AUX .mkv", "AUX .mkv"},
-		{"long reserved name stays capped", "CON." + strings.Repeat("a", 300), "_CON." + strings.Repeat("a", 235), "CON." + strings.Repeat("a", 236)},
 		{"name that only starts like a device", "Conan", "Conan", "Conan"},
-		{"capped reserved name ending at a space", "CON." + strings.Repeat("a", 234) + " b", "_CON." + strings.Repeat("a", 234), "CON." + strings.Repeat("a", 234) + " b"},
-		{"capped reserved name backing off a rune to a space", "CON." + strings.Repeat("a", 233) + " é", "_CON." + strings.Repeat("a", 233), "CON." + strings.Repeat("a", 233) + " é"},
 		{"reserved name with trailing dots and spaces", "CON. . ", "_CON", "CON. . "},
 		{"trailing dot", "Title.", "Title", "Title."},
 		{"trailing dots and spaces", "Title. . ", "Title", "Title. . "},
@@ -202,10 +200,10 @@ func TestSanitizeFilenameWindowsRules(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sanitizeFilename(tt.input, "windows"); got != tt.windows {
+			if got := sanitizeFilename(tt.input, "windows", maxFilenameBytes); got != tt.windows {
 				t.Errorf("windows: sanitizeFilename(%q) = %q, want %q", tt.input, got, tt.windows)
 			}
-			if got := sanitizeFilename(tt.input, "linux"); got != tt.other {
+			if got := sanitizeFilename(tt.input, "linux", maxFilenameBytes); got != tt.other {
 				t.Errorf("linux: sanitizeFilename(%q) = %q, want %q", tt.input, got, tt.other)
 			}
 		})
@@ -215,7 +213,7 @@ func TestSanitizeFilenameWindowsRules(t *testing.T) {
 func TestSanitizeFilenameCapsLength(t *testing.T) {
 	for _, input := range []string{strings.Repeat("a", 5000), strings.Repeat("語", 5000)} {
 		for _, goos := range []string{"windows", "linux"} {
-			got := sanitizeFilename(input, goos)
+			got := sanitizeFilename(input, goos, maxFilenameBytes)
 			if len(got) > maxFilenameBytes || len(got) == 0 {
 				t.Errorf("%s: len = %d, want 1..%d", goos, len(got), maxFilenameBytes)
 			}
@@ -227,8 +225,86 @@ func TestSanitizeFilenameCapsLength(t *testing.T) {
 }
 
 func TestSanitizeFilenameKeepsExtensionWhenCapping(t *testing.T) {
-	got := sanitizeFilename(strings.Repeat("a", 300)+".srt", "linux")
+	got := sanitizeFilename(strings.Repeat("a", 300)+".srt", "linux", maxFilenameBytes)
 	if !strings.HasSuffix(got, ".srt") || len(got) > maxFilenameBytes {
 		t.Errorf("got %d bytes ending %q, want at most %d ending .srt", len(got), got[len(got)-4:], maxFilenameBytes)
+	}
+}
+
+func TestSanitizeFilenameKeepsCappedNamesApart(t *testing.T) {
+	for _, prefix := range []string{
+		strings.Repeat("a", 240),
+		strings.Repeat("語", 100),
+		"CON." + strings.Repeat("a", 300),
+		strings.Repeat("a", 300) + ".srt",
+	} {
+		for _, goos := range []string{"windows", "linux"} {
+			a, b := sanitizeFilename(prefix+"A", goos, maxFilenameBytes), sanitizeFilename(prefix+"B", goos, maxFilenameBytes)
+			if a == b {
+				t.Errorf("%s: %d-byte names differing in the last byte both become %q", goos, len(prefix)+1, a)
+			}
+			if len(a) > maxFilenameBytes || !utf8.ValidString(a) {
+				t.Errorf("%s: %d-byte or invalid UTF-8 result", goos, len(a))
+			}
+		}
+	}
+}
+
+func TestSanitizeFilenameWithinHonoursTheCallersBudget(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	for _, budget := range []int{20, 238, 245} {
+		a, b := SanitizeFilenameWithin(long+"A", budget), SanitizeFilenameWithin(long+"B", budget)
+		if a == b || len(a) > budget || len(b) > budget {
+			t.Errorf("budget %d: got %d and %d bytes, equal %v", budget, len(a), len(b), a == b)
+		}
+	}
+	if got := SanitizeFilenameWithin("short", 20); got != "short" {
+		t.Errorf("got %q, want short", got)
+	}
+}
+
+func TestSanitizeFilenameCapsReservedNames(t *testing.T) {
+	tests := []struct {
+		name, input, windows, other string
+	}{
+		{"long reserved name", "CON." + strings.Repeat("a", 300), `^_CON\.a{226}~[0-9a-f]{8}$`, `^CON\.a{227}~[0-9a-f]{8}$`},
+		{"reserved name pushed over the cap by its prefix", "CON." + strings.Repeat("a", 234) + " b", `^_CON\.a{226}~[0-9a-f]{8}$`, `^CON\.a{234} b$`},
+		{"reserved name over the cap ending in a rune", "CON." + strings.Repeat("a", 233) + " é", `^_CON\.a{226}~[0-9a-f]{8}$`, `^CON\.a{233} é$`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sanitizeFilename(tt.input, "windows", maxFilenameBytes); !regexp.MustCompile(tt.windows).MatchString(got) {
+				t.Errorf("windows: got %q, want %s", got, tt.windows)
+			}
+			if got := sanitizeFilename(tt.input, "linux", maxFilenameBytes); !regexp.MustCompile(tt.other).MatchString(got) {
+				t.Errorf("linux: got %q, want %s", got, tt.other)
+			}
+		})
+	}
+}
+
+func TestSanitizeFilenameMarksCutNames(t *testing.T) {
+	tests := []struct {
+		name, input, want string
+	}{
+		{"cut name", strings.Repeat("a", 241), `^a{231}~[0-9a-f]{8}$`},
+		{"cut name keeps a short extension", strings.Repeat("a", 300) + ".srt", `^a{227}~[0-9a-f]{8}\.srt$`},
+		{"cut backs off a split rune", "a" + strings.Repeat("語", 100), `^a(語){76}~[0-9a-f]{8}$`},
+		{"name at the cap is left alone", strings.Repeat("a", 240), `^a{240}$`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sanitizeFilename(tt.input, "linux", maxFilenameBytes); !regexp.MustCompile(tt.want).MatchString(got) {
+				t.Errorf("got %q, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSanitizeFilenameWithinBudgetsSmallerThanTheMarker(t *testing.T) {
+	for _, budget := range []int{1, 5, 9} {
+		if got := SanitizeFilenameWithin(strings.Repeat("a", 50), budget); len(got) != budget || strings.Contains(got, "a") {
+			t.Errorf("budget %d: got %q", budget, got)
+		}
 	}
 }

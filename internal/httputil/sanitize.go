@@ -1,6 +1,8 @@
 package httputil
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -85,8 +87,16 @@ func ValidateNumericID(id string) error {
 // Returns just the base name, stripped of any directory components, capped at
 // maxFilenameBytes. On Windows it also drops control characters, trailing dots
 // and spaces, and prefixes reserved device names such as CON with "_".
+// A name over the cap is cut on a rune boundary and given "~" and a hash of the
+// whole sanitised name, so names that differ only past the cut stay distinct.
 func SanitizeFilename(name string) string {
-	return sanitizeFilename(name, runtime.GOOS)
+	return sanitizeFilename(name, runtime.GOOS, maxFilenameBytes)
+}
+
+// SanitizeFilenameWithin is SanitizeFilename with a cap of maxBytes instead of
+// maxFilenameBytes.
+func SanitizeFilenameWithin(name string, maxBytes int) string {
+	return sanitizeFilename(name, runtime.GOOS, maxBytes)
 }
 
 const (
@@ -96,7 +106,7 @@ const (
 
 var windowsReservedNames = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(\.|$)`)
 
-func sanitizeFilename(name, goos string) string {
+func sanitizeFilename(name, goos string, maxBytes int) string {
 	name = filepath.Base(name)
 
 	replacer := strings.NewReplacer(
@@ -113,7 +123,6 @@ func sanitizeFilename(name, goos string) string {
 		"|", "_",
 	)
 	name = replacer.Replace(name)
-	name = capLength(name, maxFilenameBytes)
 
 	if goos == "windows" {
 		name = strings.Map(func(r rune) rune {
@@ -124,9 +133,10 @@ func sanitizeFilename(name, goos string) string {
 		}, name)
 		name = strings.TrimRight(name, ". ")
 		if windowsReservedNames.MatchString(name) {
-			name = "_" + strings.TrimRight(capLength(name, maxFilenameBytes-1), ". ")
+			name = "_" + name
 		}
 	}
+	name = capLength(name, maxBytes)
 
 	if name == "" || name == "." || name == ".." {
 		return "untitled"
@@ -139,11 +149,16 @@ func capLength(name string, maxBytes int) string {
 	if len(name) <= maxBytes {
 		return name
 	}
+	sum := sha256.Sum256([]byte(name))
+	marker := "~" + hex.EncodeToString(sum[:4])
+	if maxBytes <= len(marker) {
+		return marker[:max(maxBytes, 0)]
+	}
 	ext := filepath.Ext(name)
-	if len(ext) > maxExtensionBytes || ext == name {
+	if len(ext) > maxExtensionBytes || ext == name || len(marker)+len(ext) >= maxBytes {
 		ext = ""
 	}
-	return truncateUTF8(name[:len(name)-len(ext)], maxBytes-len(ext)) + ext
+	return truncateUTF8(name[:len(name)-len(ext)], maxBytes-len(marker)-len(ext)) + marker + ext
 }
 
 func truncateUTF8(s string, maxBytes int) string {

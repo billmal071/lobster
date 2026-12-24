@@ -20,7 +20,7 @@ const (
 // dir, named "Title (Year).mkv", or "Title.mkv" when year is not a four-digit year.
 func MovieOutputPath(dir, title, year string) string {
 	suffix := yearSuffix(year) + fileExt
-	return filepath.Join(dir, truncateName(nameFromTitle(title), maxFileNameBytes-len(suffix))+suffix)
+	return filepath.Join(dir, nameFromTitle(title, maxFileNameBytes-len(suffix))+suffix)
 }
 
 // EpisodeOutputPath returns where a queued episode is saved:
@@ -29,25 +29,18 @@ func EpisodeOutputPath(dir, show, year string, season, episode int, episodeTitle
 	name := fmt.Sprintf("S%02dE%02d", season, episode)
 	if episodeTitle != "" {
 		name += " - "
-		name += truncateName(nameFromTitle(episodeTitle), maxFileNameBytes-len(name)-len(fileExt))
+		name += nameFromTitle(episodeTitle, maxFileNameBytes-len(name)-len(fileExt))
 	}
 	return filepath.Join(dir,
-		nameFromTitle(show)+yearSuffix(year),
+		nameFromTitle(show, maxFileNameBytes-len(yearSuffix(year)))+yearSuffix(year),
 		fmt.Sprintf("Season %02d", season),
 		name+fileExt)
 }
 
 var pathSeparators = strings.NewReplacer("/", "_", `\`, "_")
 
-func nameFromTitle(title string) string {
-	return httputil.SanitizeFilename(pathSeparators.Replace(title))
-}
-
-func truncateName(name string, maxBytes int) string {
-	if len(name) <= maxBytes {
-		return name
-	}
-	return strings.ToValidUTF8(name[:maxBytes], "")
+func nameFromTitle(title string, maxBytes int) string {
+	return httputil.SanitizeFilenameWithin(pathSeparators.Replace(title), maxBytes)
 }
 
 func yearSuffix(year string) string {

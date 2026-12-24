@@ -1,8 +1,10 @@
 package dlmanager
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -173,45 +175,50 @@ func assertFitsStagingBudget(t *testing.T, path string) {
 	}
 }
 
-func runeStraddlingTitle(budget int) string {
-	runes := budget / 3
-	return strings.Repeat("a", budget+1-3*runes) + strings.Repeat("語", runes)
+const cutMarker = `~[0-9a-f]{8}`
+
+func assertBaseMatches(t *testing.T, path, pattern string) {
+	t.Helper()
+	if base := filepath.Base(path); !regexp.MustCompile(pattern).MatchString(base) {
+		t.Errorf("got %d-byte name %q, want %s", len(base), base, pattern)
+	}
 }
 
 func TestMovieOutputPathTitleBudget(t *testing.T) {
 	const fits = longestStagingName - len(" (1997).mkv")
+	const cut = fits - len("~01234567")
 	for _, tc := range []struct {
 		name, title, want string
 	}{
-		{"at limit", strings.Repeat("a", fits), strings.Repeat("a", fits)},
-		{"one over", strings.Repeat("a", fits+1), strings.Repeat("a", fits)},
-		{"multi-byte one over", runeStraddlingTitle(fits), runeStraddlingTitle(fits)[:fits-2]},
+		{"at limit", strings.Repeat("a", fits), fmt.Sprintf(`^a{%d} \(1997\)\.mkv$`, fits)},
+		{"one over", strings.Repeat("a", fits+1), fmt.Sprintf(`^a{%d}%s \(1997\)\.mkv$`, cut, cutMarker)},
+		{"multi-byte across the cut", strings.Repeat("a", cut-1) + strings.Repeat("語", 10), fmt.Sprintf(`^a{%d}%s \(1997\)\.mkv$`, cut-1, cutMarker)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := MovieOutputPath("/downloads", tc.title, "1997")
 			assertFitsStagingBudget(t, got)
-			if want := filepath.Join("/downloads", tc.want+" (1997).mkv"); got != want {
-				t.Errorf("got %d-byte name, want %d-byte name", len(filepath.Base(got)), len(filepath.Base(want)))
-			}
+			assertBaseMatches(t, got, tc.want)
 		})
 	}
 }
 
 func TestEpisodeOutputPathTitleBudget(t *testing.T) {
 	const fits = longestStagingName - len("S01E02 - .mkv")
+	const cut = fits - len("~01234567")
 	for _, tc := range []struct {
 		name, title, want string
 	}{
-		{"at limit", strings.Repeat("a", fits), strings.Repeat("a", fits)},
-		{"one over", strings.Repeat("a", fits+1), strings.Repeat("a", fits)},
-		{"multi-byte one over", runeStraddlingTitle(fits), runeStraddlingTitle(fits)[:fits-2]},
+		{"at limit", strings.Repeat("a", fits), fmt.Sprintf(`^S01E02 - a{%d}\.mkv$`, fits)},
+		{"one over", strings.Repeat("a", fits+1), fmt.Sprintf(`^S01E02 - a{%d}%s\.mkv$`, cut, cutMarker)},
+		{"multi-byte across the cut", strings.Repeat("a", cut-1) + strings.Repeat("語", 10), fmt.Sprintf(`^S01E02 - a{%d}%s\.mkv$`, cut-1, cutMarker)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := EpisodeOutputPath("/downloads", "Show", "", 1, 2, tc.title)
 			assertFitsStagingBudget(t, got)
-			if want := filepath.Join("/downloads", "Show", "Season 01", "S01E02 - "+tc.want+".mkv"); got != want {
-				t.Errorf("got %d-byte name, want %d-byte name", len(filepath.Base(got)), len(filepath.Base(want)))
+			if filepath.Dir(got) != filepath.Join("/downloads", "Show", "Season 01") {
+				t.Errorf("got %q, want it in /downloads/Show/Season 01", got)
 			}
+			assertBaseMatches(t, got, tc.want)
 		})
 	}
 }
@@ -234,5 +241,75 @@ func TestLongestOutputPathsCanHoldStagingFiles(t *testing.T) {
 		if err := os.Mkdir(path+".parts", 0o755); err != nil {
 			t.Fatalf("creating .parts: %v", err)
 		}
+	}
+}
+
+func TestOutputPathsKeepLongTitlesSharingAPrefixApart(t *testing.T) {
+	for _, n := range []int{238, 239, 240, 241, 245, 5000} {
+		for _, unit := range []string{"a", "語"} {
+			prefix := strings.Repeat(unit, n/len(unit))
+			a, b := prefix+"A", prefix+"B"
+			for _, year := range []string{"", "2021"} {
+				pa, pb := MovieOutputPath("/downloads", a, year), MovieOutputPath("/downloads", b, year)
+				if pa == pb {
+					t.Errorf("movie %d×%q year %q: both titles map to %q", n, unit, year, filepath.Base(pa))
+				}
+				assertFitsStagingBudget(t, pa)
+				assertFitsStagingBudget(t, pb)
+				if year != "" && !strings.HasSuffix(pa, " (2021).mkv") {
+					t.Errorf("movie %d×%q: year lost from %q", n, unit, filepath.Base(pa))
+				}
+			}
+			ea := EpisodeOutputPath("/downloads", "Show", "", 1, 2, a)
+			eb := EpisodeOutputPath("/downloads", "Show", "", 1, 2, b)
+			if ea == eb {
+				t.Errorf("episode %d×%q: both titles map to %q", n, unit, filepath.Base(ea))
+			}
+			if !strings.HasPrefix(filepath.Base(ea), "S01E02 - ") {
+				t.Errorf("episode %d×%q: episode number lost from %q", n, unit, filepath.Base(ea))
+			}
+			assertFitsStagingBudget(t, ea)
+			sa := filepath.Dir(filepath.Dir(EpisodeOutputPath("/downloads", a, "2021", 1, 2, "")))
+			sb := filepath.Dir(filepath.Dir(EpisodeOutputPath("/downloads", b, "2021", 1, 2, "")))
+			if sa == sb {
+				t.Errorf("show %d×%q: both shows share folder %q", n, unit, filepath.Base(sa))
+			}
+			if !strings.HasSuffix(sa, " (2021)") || len(filepath.Base(sa)) > 255 {
+				t.Errorf("show %d×%q: folder %d bytes, year kept %v", n, unit, len(filepath.Base(sa)), strings.HasSuffix(sa, " (2021)"))
+			}
+		}
+	}
+}
+
+func TestOutputPathsKeepTitlesDifferingOnlyFarAfterTheCutApart(t *testing.T) {
+	a := strings.Repeat("a", 4000) + "A" + strings.Repeat("a", 999)
+	b := strings.Repeat("a", 4000) + "B" + strings.Repeat("a", 999)
+	if MovieOutputPath("/downloads", a, "2021") == MovieOutputPath("/downloads", b, "2021") {
+		t.Error("movies differing only after the cut share a path")
+	}
+}
+
+func TestShortenedOutputPathIsStable(t *testing.T) {
+	long := strings.Repeat("語", 2000)
+	if MovieOutputPath("/downloads", long, "2021") != MovieOutputPath("/downloads", long, "2021") {
+		t.Error("the same title maps to two paths")
+	}
+}
+
+func TestTitlesThatSanitiseAlikeShareAPath(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	for _, pair := range [][2]string{{"a:b", "a?b"}, {long + ":", long + "?"}} {
+		if a, b := MovieOutputPath("/downloads", pair[0], "2021"), MovieOutputPath("/downloads", pair[1], "2021"); a != b {
+			t.Errorf("%d-byte titles that sanitise alike got %q and %q", len(pair[0]), filepath.Base(a), filepath.Base(b))
+		}
+	}
+}
+
+func TestEmptyTitleOutputPaths(t *testing.T) {
+	if got, want := MovieOutputPath("/downloads", "", "2021"), filepath.Join("/downloads", "untitled (2021).mkv"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := EpisodeOutputPath("/downloads", "", "", 1, 2, ""), filepath.Join("/downloads", "untitled", "Season 01", "S01E02.mkv"); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
