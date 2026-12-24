@@ -308,3 +308,25 @@ func TestSanitizeFilenameWithinBudgetsSmallerThanTheMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeFilenameWithinCapsTheFallbackName(t *testing.T) {
+	for _, input := range []string{"", ".", "..", "/", "   ", "Title. . "} {
+		for _, goos := range []string{"windows", "linux"} {
+			for budget := 1; budget <= 9; budget++ {
+				got := sanitizeFilename(input, goos, budget)
+				if got == "" || len(got) > budget || !utf8.ValidString(got) {
+					t.Errorf("%s: sanitizeFilename(%q, %d) = %q", goos, input, budget, got)
+				}
+			}
+		}
+	}
+}
+
+func TestSanitizeFilenameWithinCapsAReservedNameItPrefixed(t *testing.T) {
+	for budget := 1; budget <= 5; budget++ {
+		got := sanitizeFilename("CON", "windows", budget)
+		if got == "" || len(got) > budget || windowsReservedNames.MatchString(got) {
+			t.Errorf("budget %d: got %q", budget, got)
+		}
+	}
+}

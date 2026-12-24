@@ -94,7 +94,8 @@ func SanitizeFilename(name string) string {
 }
 
 // SanitizeFilenameWithin is SanitizeFilename with a cap of maxBytes instead of
-// maxFilenameBytes.
+// maxFilenameBytes. The cap also holds for the "untitled" fallback. A name over a
+// cap of 9 bytes or less becomes the first maxBytes bytes of the "~" marker.
 func SanitizeFilenameWithin(name string, maxBytes int) string {
 	return sanitizeFilename(name, runtime.GOOS, maxBytes)
 }
@@ -136,13 +137,11 @@ func sanitizeFilename(name, goos string, maxBytes int) string {
 			name = "_" + name
 		}
 	}
-	name = capLength(name, maxBytes)
-
 	if name == "" || name == "." || name == ".." {
-		return "untitled"
+		name = "untitled"
 	}
 
-	return name
+	return capLength(name, maxBytes)
 }
 
 func capLength(name string, maxBytes int) string {
