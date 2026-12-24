@@ -317,6 +317,9 @@ func TestSanitizeFilenameWithinCapsTheFallbackName(t *testing.T) {
 				if got == "" || len(got) > budget || !utf8.ValidString(got) {
 					t.Errorf("%s: sanitizeFilename(%q, %d) = %q", goos, input, budget, got)
 				}
+				if uncut := sanitizeFilename(input, goos, maxFilenameBytes); got != uncut && !isMarkerPrefix(got) {
+					t.Errorf("%s: sanitizeFilename(%q, %d) = %q, want %q or a prefix of the ~ marker", goos, input, budget, got, uncut)
+				}
 			}
 		}
 	}
@@ -327,6 +330,26 @@ func TestSanitizeFilenameWithinCapsAReservedNameItPrefixed(t *testing.T) {
 		got := sanitizeFilename("CON", "windows", budget)
 		if got == "" || len(got) > budget || windowsReservedNames.MatchString(got) {
 			t.Errorf("budget %d: got %q", budget, got)
+		}
+		if got != "_CON" && !isMarkerPrefix(got) {
+			t.Errorf("budget %d: got %q, want _CON or a prefix of the ~ marker", budget, got)
+		}
+	}
+}
+
+var markerPrefix = regexp.MustCompile(`^~[0-9a-f]{0,8}$`)
+
+func isMarkerPrefix(s string) bool {
+	return markerPrefix.MatchString(s)
+}
+
+func TestSanitizeFilenameMarkerIsTheStartOfTheNamesSHA256(t *testing.T) {
+	if got, want := sanitizeFilename(strings.Repeat("a", 241), "linux", maxFilenameBytes), strings.Repeat("a", 231)+"~ec6e326e"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for budget := 1; budget <= 7; budget++ {
+		if got, want := sanitizeFilename("", "linux", budget), "~630c74b2"[:budget]; got != want {
+			t.Errorf("budget %d: got %q, want %q", budget, got, want)
 		}
 	}
 }
