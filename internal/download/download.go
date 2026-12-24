@@ -6,6 +6,7 @@ package download
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +81,9 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		lastErr = runFFmpegDownload(ffmpegPath, stream, title, subFile, outputPath)
 		if lastErr == nil {
 			return outputPath, nil
+		}
+		if errors.Is(lastErr, safefile.ErrNotRegular) {
+			return "", lastErr
 		}
 
 		// Don't delete partial file -- we may resume from it on the next attempt.
@@ -312,6 +316,10 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	// If we were resuming, concatenate the original partial file with the new part.
 	if resumeFromSec > 0 {
 		if err := concatMKVFiles(ffmpegPath, outputPath, targetPath); err != nil {
+			if errors.Is(err, safefile.ErrNotRegular) {
+				os.Remove(targetPath)
+				return fmt.Errorf("concatenating resume parts: %w", err)
+			}
 			// Concat failed; the .part file has the new segment at least.
 			// Replace the original with just the new part so we don't lose progress.
 			os.Rename(targetPath, outputPath)

@@ -155,6 +155,17 @@ func TestDownloadKeepsHardLinkedOutputIntact(t *testing.T) {
 	assertIntact(t, victim)
 }
 
+func assertPartialKept(t *testing.T, partial string) {
+	t.Helper()
+	got, err := os.ReadFile(partial)
+	if err != nil {
+		t.Fatalf("the existing partial is gone: %v", err)
+	}
+	if string(got) != "partial" {
+		t.Fatalf("partial = %q, want the earlier run's bytes", got)
+	}
+}
+
 func writePartial(t *testing.T, dir string) string {
 	t.Helper()
 	partial := filepath.Join(dir, "Film.mkv")
@@ -178,6 +189,7 @@ func TestDownloadResumeRefusesSymlinkAtPart(t *testing.T) {
 		t.Fatal("resume succeeded through a symlinked .part")
 	}
 	assertIntact(t, victim)
+	assertPartialKept(t, partial)
 }
 
 func TestDownloadResumeRefusesSymlinkAtMerged(t *testing.T) {
@@ -192,6 +204,7 @@ func TestDownloadResumeRefusesSymlinkAtMerged(t *testing.T) {
 
 	_, _ = Download(testStream(), "Film", dir, "")
 	assertIntact(t, victim)
+	assertPartialKept(t, partial)
 }
 
 func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
@@ -206,6 +219,7 @@ func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
 
 	_, _ = Download(testStream(), "Film", dir, "")
 	assertIntact(t, victim)
+	assertPartialKept(t, partial)
 }
 
 func TestDownloadResumeConcatenatesThroughHandles(t *testing.T) {
