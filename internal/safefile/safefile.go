@@ -1,0 +1,70 @@
+// Package safefile opens download outputs without following a symlink at the
+// final path component and without writing into a file another name links to.
+package safefile
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+)
+
+var (
+	ErrNotRegular = errors.New("not a regular file")
+	ErrChanged    = errors.New("file changed while it was opened")
+	ErrLinked     = errors.New("file has more than one link")
+)
+
+var beforeOpen = func(name string) {}
+
+// Create returns a new, empty file at name, open for reading and writing.
+// An existing regular file is unlinked first and the new one is created with
+// O_EXCL, so a symlink or hard link at name is never written through. A
+// symlink, directory or other non-regular file at name is refused.
+func Create(name string) (*os.File, error) {
+	fi, err := os.Lstat(name)
+	switch {
+	case err == nil && !fi.Mode().IsRegular():
+		return nil, &os.PathError{Op: "create", Path: name, Err: ErrNotRegular}
+	case err == nil:
+		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, err
+	}
+	beforeOpen(name)
+	return os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+}
+
+// OpenAppend opens the existing regular file at name for appending. It refuses
+// a symlink or non-regular file, a file replaced between its check and its
+// open, and, where the platform reports link counts, a file with more than one
+// link.
+func OpenAppend(name string) (*os.File, error) {
+	before, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, &os.PathError{Op: "open", Path: name, Err: ErrNotRegular}
+	}
+	beforeOpen(name)
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(before, after) {
+		f.Close()
+		return nil, &os.PathError{Op: "open", Path: name, Err: ErrChanged}
+	}
+	if linkCount(after) > 1 {
+		f.Close()
+		return nil, &os.PathError{Op: "open", Path: name, Err: ErrLinked}
+	}
+	return f, nil
+}

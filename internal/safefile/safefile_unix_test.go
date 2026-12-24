@@ -1,0 +1,62 @@
+//go:build unix
+
+package safefile
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestOpenAppendRefusesHardLinkedFile(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	path := filepath.Join(dir, "out.mkv.part")
+	if err := os.Link(victim, path); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := OpenAppend(path)
+	if err == nil {
+		f.WriteString("x")
+		f.Close()
+	}
+	if !errors.Is(err, ErrLinked) {
+		t.Fatalf("err = %v, want ErrLinked", err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+}
+
+func TestChildPathHandsTheOpenFileToTheChild(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.mkv")
+	f, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
+	cmd.Args = append(cmd.Args, ChildPath(cmd, f))
+
+	moved := filepath.Join(dir, "moved.mkv")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "planted after create")
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if got := readFile(t, moved); got != "video" {
+		t.Fatalf("created file = %q, want the child's output", got)
+	}
+	if got := readFile(t, path); got != "planted after create" {
+		t.Fatalf("file now at the name = %q, the child wrote by name", got)
+	}
+}
