@@ -35,12 +35,24 @@ const (
 	listSuffix = ".concat.txt"
 )
 
+var workSuffixes = []string{partSuffix, restSuffix, joinSuffix, listSuffix}
+
+// unpublished is a finished video in a working file whose rename over the
+// output failed. Later attempts of the same run only retry that rename.
+type unpublished struct {
+	suffix      string
+	noWiderThan []string
+}
+
 // Download fetches a stream to a local file using ffmpeg.
 // On failure it retries up to 3 times, resuming from the duration
-// already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
+// already downloaded in this run (detected via ffprobe) using ffmpeg's -ss
+// flag. Work files an earlier run left are removed first and never resumed
+// from, and an incomplete video at the output is not resumed from either.
 // The output file is replaced only by a finished download; a failed one
 // leaves it as it was. When the last attempt fails, the partial kept
-// between attempts is removed.
+// between attempts is removed; a finished video that could not be renamed
+// over the output is left in its working file.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -82,16 +94,25 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 			fmt.Fprintf(os.Stderr, "Already exists, skipping: %s\n", outputPath)
 			return outputPath, nil
 		}
-		fmt.Fprintf(os.Stderr, "Incomplete download detected, will resume: %s\n", outputPath)
+		fmt.Fprintf(os.Stderr, "Incomplete download detected, downloading again: %s\n", outputPath)
+	}
+
+	if err := safefile.Discard(outputPath, workSuffixes...); err != nil {
+		return "", fmt.Errorf("removing the work files of an earlier download: %w", err)
 	}
 
 	var lastErr error
+	var finished *unpublished
 	for attempt := 0; attempt < maxDownloadRetries; attempt++ {
 		if attempt > 0 {
 			fmt.Fprintf(os.Stderr, "Retry %d/%d...\n", attempt, maxDownloadRetries-1)
 		}
 
-		lastErr = runFFmpegDownload(ffmpegPath, stream, title, subFile, outputPath)
+		if finished != nil {
+			lastErr = publishFinished(outputPath, finished)
+		} else {
+			finished, lastErr = runFFmpegDownload(ffmpegPath, stream, title, subFile, outputPath)
+		}
 		if lastErr == nil {
 			return outputPath, nil
 		}
@@ -102,8 +123,22 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 	}
 
-	os.Remove(safefile.WorkName(outputPath, partSuffix))
+	if finished == nil {
+		os.Remove(safefile.WorkName(outputPath, partSuffix))
+	}
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", maxDownloadRetries, lastErr)
+}
+
+// publishFinished renames a finished working file over outputPath and then
+// removes the run's other working files.
+func publishFinished(outputPath string, finished *unpublished) error {
+	if err := safefile.Publish(outputPath, finished.suffix, 0o666, finished.noWiderThan...); err != nil {
+		return fmt.Errorf("publishing the download: %w", err)
+	}
+	for _, suffix := range workSuffixes {
+		os.Remove(safefile.WorkName(outputPath, suffix))
+	}
+	return nil
 }
 
 // probeDuration returns the duration (in seconds) of a media file using ffprobe.
@@ -237,50 +272,45 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 
 // runFFmpegDownload runs a single download attempt and replaces outputPath
 // only when it succeeds. It resumes from outputPath+partSuffix when an earlier
-// attempt kept one with a readable duration, else from a file at outputPath
-// with a readable duration: ffmpeg seeks past that duration with -ss and the
-// remainder is joined to the earlier file. With nothing to resume from, ffmpeg
+// attempt of this run kept one with a readable duration: ffmpeg seeks past
+// that duration with -ss and the remainder is joined to it. Otherwise ffmpeg
 // writes that file, which is kept after a failure, for the next attempt,
-// only if its duration can be read. A remainder, join or concat list left by a killed run is removed first.
-func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
+// only if its duration can be read. When the video is finished and only its
+// rename over outputPath failed, the working file that holds it is returned.
+func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) (*unpublished, error) {
 	part, _, err := safefile.ResumeAs(outputPath, partSuffix, 0o666)
 	if err != nil {
-		return fmt.Errorf("creating download target: %w", err)
+		return nil, fmt.Errorf("creating download target: %w", err)
 	}
 	defer part.Abort()
-	for _, suffix := range []string{restSuffix, joinSuffix, listSuffix} {
-		os.Remove(safefile.WorkName(outputPath, suffix))
-	}
 	partPath := part.File().Name()
 
 	if sec := probeDuration(partPath); sec > 0 {
 		if err := part.Keep(); err != nil {
-			return fmt.Errorf("keeping the earlier partial: %w", err)
+			return nil, fmt.Errorf("keeping the earlier partial: %w", err)
 		}
-		if err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath, sec); err != nil {
-			return err
+		finished, err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath, sec)
+		if err != nil {
+			return finished, err
 		}
 		os.Remove(partPath)
-		return nil
-	}
-	if sec := probeDuration(outputPath); sec > 0 {
-		return downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, outputPath, sec)
+		return nil, nil
 	}
 
 	if err := part.Truncate(); err != nil {
-		return fmt.Errorf("creating download target: %w", err)
+		return nil, fmt.Errorf("creating download target: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Downloading to: %s\n", outputPath)
 	if err := runFFmpeg(ffmpegPath, part, stream, title, subFile, 0); err != nil {
 		if probeDuration(partPath) > 0 {
 			part.Keep()
 		}
-		return err
+		return nil, err
 	}
 	if err := part.Commit(); err != nil {
-		return fmt.Errorf("publishing the download: %w", err)
+		return &unpublished{suffix: partSuffix}, fmt.Errorf("publishing the download: %w", err)
 	}
-	return nil
+	return nil, nil
 }
 
 // downloadRemainder downloads the stream from resumeFromSec on into a stage,
@@ -288,25 +318,26 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 // modified. Both stages have fixed names and are kept no wider than base. The
 // join is refused if the remainder's name no longer names the file ffmpeg
 // was given.
-func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) error {
+func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) (*unpublished, error) {
 	rest, err := safefile.BeginAt(outputPath, restSuffix, 0o666, base)
 	if err != nil {
-		return fmt.Errorf("creating download target: %w", err)
+		return nil, fmt.Errorf("creating download target: %w", err)
 	}
 	defer rest.Abort()
 
 	fmt.Fprintf(os.Stderr, "Resuming download from %s: %s\n",
 		formatProgressTime(int64(resumeFromSec*1_000_000)), outputPath)
 	if err := runFFmpeg(ffmpegPath, rest, stream, title, subFile, resumeFromSec); err != nil {
-		return err
+		return nil, err
 	}
 	if err := rest.Verify(); err != nil {
-		return fmt.Errorf("checking the downloaded remainder: %w", err)
+		return nil, fmt.Errorf("checking the downloaded remainder: %w", err)
 	}
-	if err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name()); err != nil {
-		return fmt.Errorf("concatenating resume parts: %w", err)
+	finished, err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name())
+	if err != nil {
+		return finished, fmt.Errorf("concatenating resume parts: %w", err)
 	}
-	return nil
+	return nil, nil
 }
 
 // runFFmpeg runs ffmpeg writing to target and prints its progress. It does
@@ -380,25 +411,31 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 }
 
 // concatMKVFiles joins first and second with ffmpeg's concat demuxer into a
-// stage kept no wider than first and replaces dest with the result.
-func concatMKVFiles(ffmpegPath, dest, first, second string) error {
+// stage kept no wider than first and replaces dest with the result. When
+// only that last rename fails, the joined video stays in its working file,
+// which is returned.
+func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error) {
 	concatList := safefile.WorkName(dest, listSuffix)
+	os.Remove(concatList)
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", first, second)
 	if err := safefile.WriteFile(concatList, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("writing concat list: %w", err)
+		return nil, fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)
 
-	merged, err := safefile.BeginAt(dest, joinSuffix, 0o666, first)
+	merged, _, err := safefile.ResumeAs(dest, joinSuffix, 0o666, first)
 	if err != nil {
-		return fmt.Errorf("creating concat output: %w", err)
+		return nil, fmt.Errorf("creating concat output: %w", err)
 	}
 	defer merged.Abort()
+	if err := merged.Truncate(); err != nil {
+		return nil, fmt.Errorf("creating concat output: %w", err)
+	}
 
 	cmd := exec.Command(ffmpegPath)
 	mergedArg, err := childPath(merged, cmd)
 	if err != nil {
-		return fmt.Errorf("preparing concat output: %w", err)
+		return nil, fmt.Errorf("preparing concat output: %w", err)
 	}
 	cmd.Args = append(cmd.Args,
 		"-y",
@@ -410,12 +447,12 @@ func concatMKVFiles(ffmpegPath, dest, first, second string) error {
 		mergedArg,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
+		return nil, fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
 	}
 	if err := merged.Commit(); err != nil {
-		return fmt.Errorf("publishing concat output: %w", err)
+		return &unpublished{suffix: joinSuffix, noWiderThan: []string{first}}, fmt.Errorf("publishing concat output: %w", err)
 	}
-	return nil
+	return nil, nil
 }
 
 // isCompleteDownload checks if a downloaded file appears to be complete
