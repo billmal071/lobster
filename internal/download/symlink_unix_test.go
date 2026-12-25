@@ -372,7 +372,7 @@ func TestDownloadResumeDiscardsASymlinkedPartAndLeavesItsTarget(t *testing.T) {
 	assertOnly(t, dir, "Film.mkv", "victim")
 }
 
-func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
+func TestDownloadResumeUnlinksASymlinkAtConcatListAndLeavesItsTarget(t *testing.T) {
 	installFakeTools(t)
 	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
@@ -382,11 +382,13 @@ func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Download(testStream(), "Film", dir, ""); !errors.Is(err, safefile.ErrNotRegular) {
-		t.Fatalf("Download = %v, want ErrNotRegular", err)
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
 	}
 	assertIntact(t, victim)
-	assertPartialKept(t, partial)
+	assertContent(t, out, "merged")
+	assertOnly(t, dir, "Film.mkv", "victim")
 }
 
 func TestDownloadResumeJoinsTheOutputAnOlderVersionLeftPartial(t *testing.T) {
