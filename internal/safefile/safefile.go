@@ -213,25 +213,35 @@ func Publish(dest, suffix string, perm os.FileMode, noWiderThan ...string) error
 	return s.Commit()
 }
 
-// Discard removes the file at WorkName(dest, suffix), a working file an
-// earlier run left. It refuses, removing nothing, a symlink or other
-// non-regular file and a file that is hard-linked or not the caller's.
-func Discard(dest, suffix string) error {
-	name := WorkName(dest, suffix)
-	fi, err := os.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+// Discard removes the files at WorkName(dest, suffix) for each suffix,
+// working files an earlier run left. It refuses, removing none of them, when
+// one is a symlink or other non-regular file, is hard-linked or is not the
+// caller's.
+func Discard(dest string, suffixes ...string) error {
+	var names []string
+	for _, suffix := range suffixes {
+		name := WorkName(dest, suffix)
+		fi, err := os.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return &os.PathError{Op: "discard", Path: name, Err: ErrNotRegular}
+		}
+		if err := ownSingleLink(name, fi); err != nil {
+			return err
+		}
+		names = append(names, name)
 	}
-	if err != nil {
-		return err
+	for _, name := range names {
+		if err := os.Remove(name); err != nil {
+			return err
+		}
 	}
-	if !fi.Mode().IsRegular() {
-		return &os.PathError{Op: "discard", Path: name, Err: ErrNotRegular}
-	}
-	if err := ownSingleLink(name, fi); err != nil {
-		return err
-	}
-	return os.Remove(name)
+	return nil
 }
 
 func regularOrAbsent(dest string) (os.FileInfo, error) {

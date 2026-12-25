@@ -1379,3 +1379,17 @@ func TestPublishRefusesAFileOfAnotherUser(t *testing.T) {
 	}
 	assertOnly(t, dir, "out.mkv.dpart")
 }
+
+func TestDiscardFailsWhenAFileCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes from a read-only directory")
+	}
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".dpart", "left by an earlier run")
+	chmod(t, dir, 0o555)
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if err := Discard(dest, ".dpart"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("err = %v, want a permission error", err)
+	}
+}

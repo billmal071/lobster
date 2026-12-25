@@ -957,3 +957,28 @@ func TestPublishUsesTheBoundedWorkingName(t *testing.T) {
 	}
 	assertOnly(t, dir, base)
 }
+
+func TestDiscardRemovesNothingWhenOneNameIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".dpart", "left by an earlier run")
+	if err := os.Mkdir(dest+".rest.dpart", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dest+".join.dpart", "left by an earlier run")
+	if err := Discard(dest, ".dpart", ".rest.dpart", ".join.dpart"); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv.dpart", "out.mkv.join.dpart", "out.mkv.rest.dpart")
+}
+
+func TestDiscardRemovesEveryNameGiven(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".dpart", "left by an earlier run")
+	writeFile(t, dest+".join.dpart", "left by an earlier run")
+	if err := Discard(dest, ".dpart", ".rest.dpart", ".join.dpart"); err != nil {
+		t.Fatal(err)
+	}
+	assertOnly(t, dir)
+}
