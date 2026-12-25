@@ -730,20 +730,21 @@ func TestBeginAtStageGetsNoOwnerBitsItsDestinationLacks(t *testing.T) {
 	}
 }
 
-func commitWithNameSwappedDuringRename(t *testing.T, swap func(name string)) error {
+func commitWithNameSwappedDuringRename(t *testing.T, swap func(name string) error) {
 	t.Helper()
 	withUmask(t, 0o022)
 	dest := filepath.Join(t.TempDir(), "out.mkv")
 	writeFile(t, dest, "old")
 	chmod(t, dest, 0o444)
 	s, _ := resume(t, dest)
+	failed := errors.New("injected rename failure")
+	var swapErr error
 	realRename := renameFile
 	renameFile = func(from, _ string) error {
-		if err := os.Remove(from); err != nil {
-			t.Fatal(err)
+		if swapErr = os.Remove(from); swapErr == nil {
+			swapErr = swap(from)
 		}
-		swap(from)
-		return errors.New("injected rename failure")
+		return failed
 	}
 	t.Cleanup(func() { renameFile = realRename })
 
@@ -751,41 +752,36 @@ func commitWithNameSwappedDuringRename(t *testing.T, swap func(name string)) err
 	go func() { done <- s.Commit() }()
 	select {
 	case err := <-done:
-		return err
+		if swapErr != nil {
+			t.Fatal(swapErr)
+		}
+		if !errors.Is(err, failed) {
+			t.Fatalf("Commit = %v, want the rename failure", err)
+		}
 	case <-time.After(5 * time.Second):
+		if w, err := os.OpenFile(dest+".part", os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			w.Close()
+		}
+		<-done
 		t.Fatal("Commit blocked opening what was swapped in at the stage name")
-		return nil
 	}
 }
 
-func fifoWithReleasedReaders(t *testing.T, name string) {
+func makeFIFO(t *testing.T) string {
 	t.Helper()
-	if err := syscall.Mkfifo(name, 0o666); err != nil {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if w, err := os.OpenFile(name, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-			w.Close()
-		}
-	})
+	return fifo
 }
 
 func TestAFailedRenameDoesNotBlockOnAFIFOSwappedInAtThePartName(t *testing.T) {
-	err := commitWithNameSwappedDuringRename(t, func(name string) { fifoWithReleasedReaders(t, name) })
-	if err == nil || err.Error() != "injected rename failure" {
-		t.Fatalf("Commit = %v, want the rename failure", err)
-	}
+	fifo := makeFIFO(t)
+	commitWithNameSwappedDuringRename(t, func(name string) error { return os.Rename(fifo, name) })
 }
 
 func TestAFailedRenameDoesNotFollowASymlinkSwappedInAtThePartName(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "fifo")
-	fifoWithReleasedReaders(t, fifo)
-	err := commitWithNameSwappedDuringRename(t, func(name string) {
-		if err := os.Symlink(fifo, name); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if err == nil || err.Error() != "injected rename failure" {
-		t.Fatalf("Commit = %v, want the rename failure", err)
-	}
+	fifo := makeFIFO(t)
+	commitWithNameSwappedDuringRename(t, func(name string) error { return os.Symlink(fifo, name) })
 }
