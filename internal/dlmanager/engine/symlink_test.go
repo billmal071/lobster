@@ -478,7 +478,7 @@ func TestHTTPResumeRefusesPartialContentFromAnotherOffset(t *testing.T) {
 }
 
 func TestHTTPResumeAppendsPartialContentFromItsOffset(t *testing.T) {
-	for _, contentRange := range []string{"bytes 10-13/14", "bytes 10-13/*", ""} {
+	for _, contentRange := range []string{"bytes 10-13/14", "bytes 10-13/*", "Bytes 10-13/14", ""} {
 		srv := partialContentServer(t, contentRange, "tail")
 		out := filepath.Join(t.TempDir(), "out.mkv")
 		if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {

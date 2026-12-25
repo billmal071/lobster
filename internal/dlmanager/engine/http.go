@@ -169,8 +169,8 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 // rangeStartsAt reports whether a Content-Range value is a byte range that
 // starts at offset.
 func rangeStartsAt(contentRange string, offset int64) bool {
-	rest, isBytes := strings.CutPrefix(contentRange, "bytes ")
+	unit, rest, _ := strings.Cut(contentRange, " ")
 	first, _, _ := strings.Cut(rest, "-")
 	start, err := strconv.ParseInt(first, 10, 64)
-	return isBytes && err == nil && start == offset
+	return strings.EqualFold(unit, "bytes") && err == nil && start == offset
 }
