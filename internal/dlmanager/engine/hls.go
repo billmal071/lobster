@@ -213,9 +213,9 @@ func isStagedSegment(partsDir string, idx int) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts(\.\d+\.tmp)?$`)
+var stagedFileName = regexp.MustCompile(`^(seg_\d{5,}\.ts(\.\d+\.tmp)?|concat(-\d+)?\.txt)$`)
 
-// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named concat.txt or like a segment or a segment's temporary file that are regular files or symlinks, never directories, and then partsDir when that leaves it empty. It finds and removes the entries through one opened handle and touches nothing when that handle is not the directory it checked. Failures go to Logf, apart from a path that is already gone and a directory that is not empty.
+// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named like a segment, a segment's temporary file or a concat list (concat.txt, concat-N.txt) that are regular files or symlinks, never directories, and then partsDir when that leaves it empty. It finds and removes the entries through one opened handle and touches nothing when that handle is not the directory it checked. Failures go to Logf, apart from a path that is already gone and a directory that is not empty.
 func (e *HLSEngine) removeStagedFiles(partsDir string) {
 	info, err := os.Lstat(partsDir)
 	if err != nil {
@@ -253,10 +253,7 @@ func (e *HLSEngine) removeStagedEntries(partsDir string, checked os.FileInfo) bo
 	e.logCleanupFailure(err)
 	for _, entry := range entries {
 		name := entry.Name()
-		if name != "concat.txt" && !segmentFileName.MatchString(name) {
-			continue
-		}
-		if entry.Type().IsRegular() || entry.Type()&os.ModeSymlink != 0 {
+		if stagedFileName.MatchString(name) && (entry.Type().IsRegular() || entry.Type()&os.ModeSymlink != 0) {
 			e.logCleanupFailure(root.Remove(name))
 		}
 	}
@@ -427,16 +424,24 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 		return e.concatDirect(partsDir, outputPath, totalSegments)
 	}
 
-	concatPath := filepath.Join(partsDir, "concat.txt")
 	var lines []string
 	for i := 0; i < totalSegments; i++ {
 		lines = append(lines, "file '"+fmt.Sprintf("seg_%05d.ts", i)+"'")
 	}
-	if err := os.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+	concatFile, err := os.CreateTemp(partsDir, "concat-*.txt")
+	if err != nil {
+		return fmt.Errorf("creating concat file: %w", err)
+	}
+	defer os.Remove(concatFile.Name())
+	_, err = concatFile.WriteString(strings.Join(lines, "\n") + "\n")
+	if closeErr := concatFile.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return fmt.Errorf("writing concat file: %w", err)
 	}
 
-	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", concatPath}
+	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", filepath.Base(concatFile.Name())}
 
 	if e.SubtitleURL != "" {
 		args = append(args, "-i", e.SubtitleURL, "-c:v", "copy", "-c:a", "copy", "-c:s", "srt",

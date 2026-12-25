@@ -189,3 +189,104 @@ func TestHLSDownloadReplacesASegmentNamedSymlinkWithoutWritingToItsTarget(t *tes
 	assertContent(t, out, strings.Repeat("FAKE_TS_SEGMENT_DATA_1234567890", 3))
 	assertGone(t, partsDir)
 }
+
+type fakeFFmpeg struct {
+	argvPath, listPath string
+}
+
+func installFakeFFmpeg(t *testing.T) fakeFFmpeg {
+	t.Helper()
+	dir := t.TempDir()
+	fake := fakeFFmpeg{argvPath: filepath.Join(dir, "argv"), listPath: filepath.Join(dir, "list")}
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do printf '%s\\0' \"$a\"; done > '" + fake.argvPath + "'\n" +
+		"prev=\n" +
+		"for a in \"$@\"; do\n" +
+		"  if [ \"$prev\" = -i ] && [ ! -e '" + fake.listPath + "' ]; then cat \"$a\" > '" + fake.listPath + "' || exit 1; fi\n" +
+		"  prev=\"$a\"\n" +
+		"done\n" +
+		"[ -z \"$FAKE_FFMPEG_FAILS\" ] || exit 1\n" +
+		"printf muxed > \"$prev\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatalf("writing fake ffmpeg: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return fake
+}
+
+func (f fakeFFmpeg) inputs(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(f.argvPath)
+	if err != nil {
+		t.Fatalf("fake ffmpeg was never run: %v", err)
+	}
+	argv := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	var inputs []string
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-i" {
+			inputs = append(inputs, argv[i+1])
+		}
+	}
+	return inputs
+}
+
+func TestHLSSubtitleMuxGivesFFmpegItsOwnConcatListBesideAForeignConcatTxt(t *testing.T) {
+	fake := installFakeFFmpeg(t)
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	partsDir := StagingDir(out)
+	foreignDir := filepath.Join(partsDir, "concat.txt")
+	if err := os.MkdirAll(foreignDir, 0o755); err != nil {
+		t.Fatalf("creating foreign directory: %v", err)
+	}
+
+	const subtitleURL = "https://subs.example/en.vtt"
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond, SubtitleURL: subtitleURL}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	assertContent(t, out, "muxed")
+	assertContent(t, fake.listPath, "file 'seg_00000.ts'\nfile 'seg_00001.ts'\nfile 'seg_00002.ts'\n")
+	inputs := fake.inputs(t)
+	if len(inputs) != 2 || inputs[1] != subtitleURL {
+		t.Fatalf("ffmpeg inputs = %q, want the concat list then %q", inputs, subtitleURL)
+	}
+	if matched, _ := filepath.Match("concat-*.txt", inputs[0]); !matched {
+		t.Errorf("concat list passed as %q, want a bare concat-*.txt name", inputs[0])
+	}
+	entries, err := os.ReadDir(partsDir)
+	if err != nil {
+		t.Fatalf("reading staging directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "concat.txt" || !entries[0].IsDir() {
+		t.Errorf("staging directory holds %v, want only the foreign concat.txt directory", entries)
+	}
+}
+
+func TestHLSSubtitleMuxFailureLeavesSegmentsButNoConcatList(t *testing.T) {
+	installFakeFFmpeg(t)
+	t.Setenv("FAKE_FFMPEG_FAILS", "1")
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond, SubtitleURL: "https://subs.example/en.vtt"}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+		t.Fatal("download succeeded although ffmpeg failed")
+	}
+
+	entries, err := os.ReadDir(StagingDir(out))
+	if err != nil {
+		t.Fatalf("reading staging directory: %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if got, want := strings.Join(names, " "), "seg_00000.ts seg_00001.ts seg_00002.ts"; got != want {
+		t.Errorf("staging directory holds %q, want %q", got, want)
+	}
+}

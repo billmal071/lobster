@@ -686,3 +686,26 @@ func TestHLSDownloadRemovesTemporarySegmentFilesLeftByAnEarlierRun(t *testing.T)
 		t.Errorf("staging directory left behind: stat err = %v", err)
 	}
 }
+
+func TestHLSDownloadRemovesAConcatListLeftByAnEarlierRun(t *testing.T) {
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	partsDir := StagingDir(out)
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatalf("creating staging directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(partsDir, "concat-123456.txt"), []byte("file 'seg_00000.ts'\n"), 0o644); err != nil {
+		t.Fatalf("writing leftover concat list: %v", err)
+	}
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	if _, err := os.Stat(partsDir); !os.IsNotExist(err) {
+		t.Errorf("staging directory left behind: stat err = %v", err)
+	}
+}
