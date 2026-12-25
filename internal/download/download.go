@@ -271,9 +271,13 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 
 // downloadRemainder downloads the stream from resumeFromSec on into a stage,
 // joins it to base and replaces outputPath with the result. base is not
-// modified.
+// modified, and neither stage is readable by anyone base is not readable by.
 func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) error {
-	rest, err := safefile.Begin(outputPath, 0o666)
+	perm, err := safefile.NoWiderThan(0o666, base)
+	if err != nil {
+		return fmt.Errorf("reading the earlier partial: %w", err)
+	}
+	rest, err := safefile.Begin(outputPath, perm)
 	if err != nil {
 		return fmt.Errorf("creating download target: %w", err)
 	}
@@ -284,7 +288,7 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 	if err := runFFmpeg(ffmpegPath, rest, stream, title, subFile, resumeFromSec); err != nil {
 		return err
 	}
-	if err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name()); err != nil {
+	if err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name(), perm); err != nil {
 		return fmt.Errorf("concatenating resume parts: %w", err)
 	}
 	return nil
@@ -361,8 +365,8 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 }
 
 // concatMKVFiles joins first and second with ffmpeg's concat demuxer into a
-// stage and replaces dest with the result.
-func concatMKVFiles(ffmpegPath, dest, first, second string) error {
+// stage created with perm and replaces dest with the result.
+func concatMKVFiles(ffmpegPath, dest, first, second string, perm os.FileMode) error {
 	concatList := dest + ".concat.txt"
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", first, second)
 	if err := safefile.WriteFile(concatList, []byte(content), 0o644); err != nil {
@@ -370,7 +374,7 @@ func concatMKVFiles(ffmpegPath, dest, first, second string) error {
 	}
 	defer os.Remove(concatList)
 
-	merged, err := safefile.Begin(dest, 0o666)
+	merged, err := safefile.Begin(dest, perm)
 	if err != nil {
 		return fmt.Errorf("creating concat output: %w", err)
 	}

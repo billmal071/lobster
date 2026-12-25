@@ -596,3 +596,9 @@ func TestKeepAfterAbortDoesNothing(t *testing.T) {
 	}
 	assertOnly(t, dir)
 }
+
+func TestNoWiderThanFailsForAMissingFile(t *testing.T) {
+	if _, err := NoWiderThan(0o666, filepath.Join(t.TempDir(), "nope")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+}

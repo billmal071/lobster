@@ -823,3 +823,50 @@ func TestRunFFmpegDownloadKeepsTheRemainderOfAPrivateOutputPrivate(t *testing.T)
 		t.Fatalf("stage modes = %o, want the remainder and the join both 600", modes)
 	}
 }
+
+func TestRunFFmpegDownloadKeepsTheResultNoWiderThanAPrivatePartWithNoOutput(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_PART_DURATION", "12")
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "Film.mkv")
+	if err := os.WriteFile(output+".part", []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := childPath
+	var modes []os.FileMode
+	childPath = func(s *safefile.Stage, cmd *exec.Cmd) (string, error) {
+		fi, err := s.File().Stat()
+		if err != nil {
+			t.Error(err)
+			return prev(s, cmd)
+		}
+		modes = append(modes, fi.Mode().Perm())
+		return prev(s, cmd)
+	}
+	t.Cleanup(func() { childPath = prev })
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 2 || modes[0] != 0o600 || modes[1] != 0o600 {
+		t.Fatalf("stage modes = %o, want the remainder and the join both 600", modes)
+	}
+	assertContent(t, output, "merged")
+	assertMode(t, output, 0o600)
+}
+
+func TestDownloadRemainderFailsBeforeFFmpegWhenItsBaseIsGone(t *testing.T) {
+	tools := installFakeTools(t)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "Film.mkv")
+
+	err := downloadRemainder(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output, output+".part", 30)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+	if n := len(tools.calls(t)); n != 0 {
+		t.Fatalf("ffmpeg ran %d times without a base to join", n)
+	}
+	assertOnly(t, dir)
+}

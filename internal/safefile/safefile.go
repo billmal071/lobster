@@ -106,6 +106,16 @@ func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
 	return s, size, nil
 }
 
+// NoWiderThan returns perm without the permission bits the file at name
+// lacks. On Windows it returns perm.
+func NoWiderThan(perm os.FileMode, name string) (os.FileMode, error) {
+	fi, err := os.Lstat(name)
+	if err != nil {
+		return 0, err
+	}
+	return createMode(perm, fi), nil
+}
+
 func regularOrAbsent(dest string) (os.FileInfo, error) {
 	fi, err := os.Lstat(dest)
 	switch {

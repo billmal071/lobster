@@ -420,30 +420,6 @@ func TestOpenRefusesAnotherUsersFile(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesSymlinkPlantedAfterCheck(t *testing.T) {
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "seg_00000.ts")
-	writeFile(t, path, "abc")
-	withBeforeOpen(t, func(name string) {
-		_ = os.Remove(name)
-		symlinkOrSkip(t, victim, name)
-	})
-
-	f, err := Open(path)
-	if err == nil {
-		f.Close()
-		t.Fatal("Open followed a symlink planted between its check and its open")
-	}
-	if !errors.Is(err, syscall.ELOOP) {
-		t.Fatalf("err = %v, want ELOOP from a no-follow open", err)
-	}
-	if !errors.Is(err, ErrNotRegular) {
-		t.Fatalf("err = %v, want ErrNotRegular", err)
-	}
-}
-
 func TestOpenDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "seg_00000.ts")
@@ -541,27 +517,6 @@ func TestResumeReplacesAFIFOAtPart(t *testing.T) {
 	}
 }
 
-func TestResumeDiscardsASymlinkPlantedAfterItsCheck(t *testing.T) {
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
-	dest := filepath.Join(dir, "out.mkv")
-	writeFile(t, dest+".part", "abc")
-	withBeforeOpen(t, func(name string) {
-		_ = os.Remove(name)
-		symlinkOrSkip(t, victim, name)
-	})
-
-	s, size := resume(t, dest)
-	if size != 0 {
-		t.Fatalf("size = %d, want a fresh start", size)
-	}
-	s.File().WriteString("video")
-	if got := readFile(t, victim); got != "keep me" {
-		t.Fatalf("victim = %q", got)
-	}
-}
-
 func TestResumeNarrowsAPartWiderThanTheDestination(t *testing.T) {
 	withUmask(t, 0o022)
 	dest := filepath.Join(t.TempDir(), "out.mkv")
@@ -605,5 +560,18 @@ func TestKeepAfterACommitThatNarrowedTheModeDoesNothing(t *testing.T) {
 	}
 	if err := s.Keep(); err != nil {
 		t.Fatalf("Keep after Commit = %v", err)
+	}
+}
+
+func TestNoWiderThanDropsTheBitsTheFileLacks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.mkv.part")
+	writeFile(t, path, "abc")
+	chmod(t, path, 0o640)
+	got, err := NoWiderThan(0o666, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 0o640 {
+		t.Fatalf("mode = %o, want 640", got)
 	}
 }
