@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"lobster/internal/httputil"
+	"lobster/internal/lang"
 	"lobster/internal/media"
 )
 
@@ -534,43 +535,46 @@ func (o *OpenSubtitlesClient) doRequest(method, reqURL string, payload []byte, b
 	return io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 }
 
-// mapLanguageCode maps common language names to ISO 639-1 codes.
-func mapLanguageCode(lang string) string {
-	codes := map[string]string{
-		"english":    "en",
-		"spanish":    "es",
-		"french":     "fr",
-		"german":     "de",
-		"italian":    "it",
-		"portuguese": "pt",
-		"russian":    "ru",
-		"japanese":   "ja",
-		"korean":     "ko",
-		"chinese":    "zh",
-		"arabic":     "ar",
-		"turkish":    "tr",
-		"dutch":      "nl",
-		"polish":     "pl",
-		"swedish":    "sv",
-		"norwegian":  "no",
-		"danish":     "da",
-		"finnish":    "fi",
-		"greek":      "el",
-		"czech":      "cs",
-		"romanian":   "ro",
-		"hungarian":  "hu",
-		"hebrew":     "he",
-		"thai":       "th",
-		"indonesian": "id",
-		"vietnamese": "vi",
-		"hindi":      "hi",
-	}
+var openSubtitlesCodes = map[string]string{
+	"english":    "en",
+	"spanish":    "es",
+	"french":     "fr",
+	"german":     "de",
+	"italian":    "it",
+	"portuguese": "pt",
+	"russian":    "ru",
+	"japanese":   "ja",
+	"korean":     "ko",
+	"chinese":    "zh",
+	"arabic":     "ar",
+	"turkish":    "tr",
+	"dutch":      "nl",
+	"polish":     "pl",
+	"swedish":    "sv",
+	"norwegian":  "no",
+	"danish":     "da",
+	"finnish":    "fi",
+	"greek":      "el",
+	"czech":      "cs",
+	"romanian":   "ro",
+	"hungarian":  "hu",
+	"hebrew":     "he",
+	"thai":       "th",
+	"indonesian": "id",
+	"vietnamese": "vi",
+	"hindi":      "hi",
+}
 
-	if code, ok := codes[strings.ToLower(lang)]; ok {
+// mapLanguageCode returns the two-letter code for a language name or code, passes an unknown two-letter code through, and returns "en" otherwise.
+func mapLanguageCode(pref string) string {
+	name := lang.Canonical(pref)
+	if code, ok := openSubtitlesCodes[name]; ok {
 		return code
 	}
-	if len(lang) == 2 {
-		return strings.ToLower(lang)
+	for _, a := range lang.Aliases(name) {
+		if len(a) == 2 {
+			return a
+		}
 	}
 	return "en"
 }

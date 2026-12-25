@@ -1,6 +1,9 @@
 package lang
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCanonicalResolvesISOCodes(t *testing.T) {
 	for in, want := range map[string]string{
@@ -94,6 +97,33 @@ func TestMatchesBothISO6392Variants(t *testing.T) {
 		for _, tag := range tags {
 			if !Matches(tag, pref) {
 				t.Errorf("Matches(%q, %q) = false; both ISO 639-2 variants must match", tag, pref)
+			}
+		}
+	}
+}
+
+func TestSubtitleSearchLanguagesHaveTheirISOCodes(t *testing.T) {
+	for name, want := range map[string][]string{
+		"swedish":    {"swe", "sv", "swedish"},
+		"norwegian":  {"nor", "nob", "nno", "no", "nb", "nn", "norwegian"},
+		"danish":     {"dan", "da", "danish"},
+		"finnish":    {"fin", "fi", "finnish"},
+		"greek":      {"gre", "ell", "el", "greek"},
+		"czech":      {"cze", "ces", "cs", "czech"},
+		"romanian":   {"rum", "ron", "ro", "romanian"},
+		"hungarian":  {"hun", "hu", "hungarian"},
+		"hebrew":     {"heb", "he", "hebrew"},
+		"thai":       {"tha", "th", "thai"},
+		"indonesian": {"ind", "id", "indonesian"},
+		"vietnamese": {"vie", "vi", "vietnamese"},
+	} {
+		got := Aliases(name)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("Aliases(%q) = %v, want %v", name, got, want)
+		}
+		for _, code := range want {
+			if c := Canonical(code); c != name {
+				t.Errorf("Canonical(%q) = %q, want %q", code, c, name)
 			}
 		}
 	}
