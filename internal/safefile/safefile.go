@@ -41,6 +41,8 @@ var randSuffix = func() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+var renameFile = os.Rename
+
 const maxNameBytes = 255
 
 // Stage is a file being written beside the destination it will replace.
@@ -317,6 +319,7 @@ func (s *Stage) Commit() error {
 	BeforeCommit(s.name, s.dest)
 	if err := s.publish(); err != nil {
 		if s.kept && !errors.Is(err, ErrChanged) {
+			s.restoreWorkingMode()
 			s.Keep()
 		} else {
 			s.Abort()
@@ -344,18 +347,14 @@ func (s *Stage) publish() error {
 	case !dest.Mode().IsRegular():
 		return &os.PathError{Op: "commit", Path: s.dest, Err: ErrNotRegular}
 	}
-	if err := s.chmod(publishMode(s.mode, s.id, dest)); err != nil {
+	s.mode = publishMode(s.mode, s.id, dest)
+	if err := s.chmod(s.mode); err != nil {
 		return err
 	}
-	if closeBeforeRename {
-		if err := s.close(); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(s.name, s.dest); err != nil {
+	if err := s.close(); err != nil {
 		return err
 	}
-	return s.close()
+	return renameFile(s.name, s.dest)
 }
 
 // Abort removes the stage. It does nothing after Commit, Keep or Abort.

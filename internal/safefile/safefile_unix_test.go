@@ -660,3 +660,57 @@ func TestBeginAtNarrowsLikeBegin(t *testing.T) {
 		t.Fatalf("stage mode = %o, want 600", got)
 	}
 }
+
+func TestAPartKeptAfterAFailedRenameKeepsTheNarrowingOfItsCommit(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root renames inside a read-only directory")
+	}
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	s, _ := resume(t, dest)
+	s.File().WriteString("finished")
+	chmod(t, dest, 0o600)
+	chmod(t, dir, 0o555)
+	err := s.Commit()
+	chmod(t, dir, 0o755)
+	if err == nil {
+		t.Fatal("Commit succeeded in a read-only directory")
+	}
+	assertMode(t, dest+".part", 0o600)
+}
+
+func TestAFailedRenameDoesNotChangeTheModeOfAFileSwappedInAtThePartName(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root renames inside a read-only directory")
+	}
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	other := filepath.Join(t.TempDir(), "other")
+	writeFile(t, other, "another file")
+	chmod(t, other, 0o400)
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+	s, _ := resume(t, dest)
+	prev := BeforeCommit
+	BeforeCommit = func(stage, _ string) {}
+	t.Cleanup(func() { BeforeCommit = prev })
+	realRename := renameFile
+	renameFile = func(from, to string) error {
+		if err := os.Remove(from); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(other, from); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("injected rename failure")
+	}
+	t.Cleanup(func() { renameFile = realRename })
+
+	if err := s.Commit(); err == nil {
+		t.Fatal("Commit succeeded with a failing rename")
+	}
+	assertMode(t, other, 0o400)
+}

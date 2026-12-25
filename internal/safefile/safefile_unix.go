@@ -37,8 +37,6 @@ func devFDNames(f *os.File) bool {
 
 const existingNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
-const closeBeforeRename = false
-
 func refuseSymlink(err error) error {
 	if errors.Is(err, syscall.ELOOP) {
 		return fmt.Errorf("%w: %w", ErrNotRegular, err)
@@ -87,4 +85,20 @@ func (s *Stage) chmod(mode os.FileMode) error {
 	}
 	s.current = mode
 	return nil
+}
+
+// restoreWorkingMode puts a stage back to its working mode through a
+// no-follow open of its name, which must give the stage's own file.
+func (s *Stage) restoreWorkingMode() {
+	f, err := os.OpenFile(s.name, os.O_RDONLY|existingNoFollow, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !os.SameFile(s.id, fi) {
+		return
+	}
+	if f.Chmod(s.working()) == nil {
+		s.current = s.working()
+	}
 }
