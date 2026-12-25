@@ -1,47 +1,71 @@
 package tbcpl
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 )
 
 //go:embed snapshot.json
 var snapshotJSON []byte
 
+var bases = []string{"https://tbcpl.lol"}
+
+const (
+	globalPath    = "/links.json"
+	regionPathFmt = "/Region-Links/links.%s.json"
+	maxListBytes  = 1 << 20
+	maxCacheAge   = 30 * 24 * time.Hour
+)
+
 var (
-	baseURL      = "https://tbcpl.lol/links.json"
-	regionURLFmt = "https://tbcpl.lol/Region-Links/links.%s.json"
+	regionCode   = regexp.MustCompile(`^[A-Z]{1,32}$`)
+	errBadRegion = errors.New("not a region code (A-Z, at most 32 letters)")
 )
 
 // Client loads the TBCPL catalog with a disk cache and embedded fallback.
 type Client struct {
 	cachePath string
+	openCache func(string) (fs.File, error)
 	ttl       time.Duration
 	http      *http.Client
 	log       func(string, ...any)
+	warn      func(string, ...any)
 }
 
-// NewClient builds a catalog client. log may be nil.
-func NewClient(cachePath string, ttl time.Duration, log func(string, ...any)) *Client {
+// NewClient builds a catalog client. log and warn may be nil.
+func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...any)) *Client {
 	if log == nil {
 		log = func(string, ...any) {}
 	}
+	if warn == nil {
+		warn = func(string, ...any) {}
+	}
 	return &Client{
 		cachePath: cachePath,
+		openCache: func(name string) (fs.File, error) { return os.Open(name) },
 		ttl:       ttl,
 		http:      &http.Client{Timeout: 8 * time.Second},
 		log:       log,
+		warn:      warn,
 	}
 }
 
 // Load returns a non-nil catalog, preferring fresh cache, then network,
-// then stale cache, then the embedded snapshot. It never returns nil.
+// then a stale cache up to maxCacheAge old, then the embedded snapshot. It
+// never returns nil. A cache older than maxCacheAge, or one that names no
+// sites, is passed over for the snapshot with one warning, and recorded in the
+// snapshot's DroppedCache.
 //
 // The disk cache holds the global catalog only: cl.cachePath is a single file,
 // so caching a region-specific list there would let a later Load of a different
@@ -51,67 +75,88 @@ func NewClient(cachePath string, ttl time.Duration, log func(string, ...any)) *C
 func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 	useCache := region == ""
 
-	// 1. Fresh cache (global only).
 	if useCache {
 		if data, ok := cl.readCacheIfFresh(); ok {
-			if c, err := Parse(data); err == nil {
+			if c, err := parseList(data); err == nil {
 				return c
 			}
 		}
 	}
-	// 2. Network.
-	if data, err := cl.fetch(ctx, region); err == nil {
-		if c, err := Parse(data); err == nil {
-			if useCache {
-				cl.writeCache(data)
-			}
-			return c
+	data, c, err := cl.fetch(ctx, region)
+	if err == nil {
+		if useCache {
+			cl.writeCache(data)
 		}
-	} else {
-		cl.log("tbcpl: fetch failed, falling back: %v", err)
+		return c
 	}
-	// 3. Stale cache (global only).
+	cl.log("tbcpl: fetch failed, falling back: %v", err)
+	var dropped *DroppedCache
 	if useCache {
-		if data, err := os.ReadFile(cl.cachePath); err == nil {
-			if c, err := Parse(data); err == nil {
+		if c, age, ok := cl.readStaleCache(); ok {
+			if len(c.Sites) > 0 && age <= maxCacheAge {
 				cl.log("tbcpl: using stale cache")
 				return c
 			}
+			dropped = &DroppedCache{AgeDays: int(age / (24 * time.Hour)), NoSites: len(c.Sites) == 0, Err: err.Error()}
+			if dropped.NoSites {
+				cl.warn("TBCPL cache names no sites; refresh failed: %v; using the built-in list", err)
+			} else {
+				cl.warn("TBCPL list is %d days old; refresh failed: %v; using the built-in list", dropped.AgeDays, err)
+			}
 		}
 	}
-	// 4. Embedded snapshot.
 	cl.log("tbcpl: using embedded snapshot")
-	c, _ := Parse(snapshotJSON)
+	c, _ = Parse(snapshotJSON)
 	if c == nil {
 		c = &Catalog{}
 	}
+	c.DroppedCache = dropped
 	return c
 }
 
 // LoadMerged loads the global catalog and, if region is non-empty, overlays the
-// region file (union by URL). Always returns a non-nil catalog.
+// region file (union by exact URL). A region disable turns off every entry
+// siteKey treats as the same site; a global disable turns off the region
+// entries it matches that way, and leaves other global entries as listed.
+// Always returns a non-nil catalog.
 func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 	global := cl.Load(ctx, "")
 	if region == "" {
 		return global
 	}
-	data, err := cl.fetch(ctx, region)
+	_, regionCat, err := cl.fetch(ctx, region)
+	if errors.Is(err, errBadRegion) {
+		cl.warn("tbcpl_region %q is %v; using the global list", region, err)
+		return global
+	}
 	if err != nil {
 		cl.log("tbcpl: region %q fetch failed: %v", region, err)
 		return global
 	}
-	regionCat, err := Parse(data)
-	if err != nil {
-		cl.log("tbcpl: region %q parse failed: %v", region, err)
-		return global
+	disabled := map[string]bool{}
+	for _, s := range regionCat.Sites {
+		if !s.Enabled {
+			disabled[siteKey(s.URL)] = true
+		}
 	}
 	seen := make(map[string]bool, len(global.Sites))
+	merged := &Catalog{
+		Sites:        make([]Site, 0, len(global.Sites)+len(regionCat.Sites)),
+		DroppedCache: global.DroppedCache,
+	}
+	globalDisabled := map[string]bool{}
 	for _, s := range global.Sites {
 		seen[s.URL] = true
+		if !s.Enabled {
+			globalDisabled[siteKey(s.URL)] = true
+		}
+		s.Enabled = s.Enabled && !disabled[siteKey(s.URL)]
+		merged.Sites = append(merged.Sites, s)
 	}
-	merged := &Catalog{Sites: global.Sites}
 	for _, s := range regionCat.Sites {
 		if !seen[s.URL] {
+			key := siteKey(s.URL)
+			s.Enabled = s.Enabled && !disabled[key] && !globalDisabled[key]
 			merged.Sites = append(merged.Sites, s)
 			seen[s.URL] = true
 		}
@@ -120,15 +165,58 @@ func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 }
 
 func (cl *Client) readCacheIfFresh() ([]byte, bool) {
-	fi, err := os.Stat(cl.cachePath)
-	if err != nil || time.Since(fi.ModTime()) > cl.ttl {
-		return nil, false
-	}
-	data, err := os.ReadFile(cl.cachePath)
-	if err != nil {
+	data, modTime, ok := cl.readCache()
+	if !ok || time.Since(modTime) > cl.ttl {
 		return nil, false
 	}
 	return data, true
+}
+
+func (cl *Client) readStaleCache() (*Catalog, time.Duration, bool) {
+	data, modTime, ok := cl.readCache()
+	if !ok {
+		return nil, 0, false
+	}
+	c, err := Parse(data)
+	if err != nil {
+		return nil, 0, false
+	}
+	return c, time.Since(modTime), true
+}
+
+func (cl *Client) readCache() ([]byte, time.Time, bool) {
+	for range 2 {
+		data, modTime, consistent, err := cl.readCacheOnce()
+		if err != nil {
+			return nil, time.Time{}, false
+		}
+		if consistent {
+			return data, modTime, true
+		}
+	}
+	return nil, time.Time{}, false
+}
+
+func (cl *Client) readCacheOnce() (data []byte, modTime time.Time, consistent bool, err error) {
+	f, err := cl.openCache(cl.cachePath)
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	consistent = before.ModTime().Equal(after.ModTime()) && before.Size() == after.Size()
+	return data, after.ModTime(), consistent, nil
 }
 
 // writeCache stores data at the cache path, creating its directory; a failure is logged and otherwise ignored.
@@ -142,11 +230,33 @@ func (cl *Client) writeCache(data []byte) {
 	}
 }
 
-func (cl *Client) fetch(ctx context.Context, region string) ([]byte, error) {
-	url := baseURL
+func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, error) {
+	path := globalPath
 	if region != "" {
-		url = regionURL(region)
+		if !regionCode.MatchString(region) {
+			return nil, nil, errBadRegion
+		}
+		path = fmt.Sprintf(regionPathFmt, region)
 	}
+	ctx, cancel := context.WithTimeout(ctx, cl.http.Timeout)
+	defer cancel()
+	var failures []string
+	for _, base := range bases {
+		url := base + path
+		data, err := cl.get(ctx, url)
+		if err == nil {
+			c, perr := parseList(data)
+			if perr == nil {
+				return data, c, nil
+			}
+			err = fmt.Errorf("%s: %w", url, perr)
+		}
+		failures = append(failures, err.Error())
+	}
+	return nil, nil, errors.New(strings.Join(failures, "; "))
+}
+
+func (cl *Client) get(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -157,11 +267,40 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tbcpl: http %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s: http %d", url, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if isHTMLContentType(resp.Header.Get("Content-Type")) {
+		return nil, fmt.Errorf("%s: got an HTML page, not a JSON list", url)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxListBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", url, err)
+	}
+	if len(data) > maxListBytes {
+		return nil, fmt.Errorf("%s: list is larger than %d bytes", url, maxListBytes)
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
+		return nil, fmt.Errorf("%s: got an HTML page, not a JSON list", url)
+	}
+	return data, nil
 }
 
-func regionURL(region string) string {
-	return fmt.Sprintf(regionURLFmt, region)
+func isHTMLContentType(header string) bool {
+	mediaType, _, _ := strings.Cut(header, ";")
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/html", "application/xhtml+xml":
+		return true
+	}
+	return false
+}
+
+func parseList(data []byte) (*Catalog, error) {
+	c, err := Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.Sites) == 0 {
+		return nil, errors.New("list names no sites")
+	}
+	return c, nil
 }

@@ -292,7 +292,7 @@ func playRun(cmd *cobra.Command, args []string) error {
 	}
 
 	if flagDetach && !flagSupervised {
-		return playDetached(cmd, r)
+		return playDetached(cmd, r, nil)
 	}
 
 	if sel.Provider == "" {

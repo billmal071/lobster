@@ -44,6 +44,8 @@ func signalDetachPlaybackMode(browser bool) error {
 	return os.WriteFile(path, []byte(mode), 0o600)
 }
 
+const staleLiveRefFormat = "%q is an outdated live ref that does not identify its playlist; run 'lobster channels --search <name>' (or --category <name>) to get a fresh ref"
+
 // playLiveRef plays a live channel ref.
 //
 // It never enters resolveAndPlay. That path re-searches by title on every
@@ -76,6 +78,13 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 		return emitErr("unsupported", exitUsage,
 			"--download is not supported for live channels")
 	}
+	if r.SrcKey == "" && sourceKey("") != "" {
+		exit := exitUsage
+		if flagSupervised {
+			exit = exitStaleLiveRef
+		}
+		return emitErr("bad_ref", exit, staleLiveRefFormat, r.Title)
+	}
 	// The sources are discovered before the --detach fork. Discovering them
 	// is cheap beside loading them (config, plus a TBCPL catalog fetch that
 	// is usually a warm cache read), and doing it late is wrong: with no live
@@ -97,7 +106,7 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 
 	sources := agentLiveSources(ctx)
 	if len(sources) == 0 {
-		return emitErr("not_configured", exitUsage,
+		return emitErrDetail("not_configured", exitUsage, warningsDetail(tbcplOutageWarnings()),
 			"no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed")
 	}
 
@@ -107,7 +116,7 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 	// immediately" contract --detach promises. The !flagSupervised guard
 	// mirrors cmd/play.go:218 — without it the child forks a child of its own.
 	if flagDetach && !flagSupervised {
-		return playDetached(cmd, r)
+		return playDetached(cmd, r, warningsDetail(tbcplOutageWarnings()))
 	}
 
 	p := agentLiveTV(sources)
@@ -219,8 +228,8 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 			"%q could not be matched: its playlist (%s) failed to load; the channel may still exist",
 			r.Title, r.Source)
 	}
-	return provider.Channel{}, emitErr("no_results", exitNoResults,
-		"%q is no longer in your playlists; re-run 'lobster channels' to get a current ref", r.Title)
+	return provider.Channel{}, emitErrDetail("no_results", exitNoResults, warningsDetail(tbcplOutageWarnings()),
+		"%q is no longer in your playlists; run 'lobster channels --search <name>' (or --category <name>) to get a current ref", r.Title)
 }
 
 // refSourceInFailedSources reports whether r's playlist is one of the raw
@@ -231,12 +240,10 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 // its display form coincide, and so cannot distinguish this comparison from a
 // raw-to-raw one.
 //
-// A ref minted before src_key existed carries only the sanitized Source, so
-// that older form is still honoured: it cannot tell two subscriptions on one
-// server apart, but the alternative is telling the user their channel no
-// longer exists when their playlist is merely down. Same-server collisions
-// were the pre-src_key behaviour throughout; refusing to read old refs at all
-// would be a larger regression than the one this narrows.
+// A ref without src_key reaches this only when no ref key can be persisted
+// (playLiveRef refuses it otherwise), so it matches on the sanitized Source:
+// it cannot tell two subscriptions on one server apart, but it is all such an
+// installation can mint.
 func refSourceInFailedSources(failed []string, r playRef) bool {
 	for _, f := range failed {
 		if r.SrcKey != "" {
@@ -264,10 +271,10 @@ func refSourceInFailedSources(failed []string, r playRef) bool {
 //
 // A ref carrying neither key nor source is not narrowed at all, rather than
 // narrowed to channels with no source — consistent with ChannelKey.Source's
-// own empty-means-unset convention. A ref minted before src_key existed still
-// narrows by display Source: weaker (it cannot separate two subscriptions on
-// one server) but strictly better than not narrowing, and it is the exact
-// behaviour those refs were minted under.
+// own empty-means-unset convention. A ref without src_key, which reaches this
+// only when no ref key can be persisted, narrows by display Source: weaker (it
+// cannot separate two subscriptions on one server) but strictly better than
+// not narrowing.
 func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 	if r.SrcKey == "" && r.Source == "" {
 		return chs

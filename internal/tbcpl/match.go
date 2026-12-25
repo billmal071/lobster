@@ -71,6 +71,28 @@ func hostOf(rawURL string) (host, hostname string) {
 	return u.Host, u.Hostname()
 }
 
+// siteKey identifies a site for disable matching: scheme, fragment, host case, the scheme's default port and trailing slashes do not count.
+func siteKey(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return "raw:" + rawURL
+	}
+	host := strings.ToLower(u.Hostname())
+	if port := u.Port(); port != "" && port != defaultPort[u.Scheme] {
+		host = net.JoinHostPort(host, port)
+	}
+	if u.User != nil {
+		host = u.User.String() + "@" + host
+	}
+	key := "site:" + host + strings.TrimRight(u.EscapedPath(), "/")
+	if u.RawQuery != "" {
+		key += "?" + u.RawQuery
+	}
+	return key
+}
+
+var defaultPort = map[string]string{"http": "80", "https": "443"}
+
 // MirrorDomains groups site hosts by the lobster provider they map to.
 func MirrorDomains(sites []Site) map[string][]string {
 	out := map[string][]string{}

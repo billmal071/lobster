@@ -20,7 +20,7 @@ var (
 	flagSupervised bool
 )
 
-const browserHandoffWait = 20 * time.Second
+var browserHandoffWait = 20 * time.Second
 
 // forwardedStringFlags are persistent flags whose value config.Load folds
 // into cfg (root.go's loadConfig) and that must therefore be forwarded to a
@@ -272,7 +272,7 @@ var detachExecutable = os.Executable
 // soon as it looks alive. The child performs an ordinary attached play, so the
 // HLS proxy, torrent server, subtitle temp dir and mpv IPC all behave exactly
 // as they do interactively.
-func playDetached(cmd *cobra.Command, r playRef) error {
+func playDetached(cmd *cobra.Command, r playRef, warnings map[string]any) error {
 	exe, err := detachExecutable()
 	if err != nil {
 		return emitErr("internal", 1, "locating lobster binary: %v", err)
@@ -340,24 +340,34 @@ func playDetached(cmd *cobra.Command, r playRef) error {
 		return emitJSON(browserHandoffPayload(r.Title, lf.Name()))
 	}
 	if !alive {
+		if detachedExitCode(exitErr) == exitStaleLiveRef {
+			return emitErr("bad_ref", exitUsage, staleLiveRefFormat, r.Title)
+		}
 		if detachedExitCode(exitErr) == exitPlayerUnavailable {
-			return emitErr("player_unavailable", exitPlayerUnavailable,
+			return emitErrDetail("player_unavailable", exitPlayerUnavailable, warnings,
 				"the configured player is unavailable; see %s", lf.Name())
 		}
-		return emitErr("providers_failed", exitProvidersFailed,
+		return emitErrDetail("providers_failed", exitProvidersFailed, warnings,
 			"playback exited immediately; see %s", lf.Name())
 	}
 	if mode == "browser" {
-		return emitJSON(browserPendingPayload(c.Process.Pid, r.Title, lf.Name()))
+		return emitJSON(withDetail(browserPendingPayload(c.Process.Pid, r.Title, lf.Name()), warnings))
 	}
 	if modeFile != "" && mode == "" {
 		// The child may still be resolving the channel. Report the live
 		// supervisor as pending; a missing marker later must not prevent the
 		// child from completing the requested playback.
-		return emitJSON(browserResolutionPendingPayload(c.Process.Pid, r.Title, lf.Name()))
+		return emitJSON(withDetail(browserResolutionPendingPayload(c.Process.Pid, r.Title, lf.Name()), warnings))
 	}
 
-	return emitJSON(detachPayload(c.Process.Pid, r.Title, lf.Name()))
+	return emitJSON(withDetail(detachPayload(c.Process.Pid, r.Title, lf.Name()), warnings))
+}
+
+func withDetail(payload, detail map[string]any) map[string]any {
+	for k, v := range detail {
+		payload[k] = v
+	}
+	return payload
 }
 
 func browserPendingPayload(pid int, title, log string) map[string]any {
