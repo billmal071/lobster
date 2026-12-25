@@ -597,12 +597,6 @@ func TestKeepAfterAbortDoesNothing(t *testing.T) {
 	assertOnly(t, dir)
 }
 
-func TestNoWiderThanFailsForAMissingFile(t *testing.T) {
-	if _, err := NoWiderThan(0o666, filepath.Join(t.TempDir(), "nope")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("err = %v, want ErrNotExist", err)
-	}
-}
-
 func TestCommitFailureKeepsAFinishedPart(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "out.mkv")
@@ -719,4 +713,139 @@ func TestCommitRefusesADirectorySwappedInAndRemovesABeginAtStage(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}
 	assertOnly(t, dir, "out.mkv")
+}
+
+func TestAbortLeavesAnotherFileNowAtItsStageName(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	first, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Abort()
+	second.File().WriteString("the other run's join")
+
+	first.Abort()
+
+	if got := readFile(t, dest+".join"); got != "the other run's join" {
+		t.Fatalf("the other stage = %q", got)
+	}
+}
+
+func TestOpenRefusesHardLinkedFile(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	path := filepath.Join(dir, "seg_00000.ts")
+	if err := os.Link(victim, path); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(path)
+	if err == nil {
+		f.Close()
+	}
+	if !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("err = %v, want ErrNotOwned", err)
+	}
+}
+
+func TestResumeRestartsAHardLinkedPartAndLeavesTheOtherLink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, dest+".part"); err != nil {
+		t.Fatal(err)
+	}
+
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	s.File().WriteString("video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestBeginAtFailsForAMissingFileItMustBeNoWiderThan(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	if _, err := BeginAt(dest, ".join", 0o666, filepath.Join(dir, "nope")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+	assertOnly(t, dir)
+}
+
+func TestBeginAtRefusesASymlinkAsTheFileItMustBeNoWiderThan(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	base := filepath.Join(dir, "out.mkv.dpart")
+	symlinkOrSkip(t, victim, base)
+	writeFile(t, filepath.Join(dir, "out.mkv.join"), "leftover")
+	if _, err := BeginAt(filepath.Join(dir, "out.mkv"), ".join", 0o666, base); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv.dpart", "out.mkv.join", "victim")
+}
+
+func TestVerifyReportsAStageWhoseNameWasSwapped(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := BeginAt(dest, ".rest", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if err := s.Verify(); err != nil {
+		t.Fatalf("Verify of an untouched stage = %v", err)
+	}
+	if err := os.Remove(dest + ".rest"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Verify(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Verify with the name gone = %v, want ErrChanged", err)
+	}
+	writeFile(t, dest+".rest", "swapped in")
+	if err := s.Verify(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Verify with another file at the name = %v, want ErrChanged", err)
+	}
+}
+
+func TestWorkNameKeepsShortNamesAndBoundsLongOnes(t *testing.T) {
+	dir := t.TempDir()
+	short := filepath.Join(dir, "out.mkv")
+	if got := WorkName(short, ".dpart"); got != short+".dpart" {
+		t.Fatalf("WorkName = %q, want the plain name", got)
+	}
+	fits := filepath.Join(dir, strings.Repeat("a", 245)+".mkv")
+	if got := WorkName(fits, ".dpart"); got != fits+".dpart" {
+		t.Fatalf("a 255-byte working name was changed to %q", filepath.Base(got))
+	}
+	long := filepath.Join(dir, strings.Repeat("a", 246)+".mkv")
+	other := filepath.Join(dir, strings.Repeat("a", 246)+".mp4")
+	got := WorkName(long, ".dpart")
+	if n := len(filepath.Base(got)); n != 255 {
+		t.Fatalf("bounded name is %d bytes, want 255", n)
+	}
+	if got != WorkName(long, ".dpart") {
+		t.Fatal("WorkName is not the same on every call")
+	}
+	if got == WorkName(other, ".dpart") {
+		t.Fatal("two destinations that differ past the cut share a working name")
+	}
+	if filepath.Dir(got) != dir {
+		t.Fatalf("working name left the directory: %q", got)
+	}
 }

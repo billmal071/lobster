@@ -481,7 +481,7 @@ func TestDownloadResumeRefusesAJoinedStageSwappedBeforeItsRename(t *testing.T) {
 	}
 	assertIntact(t, victim)
 	assertPartialKept(t, partial)
-	assertOnly(t, dir, "Film.mkv", "victim")
+	assertOnly(t, dir, "Film.mkv", "Film.mkv.join.dpart", "victim")
 }
 
 func failChildPathOnCall(t *testing.T, n int) {
@@ -1015,5 +1015,63 @@ func TestDownloadRefusesASymlinkToACompleteVideo(t *testing.T) {
 	}
 	if n := len(tools.calls(t)); n != 0 {
 		t.Fatalf("ffmpeg ran %d times", n)
+	}
+}
+
+func TestDownloadResumeRefusesARemainderSwappedWhileFFmpegRan(t *testing.T) {
+	devfdtest.Require(t)
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	partial := writePartial(t, dir)
+	t.Setenv("FAKE_SWAP", partial+".rest.dpart")
+	t.Setenv("FAKE_VICTIM", victim)
+
+	_, err := Download(testStream(), "Film", dir, "")
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged", err)
+	}
+	if n := len(tools.calls(t)); n != 1 {
+		t.Fatalf("ffmpeg ran %d times, want 1: the swapped remainder was joined or the refusal retried", n)
+	}
+	assertIntact(t, victim)
+	assertPartialKept(t, partial)
+}
+
+func TestDownloadWorksForATitleWhoseWorkingNamesWouldBeTooLong(t *testing.T) {
+	tools := installFakeTools(t)
+	dir := t.TempDir()
+	title := strings.Repeat("a", 246)
+	for _, suffix := range []string{".rest.dpart", ".join.dpart", ".concat.txt"} {
+		leftover := safefile.WorkName(filepath.Join(dir, title+".mkv"), suffix)
+		if err := os.WriteFile(leftover, []byte("left by a killed run"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := Download(testStream(), title, dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(out) != title+".mkv" {
+		t.Skipf("the title was shortened to %d bytes before the download", len(filepath.Base(out)))
+	}
+	assertContent(t, out, "video")
+	assertOnly(t, dir, title+".mkv")
+
+	t.Setenv("FAKE_DURATION", "30")
+	if err := os.WriteFile(out, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Download(testStream(), title, dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, out, "merged")
+	assertOnly(t, dir, title+".mkv")
+	for _, call := range tools.calls(t) {
+		if name := filepath.Base(outputArg(call)); len(name) > 255 {
+			t.Fatalf("ffmpeg was given a %d-byte name", len(name))
+		}
 	}
 }

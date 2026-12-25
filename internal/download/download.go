@@ -246,9 +246,9 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return fmt.Errorf("creating download target: %w", err)
 	}
 	defer part.Abort()
-	os.Remove(outputPath + restSuffix)
-	os.Remove(outputPath + joinSuffix)
-	os.Remove(outputPath + listSuffix)
+	for _, suffix := range []string{restSuffix, joinSuffix, listSuffix} {
+		os.Remove(safefile.WorkName(outputPath, suffix))
+	}
 	partPath := part.File().Name()
 
 	if sec := probeDuration(partPath); sec > 0 {
@@ -283,14 +283,11 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 
 // downloadRemainder downloads the stream from resumeFromSec on into a stage,
 // joins it to base and replaces outputPath with the result. base is not
-// modified. Both stages have fixed names and are created with no permission
-// bit that base lacks.
+// modified. Both stages have fixed names and are kept no wider than base. The
+// join is refused if the remainder's name no longer names the file ffmpeg
+// was given.
 func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) error {
-	perm, err := safefile.NoWiderThan(0o666, base)
-	if err != nil {
-		return fmt.Errorf("reading the earlier partial: %w", err)
-	}
-	rest, err := safefile.BeginAt(outputPath, restSuffix, perm)
+	rest, err := safefile.BeginAt(outputPath, restSuffix, 0o666, base)
 	if err != nil {
 		return fmt.Errorf("creating download target: %w", err)
 	}
@@ -301,7 +298,10 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 	if err := runFFmpeg(ffmpegPath, rest, stream, title, subFile, resumeFromSec); err != nil {
 		return err
 	}
-	if err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name(), perm); err != nil {
+	if err := rest.Verify(); err != nil {
+		return fmt.Errorf("checking the downloaded remainder: %w", err)
+	}
+	if err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name()); err != nil {
 		return fmt.Errorf("concatenating resume parts: %w", err)
 	}
 	return nil
@@ -378,16 +378,16 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 }
 
 // concatMKVFiles joins first and second with ffmpeg's concat demuxer into a
-// stage created with perm and replaces dest with the result.
-func concatMKVFiles(ffmpegPath, dest, first, second string, perm os.FileMode) error {
-	concatList := dest + listSuffix
+// stage kept no wider than first and replaces dest with the result.
+func concatMKVFiles(ffmpegPath, dest, first, second string) error {
+	concatList := safefile.WorkName(dest, listSuffix)
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", first, second)
 	if err := safefile.WriteFile(concatList, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)
 
-	merged, err := safefile.BeginAt(dest, joinSuffix, perm)
+	merged, err := safefile.BeginAt(dest, joinSuffix, 0o666, first)
 	if err != nil {
 		return fmt.Errorf("creating concat output: %w", err)
 	}

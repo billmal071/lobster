@@ -16,14 +16,16 @@ const existingNoFollow = 0
 
 func refuseSymlink(err error) error { return err }
 
-func singleLink(os.FileInfo) bool { return true }
-
 func ownedByCaller(os.FileInfo) bool { return true }
 
-func createMode(perm os.FileMode, _ os.FileInfo) os.FileMode { return perm }
+func createMode(perm os.FileMode, _ []os.FileInfo) os.FileMode { return perm }
 
-func publishMode(mode os.FileMode, _, _ os.FileInfo) os.FileMode { return mode }
+func publishMode(mode os.FileMode, _ os.FileInfo, _ []os.FileInfo) os.FileMode { return mode }
 
 func (s *Stage) chmod(os.FileMode) error { return nil }
 
 func (s *Stage) restoreWorkingMode() {}
+
+func (s *Stage) holdForRollback() {}
+
+func (s *Stage) dropRollback() {}

@@ -371,3 +371,62 @@ func TestHLSSegmentRefusalIsNotRetried(t *testing.T) {
 	}
 	assertVictimIntact(t, victim)
 }
+
+func TestHTTPDownloadKeepsAPartUntilTheServerAcceptsTheRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", []byte("bytes of an earlier run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 2}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+		t.Fatal("Download succeeded against a server that only answers 503")
+	}
+	got, err := os.ReadFile(out + ".part")
+	if err != nil || string(got) != "bytes of an earlier run" {
+		t.Fatalf(".part = %q, %v, want it untouched until a response is accepted", got, err)
+	}
+}
+
+func TestHTTPDownloadRetriesFromTheBytesOfItsOwnAcceptedResponse(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	srv, ranges := cutOffServer(t, data, 4, 1)
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", []byte("stale and longer than the file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ranges(); len(got) != 2 || got[0] != "" || got[1] != "bytes=4-" {
+		t.Fatalf("ranges = %q, want a fresh request then one from byte 4", got)
+	}
+	assertOutput(t, out, string(data))
+}
+
+func TestHTTPDownloadRefusesPartialContentItDidNotAskFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write([]byte("tail"))
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", []byte("bytes of an earlier run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+		t.Fatal("Download appended a partial response to bytes of an earlier run")
+	}
+	got, err := os.ReadFile(out + ".part")
+	if err != nil || string(got) != "bytes of an earlier run" {
+		t.Fatalf(".part = %q, %v, want it untouched", got, err)
+	}
+}

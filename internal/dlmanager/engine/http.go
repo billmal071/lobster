@@ -42,11 +42,7 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 		return fmt.Errorf("opening part file: %w", err)
 	}
 	defer part.Keep()
-	if !resume {
-		if err := part.Truncate(); err != nil {
-			return fmt.Errorf("restarting part file: %w", err)
-		}
-	}
+	fromStart := !resume
 
 	maxRetries := e.MaxRetries
 	if maxRetries <= 0 {
@@ -68,7 +64,9 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 			}
 		}
 
-		lastErr = e.doRequest(ctx, streamURL, part, hdr, progressFn)
+		var accepted bool
+		accepted, lastErr = e.doRequest(ctx, streamURL, part, hdr, progressFn, fromStart)
+		fromStart = fromStart && !accepted
 		if lastErr == nil {
 			if err := part.Commit(); err != nil {
 				return fmt.Errorf("publishing download: %w", err)
@@ -82,18 +80,21 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doRequest makes one request for url, asking for the bytes after those already in part, and appends the body to part. A server that ignores the range restarts part from the beginning.
-func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc) error {
+// doRequest makes one request for url, asking for the bytes after those already in part, or for the whole file when fromStart is set, and appends the body to part. A response with the whole file restarts part from the beginning; part is not changed before a response is accepted, which accepted reports.
+func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc, fromStart bool) (accepted bool, err error) {
 	f := part.File()
 	info, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("reading part file: %w", err)
+		return false, fmt.Errorf("reading part file: %w", err)
 	}
 	offset := info.Size()
+	if fromStart {
+		offset = 0
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		return false, fmt.Errorf("creating request: %w", err)
 	}
 
 	hdr.apply(req)
@@ -103,19 +104,22 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 
 	resp, err := e.Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return false, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 		if err := part.Truncate(); err != nil {
-			return fmt.Errorf("restarting part file: %w", err)
+			return false, fmt.Errorf("restarting part file: %w", err)
 		}
 		offset = 0
 	case http.StatusPartialContent:
+		if fromStart {
+			return false, fmt.Errorf("partial content for a request without a range")
+		}
 	default:
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return false, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 
 	var totalBytes int64
@@ -132,7 +136,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
-				return fmt.Errorf("writing: %w", wErr)
+				return true, fmt.Errorf("writing: %w", wErr)
 			}
 			written += int64(n)
 
@@ -145,7 +149,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 			break
 		}
 		if readErr != nil {
-			return fmt.Errorf("reading: %w", readErr)
+			return true, fmt.Errorf("reading: %w", readErr)
 		}
 	}
 
@@ -154,5 +158,5 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 		progressFn(written, totalBytes)
 	}
 
-	return nil
+	return true, nil
 }

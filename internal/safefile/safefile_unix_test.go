@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"lobster/internal/safefile/devfdtest"
 )
@@ -257,7 +259,7 @@ func TestCommitRefusesAStageSwappedAtItsName(t *testing.T) {
 	if got := readFile(t, victim); got != "keep me" {
 		t.Fatalf("victim = %q", got)
 	}
-	assertOnly(t, dir, "out.mkv", "victim")
+	assertOnly(t, dir, filepath.Base(name), "out.mkv", "victim")
 }
 
 func TestCommitRefusesAStageRemovedFromItsName(t *testing.T) {
@@ -390,23 +392,6 @@ func TestChildPathFallsBackWhenDevFDDoesNotNameTheFile(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesHardLinkedFile(t *testing.T) {
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "seg_00000.ts")
-	if err := os.Link(victim, path); err != nil {
-		t.Fatal(err)
-	}
-	f, err := Open(path)
-	if err == nil {
-		f.Close()
-	}
-	if !errors.Is(err, ErrNotOwned) {
-		t.Fatalf("err = %v, want ErrNotOwned", err)
-	}
-}
-
 func TestOpenReadsAFileReportedAsAnotherUsers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "seg_00000.ts")
 	writeFile(t, path, "segment")
@@ -446,31 +431,6 @@ func TestOpenDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Open blocked opening a FIFO with no writer")
-	}
-}
-
-func TestResumeRestartsAHardLinkedPartAndLeavesTheOtherLink(t *testing.T) {
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
-	dest := filepath.Join(dir, "out.mkv")
-	if err := os.Link(victim, dest+".part"); err != nil {
-		t.Fatal(err)
-	}
-
-	s, size := resume(t, dest)
-	if size != 0 {
-		t.Fatalf("size = %d, want a fresh start", size)
-	}
-	s.File().WriteString("video")
-	if err := s.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, victim); got != "keep me" {
-		t.Fatalf("victim = %q", got)
-	}
-	if got := readFile(t, dest); got != "video" {
-		t.Fatalf("content = %q", got)
 	}
 }
 
@@ -561,19 +521,6 @@ func TestKeepAfterACommitThatNarrowedTheModeDoesNothing(t *testing.T) {
 	}
 }
 
-func TestNoWiderThanDropsTheBitsTheFileLacks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv.part")
-	writeFile(t, path, "abc")
-	chmod(t, path, 0o640)
-	got, err := NoWiderThan(0o666, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != 0o640 {
-		t.Fatalf("mode = %o, want 640", got)
-	}
-}
-
 func TestAKeptPartOfAReadOnlyDestinationStaysResumable(t *testing.T) {
 	withUmask(t, 0o022)
 	dest := filepath.Join(t.TempDir(), "out.mkv")
@@ -630,7 +577,7 @@ func TestAPartWhoseRenameFailedStaysResumable(t *testing.T) {
 	}
 }
 
-func TestCommitRemovesAPartSwappedAtItsName(t *testing.T) {
+func TestCommitLeavesWhatWasSwappedInAtThePartName(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	writeFile(t, victim, "keep me")
@@ -643,7 +590,10 @@ func TestCommitRemovesAPartSwappedAtItsName(t *testing.T) {
 	if err := s.Commit(); !errors.Is(err, ErrChanged) {
 		t.Fatalf("err = %v, want ErrChanged", err)
 	}
-	assertOnly(t, dir, "victim")
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv.part", "victim")
 }
 
 func TestBeginAtNarrowsLikeBegin(t *testing.T) {
@@ -784,4 +734,226 @@ func TestAFailedRenameDoesNotBlockOnAFIFOSwappedInAtThePartName(t *testing.T) {
 func TestAFailedRenameDoesNotFollowASymlinkSwappedInAtThePartName(t *testing.T) {
 	fifo := makeFIFO(t)
 	commitWithNameSwappedDuringRename(t, func(name string) error { return os.Symlink(fifo, name) })
+}
+
+func TestWorkingNamesFitTheNameLimitForLongDestinations(t *testing.T) {
+	names := map[string]string{
+		"249 bytes":      strings.Repeat("a", 245) + ".mkv",
+		"250 bytes":      strings.Repeat("a", 246) + ".mkv",
+		"255 bytes":      strings.Repeat("a", 251) + ".mkv",
+		"250 bytes of é": strings.Repeat("é", 123) + ".mkv",
+		"253 bytes of 日": strings.Repeat("日", 83) + ".mkv",
+	}
+	for label, base := range names {
+		t.Run(label, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, base)
+			first, _, err := ResumeAs(dest, ".dpart", 0o666)
+			if err != nil {
+				t.Fatalf("ResumeAs = %v", err)
+			}
+			first.File().WriteString("abc")
+			if err := first.Keep(); err != nil {
+				t.Fatal(err)
+			}
+			second, size, err := ResumeAs(dest, ".dpart", 0o666)
+			if err != nil || size != 3 {
+				t.Fatalf("second ResumeAs = size %d, %v, want the kept 3 bytes", size, err)
+			}
+			second.Abort()
+
+			for _, suffix := range []string{".rest.dpart", ".join.dpart", ".part"} {
+				s, err := BeginAt(dest, suffix, 0o666)
+				if err != nil {
+					t.Fatalf("BeginAt(%s) = %v", suffix, err)
+				}
+				name := filepath.Base(s.File().Name())
+				if len(name) > 255 || !utf8.ValidString(name) || !strings.HasSuffix(name, suffix) {
+					t.Fatalf("stage name %q (%d bytes)", name, len(name))
+				}
+				s.File().WriteString("video")
+				if err := s.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := WriteFile(WorkName(dest, ".concat.txt"), []byte("x"), 0o644); err != nil {
+				t.Fatalf("WriteFile at the list's working name = %v", err)
+			}
+			if got := readFile(t, dest); got != "video" {
+				t.Fatalf("content = %q", got)
+			}
+		})
+	}
+}
+
+func TestAPartForAWriteOnlyDestinationSurvivesAFailedRename(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root renames inside a read-only directory")
+	}
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o200)
+	s, _ := resume(t, dest)
+	s.File().WriteString("finished")
+	chmod(t, dir, 0o555)
+	err := s.Commit()
+	chmod(t, dir, 0o755)
+	if err == nil {
+		t.Fatal("Commit succeeded in a read-only directory")
+	}
+	assertMode(t, dest+".part", 0o600)
+	if _, size := resume(t, dest); size != int64(len("finished")) {
+		t.Fatalf("size = %d, want the finished download", size)
+	}
+}
+
+func TestBeginAtIsNoWiderThanTheFilesNamed(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "out.mkv.dpart")
+	writeFile(t, base, "abc")
+	chmod(t, base, 0o600)
+	s, err := BeginAt(filepath.Join(dir, "out.mkv"), ".rest", 0o666, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if got := stageMode(t, s); got != 0o600 {
+		t.Fatalf("stage mode = %o, want 600", got)
+	}
+}
+
+func TestBeginAtDropsGroupBitsWhenAFileNamedIsInAnotherGroup(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "out.mkv.dpart")
+	writeFile(t, base, "abc")
+	chmod(t, base, 0o640)
+	stubOwner(t, func(fi os.FileInfo, o *owner) {
+		if fi.Name() == "out.mkv.dpart" {
+			o.gid++
+		}
+	})
+	var modes []os.FileMode
+	realOpen := openNew
+	openNew = func(name string, mode os.FileMode) (*os.File, error) {
+		modes = append(modes, mode)
+		return realOpen(name, mode)
+	}
+	t.Cleanup(func() { openNew = realOpen })
+
+	s, err := BeginAt(filepath.Join(dir, "out.mkv"), ".rest", 0o666, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if got := stageMode(t, s); got != 0o600 {
+		t.Fatalf("stage mode = %o, want 600: the base's group cannot read this one", got)
+	}
+	if len(modes) != 2 || modes[1] != 0o600 {
+		t.Fatalf("created with modes %o, want a second create at 600 before any data", modes)
+	}
+}
+
+func TestCommitNarrowsToAFileNamedThatWasMadeStricterMeanwhile(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "out.mkv.dpart")
+	writeFile(t, base, "abc")
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := BeginAt(dest, ".join", 0o666, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	chmod(t, base, 0o600)
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o600)
+}
+
+func TestCommitDropsGroupBitsWhenAFileNamedChangedGroupMeanwhile(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "out.mkv.dpart")
+	writeFile(t, base, "abc")
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := BeginAt(dest, ".join", 0o666, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	stubOwner(t, func(fi os.FileInfo, o *owner) {
+		if fi.Name() == "out.mkv.dpart" {
+			o.gid++
+		}
+	})
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o604)
+}
+
+func TestCommitKeepsItsModeWhenAFileNamedIsGone(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "out.mkv.dpart")
+	writeFile(t, base, "abc")
+	chmod(t, base, 0o640)
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := BeginAt(dest, ".join", 0o666, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if err := os.Remove(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o640)
+}
+
+func openDescriptors(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skip("no /dev/fd to count descriptors with")
+	}
+	return len(entries)
+}
+
+func TestAFailedCommitLeavesNoDescriptorOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root renames inside a read-only directory")
+	}
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	before := openDescriptors(t)
+	s, _ := resume(t, dest)
+	chmod(t, dir, 0o555)
+	err := s.Commit()
+	chmod(t, dir, 0o755)
+	if err == nil {
+		t.Fatal("Commit succeeded in a read-only directory")
+	}
+	if after := openDescriptors(t); after != before {
+		t.Fatalf("%d descriptors open after the failed Commit, %d before", after, before)
+	}
+}
+
+func TestCommitLeavesNoDescriptorOpen(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	before := openDescriptors(t)
+	s, _ := resume(t, dest)
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if after := openDescriptors(t); after != before {
+		t.Fatalf("%d descriptors open after Commit, %d before", after, before)
+	}
 }

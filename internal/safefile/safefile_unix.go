@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strconv"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 var devFD = "/dev/fd"
@@ -54,24 +56,30 @@ var ownerOf = func(fi os.FileInfo) owner {
 	return owner{uid: st.Uid, gid: st.Gid, links: uint64(st.Nlink)}
 }
 
-func singleLink(fi os.FileInfo) bool { return ownerOf(fi).links == 1 }
+func singleLink(_ *os.File, fi os.FileInfo) bool { return ownerOf(fi).links == 1 }
 
 func ownedByCaller(fi os.FileInfo) bool { return ownerOf(fi).uid == uint32(os.Geteuid()) }
 
-func createMode(perm os.FileMode, old os.FileInfo) os.FileMode {
-	if old == nil {
-		return perm
+func createMode(perm os.FileMode, readers []os.FileInfo) os.FileMode {
+	for _, r := range readers {
+		if r != nil {
+			perm &= r.Mode().Perm()
+		}
 	}
-	return perm & old.Mode().Perm()
+	return perm
 }
 
-func publishMode(mode os.FileMode, stage, dest os.FileInfo) os.FileMode {
-	if dest == nil {
-		return mode
-	}
-	mode &= dest.Mode().Perm()
-	if ownerOf(stage).gid != ownerOf(dest).gid {
-		mode &^= 0o070
+// publishMode returns mode without the bits any of readers lacks, and
+// without group bits when stage is in another group than one of them.
+func publishMode(mode os.FileMode, stage os.FileInfo, readers []os.FileInfo) os.FileMode {
+	for _, r := range readers {
+		if r == nil {
+			continue
+		}
+		mode &= r.Mode().Perm()
+		if ownerOf(stage).gid != ownerOf(r).gid {
+			mode &^= 0o070
+		}
 	}
 	return mode
 }
@@ -87,18 +95,26 @@ func (s *Stage) chmod(mode os.FileMode) error {
 	return nil
 }
 
-// restoreWorkingMode puts a stage back to its working mode through a
-// no-follow open of its name, which must give the stage's own file.
-func (s *Stage) restoreWorkingMode() {
-	f, err := os.OpenFile(s.name, os.O_RDONLY|existingNoFollow, 0)
+// holdForRollback keeps a second descriptor of the stage across the close
+// that precedes the rename, so the working mode can be put back whatever
+// mode the stage was narrowed to.
+func (s *Stage) holdForRollback() {
+	fd, err := unix.FcntlInt(s.f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !os.SameFile(s.id, fi) {
-		return
-	}
-	if f.Chmod(s.working()) == nil {
+	s.rollback = os.NewFile(uintptr(fd), s.name)
+}
+
+func (s *Stage) restoreWorkingMode() {
+	if s.rollback != nil && s.rollback.Chmod(s.working()) == nil {
 		s.current = s.working()
+	}
+}
+
+func (s *Stage) dropRollback() {
+	if s.rollback != nil {
+		s.rollback.Close()
+		s.rollback = nil
 	}
 }

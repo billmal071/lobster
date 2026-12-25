@@ -6,6 +6,7 @@ package safefile
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -47,15 +48,17 @@ const maxNameBytes = 255
 
 // Stage is a file being written beside the destination it will replace.
 type Stage struct {
-	f       *os.File
-	name    string
-	dest    string
-	id      os.FileInfo
-	mode    os.FileMode
-	current os.FileMode
-	kept    bool
-	closed  bool
-	done    bool
+	f        *os.File
+	name     string
+	dest     string
+	id       os.FileInfo
+	mode     os.FileMode
+	current  os.FileMode
+	limits   []string
+	rollback *os.File
+	kept     bool
+	closed   bool
+	done     bool
 }
 
 // Begin creates an empty stage for dest under a random name in dest's
@@ -67,29 +70,71 @@ func Begin(dest string, perm os.FileMode) (*Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return beginNamed(dest, name, perm, false)
+	return beginNamed(dest, name, perm, false, nil)
 }
 
-// BeginAt is Begin with the fixed stage name dest+suffix. Whatever is at
-// that name is unlinked first, never opened, so a stage a killed run left
-// there is replaced.
-func BeginAt(dest, suffix string, perm os.FileMode) (*Stage, error) {
-	return beginNamed(dest, dest+suffix, perm, true)
+// BeginAt is Begin with the fixed stage name WorkName(dest, suffix).
+// Whatever is at that name is unlinked first, never opened, so a stage a
+// killed run left there is replaced. The stage is also kept no wider than
+// each regular file named in noWiderThan, in mode and in group as for dest,
+// when it is created and again at Commit.
+func BeginAt(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*Stage, error) {
+	return beginNamed(dest, WorkName(dest, suffix), perm, true, noWiderThan)
 }
 
-func beginNamed(dest, name string, perm os.FileMode, replace bool) (*Stage, error) {
+func beginNamed(dest, name string, perm os.FileMode, replace bool, limits []string) (*Stage, error) {
 	old, err := regularOrAbsent(dest)
 	if err != nil {
 		return nil, err
 	}
+	readers := []os.FileInfo{old}
+	for _, limit := range limits {
+		fi, err := os.Lstat(limit)
+		if err != nil {
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, &os.PathError{Op: "replace", Path: limit, Err: ErrNotRegular}
+		}
+		readers = append(readers, fi)
+	}
 	if replace {
 		os.Remove(name)
 	}
-	f, err := createNarrow(name, perm, old)
+	f, err := createNarrow(name, perm, readers)
 	if err != nil {
 		return nil, err
 	}
-	return newStage(f, name, dest, perm, old, false)
+	s, err := newStage(f, name, dest, perm, readers, false)
+	if err != nil {
+		return nil, err
+	}
+	s.limits = limits
+	return s, nil
+}
+
+// WorkName returns dest+suffix, the name of a working file beside dest.
+// When that is longer than a file name may be, dest's base is cut short and
+// a hash of the whole base is put before the suffix, so the name is the
+// same on every run.
+func WorkName(dest, suffix string) string {
+	base := filepath.Base(dest)
+	if len(base)+len(suffix) <= maxNameBytes {
+		return dest + suffix
+	}
+	sum := sha256.Sum256([]byte(base))
+	tail := "~" + hex.EncodeToString(sum[:4]) + suffix
+	return filepath.Join(filepath.Dir(dest), cutToBytes(base, maxNameBytes-len(tail))+tail)
+}
+
+func cutToBytes(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	for limit > 0 && !utf8.RuneStart(name[limit]) {
+		limit--
+	}
+	return name[:limit]
 }
 
 // Resume is ResumeAs with the suffix ".part".
@@ -97,7 +142,7 @@ func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
 	return ResumeAs(dest, ".part", perm)
 }
 
-// ResumeAs opens the stage kept at dest+suffix and returns it with its size,
+// ResumeAs opens the stage kept at WorkName(dest, suffix) and returns it with its size,
 // positioned at its end. A file there that is a symlink, not a regular file,
 // hard-linked, not the caller's, or not writable is unlinked by name and
 // replaced with an empty one. Its mode is narrowed as Begin's is, except
@@ -109,17 +154,18 @@ func ResumeAs(dest, suffix string, perm os.FileMode) (*Stage, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	name := dest + suffix
+	name := WorkName(dest, suffix)
+	readers := []os.FileInfo{old}
 	f, err := openOwnOrDiscard(name)
 	if err != nil {
 		return nil, 0, err
 	}
 	if f == nil {
-		if f, err = createNarrow(name, perm, old); err != nil {
+		if f, err = createNarrow(name, perm, readers); err != nil {
 			return nil, 0, err
 		}
 	}
-	s, err := newStage(f, name, dest, perm, old, true)
+	s, err := newStage(f, name, dest, perm, readers, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -129,16 +175,6 @@ func ResumeAs(dest, suffix string, perm os.FileMode) (*Stage, int64, error) {
 		return nil, 0, err
 	}
 	return s, size, nil
-}
-
-// NoWiderThan returns perm without the permission bits the file at name
-// lacks. On Windows it returns perm.
-func NoWiderThan(perm os.FileMode, name string) (os.FileMode, error) {
-	fi, err := os.Lstat(name)
-	if err != nil {
-		return 0, err
-	}
-	return createMode(perm, fi), nil
 }
 
 func regularOrAbsent(dest string) (os.FileInfo, error) {
@@ -160,13 +196,7 @@ func stageName(dest string) (string, error) {
 		return "", err
 	}
 	tail := "." + suffix + ".stage"
-	base := filepath.Base(dest)
-	if limit := maxNameBytes - 1 - len(tail); len(base) > limit {
-		for limit > 0 && !utf8.RuneStart(base[limit]) {
-			limit--
-		}
-		base = base[:limit]
-	}
+	base := cutToBytes(filepath.Base(dest), maxNameBytes-1-len(tail))
 	return filepath.Join(filepath.Dir(dest), "."+base+tail), nil
 }
 
@@ -182,11 +212,12 @@ func createExclusive(name string, mode os.FileMode) (*os.File, error) {
 	return f, err
 }
 
-// createNarrow creates name no wider than old. A file that came out in
-// another group than old's is unlinked and created again without group bits,
-// so no file that will hold data was ever open to that group.
-func createNarrow(name string, perm os.FileMode, old os.FileInfo) (*os.File, error) {
-	f, err := createExclusive(name, createMode(perm, old))
+// createNarrow creates name no wider than each of readers. A file that came
+// out in another group than one of theirs is unlinked and created again
+// without group bits, so no file that will hold data was ever open to that
+// group.
+func createNarrow(name string, perm os.FileMode, readers []os.FileInfo) (*os.File, error) {
+	f, err := createExclusive(name, createMode(perm, readers))
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +228,7 @@ func createNarrow(name string, perm os.FileMode, old os.FileInfo) (*os.File, err
 		return nil, err
 	}
 	created := id.Mode().Perm()
-	narrowed := publishMode(created, id, old)
+	narrowed := publishMode(created, id, readers)
 	if narrowed == created {
 		return f, nil
 	}
@@ -208,7 +239,7 @@ func createNarrow(name string, perm os.FileMode, old os.FileInfo) (*os.File, err
 	return createExclusive(name, narrowed)
 }
 
-func newStage(f *os.File, name, dest string, perm os.FileMode, old os.FileInfo, kept bool) (*Stage, error) {
+func newStage(f *os.File, name, dest string, perm os.FileMode, readers []os.FileInfo, kept bool) (*Stage, error) {
 	id, err := f.Stat()
 	if err != nil {
 		f.Close()
@@ -216,7 +247,7 @@ func newStage(f *os.File, name, dest string, perm os.FileMode, old os.FileInfo, 
 		return nil, err
 	}
 	s := &Stage{f: f, name: name, dest: dest, id: id, current: id.Mode().Perm(), kept: kept}
-	s.mode = publishMode(s.current&createMode(perm, old), id, old)
+	s.mode = publishMode(s.current&createMode(perm, readers), id, readers)
 	if err := s.chmod(s.working()); err != nil {
 		s.Abort()
 		return nil, err
@@ -269,7 +300,7 @@ func openChecked(name string, flag int, mustOwn bool) (*os.File, error) {
 		f.Close()
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrChanged}
 	}
-	if !singleLink(after) || mustOwn && !ownedByCaller(after) {
+	if !singleLink(f, after) || mustOwn && !ownedByCaller(after) {
 		f.Close()
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrNotOwned}
 	}
@@ -277,8 +308,8 @@ func openChecked(name string, flag int, mustOwn bool) (*os.File, error) {
 }
 
 // Open opens the regular file at name for reading. It refuses a symlink or
-// non-regular file, a file replaced between its check and its open, and, on
-// Unix, a file that is hard-linked.
+// non-regular file, a file replaced between its check and its open, and a
+// file that is hard-linked.
 func Open(name string) (*os.File, error) {
 	return openChecked(name, os.O_RDONLY, false)
 }
@@ -307,36 +338,45 @@ func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
 
 // Commit renames the stage over its destination. On failure the destination
 // is left as it was and the stage is removed, except a stage from ResumeAs
-// whose name still names it, which is kept. It returns ErrChanged when the
-// stage's name no longer names the stage, and ErrNotRegular when a directory
-// or other non-regular file is at the destination; a symlink there is
-// replaced, not followed. The mode is narrowed again to a regular file now at
-// the destination.
+// whose name still names it, which is kept with its working mode. It returns
+// ErrChanged when the stage's name no longer names the stage, and
+// ErrNotRegular when a directory or other non-regular file is at the
+// destination; a symlink there is replaced, not followed. The mode is
+// narrowed again to the regular files now at the destination and at the
+// names given to BeginAt.
 func (s *Stage) Commit() error {
 	if s.done {
 		return errors.New("safefile: stage already finished")
 	}
 	BeforeCommit(s.name, s.dest)
-	if err := s.publish(); err != nil {
-		if s.kept && !errors.Is(err, ErrChanged) {
-			s.restoreWorkingMode()
-			s.Keep()
-		} else {
-			s.Abort()
-		}
-		return err
+	err := s.publish()
+	if err == nil {
+		s.done = true
+	} else if s.kept && !errors.Is(err, ErrChanged) {
+		s.restoreWorkingMode()
+		s.Keep()
+	} else {
+		s.Abort()
 	}
-	s.done = true
-	return nil
+	s.dropRollback()
+	return err
 }
 
-func (s *Stage) publish() error {
+// Verify returns ErrChanged unless the stage's name still names its file.
+func (s *Stage) Verify() error {
 	cur, err := os.Lstat(s.name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err != nil || !os.SameFile(s.id, cur) {
-		return &os.PathError{Op: "commit", Path: s.name, Err: ErrChanged}
+		return &os.PathError{Op: "verify", Path: s.name, Err: ErrChanged}
+	}
+	return nil
+}
+
+func (s *Stage) publish() error {
+	if err := s.Verify(); err != nil {
+		return err
 	}
 	dest, err := os.Lstat(s.dest)
 	switch {
@@ -347,24 +387,34 @@ func (s *Stage) publish() error {
 	case !dest.Mode().IsRegular():
 		return &os.PathError{Op: "commit", Path: s.dest, Err: ErrNotRegular}
 	}
-	s.mode = publishMode(s.mode, s.id, dest)
+	readers := []os.FileInfo{dest}
+	for _, limit := range s.limits {
+		if fi, err := os.Lstat(limit); err == nil {
+			readers = append(readers, fi)
+		}
+	}
+	s.mode = publishMode(s.mode, s.id, readers)
 	if err := s.chmod(s.mode); err != nil {
 		return err
 	}
+	s.holdForRollback()
 	if err := s.close(); err != nil {
 		return err
 	}
 	return renameFile(s.name, s.dest)
 }
 
-// Abort removes the stage. It does nothing after Commit, Keep or Abort.
+// Abort removes the stage, unless its name now names another file. It does
+// nothing after Commit, Keep or Abort.
 func (s *Stage) Abort() {
 	if s.done {
 		return
 	}
 	s.done = true
 	s.close()
-	os.Remove(s.name)
+	if s.Verify() == nil {
+		os.Remove(s.name)
+	}
 }
 
 // Keep closes the stage and leaves its file at its name, for a later Resume.
