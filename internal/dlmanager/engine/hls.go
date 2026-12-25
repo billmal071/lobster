@@ -22,6 +22,14 @@ import (
 
 const defaultSegmentWorkers = 3
 
+// StagingSuffix has ".." because httputil.SanitizeFilename replaces it, so no directory dlmanager's path builders name can end in this suffix.
+const StagingSuffix = "..parts"
+
+// StagingDir returns the directory an HLS download of outputPath keeps its segments in until they are muxed.
+func StagingDir(outputPath string) string {
+	return outputPath + StagingSuffix
+}
+
 // HLSEngine downloads HLS streams by fetching segments and muxing with ffmpeg.
 type HLSEngine struct {
 	Client         *http.Client
@@ -50,9 +58,9 @@ func (e *HLSEngine) ResumeWithID(ctx context.Context, downloadID int, streamURL,
 	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, downloadID)
 }
 
-// downloadHLS fetches the playlist, downloads the segments that are not already recorded as complete for downloadID into outputPath+".parts", reporting progress per segment, then muxes them into outputPath, removes the files it staged there and removes the parts directory when nothing else is left in it.
+// downloadHLS fetches the playlist, downloads into StagingDir(outputPath) the segments that are not both recorded as complete for downloadID and present there, reporting progress per segment, then muxes them into outputPath, removes the files it staged there and removes the parts directory when nothing else is left in it.
 func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, downloadID int) error {
-	partsDir := outputPath + ".parts"
+	partsDir := StagingDir(outputPath)
 	if err := os.MkdirAll(partsDir, 0755); err != nil {
 		return fmt.Errorf("creating parts dir: %w", err)
 	}
@@ -75,7 +83,7 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 		if err == nil && len(existingSegs) > 0 {
 			completedSet = make(map[int]bool)
 			for _, seg := range existingSegs {
-				if seg.Completed {
+				if seg.Completed && isStagedSegment(partsDir, seg.Idx) {
 					completedSet[seg.Idx] = true
 				}
 			}
@@ -145,7 +153,7 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 					return
 				}
 
-				segPath := filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", job.idx))
+				segPath := segmentPath(partsDir, job.idx)
 				if err := e.downloadSegment(dlCtx, job.url, segPath, hdr); err != nil {
 					dlCancel(fmt.Errorf("downloading segment %d: %w", job.idx, err))
 					return
@@ -190,6 +198,15 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 	removeStagedFiles(partsDir)
 
 	return nil
+}
+
+func segmentPath(partsDir string, idx int) string {
+	return filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", idx))
+}
+
+func isStagedSegment(partsDir string, idx int) bool {
+	info, err := os.Lstat(segmentPath(partsDir, idx))
+	return err == nil && info.Mode().IsRegular()
 }
 
 var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts$`)
@@ -401,7 +418,7 @@ func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int)
 	defer out.Close()
 
 	for i := 0; i < totalSegments; i++ {
-		segPath := filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", i))
+		segPath := segmentPath(partsDir, i)
 		f, err := os.Open(segPath)
 		if err != nil {
 			return fmt.Errorf("opening segment %d: %w", i, err)

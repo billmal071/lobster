@@ -45,20 +45,20 @@ func TestHLSDownloadRemovesOnlyTheLinkWhenStagingPathIsASymlink(t *testing.T) {
 	if err := os.WriteFile(foreign, []byte("foreign"), 0o644); err != nil {
 		t.Fatalf("writing foreign file: %v", err)
 	}
-	if err := os.Symlink(target, out+".parts"); err != nil {
+	if err := os.Symlink(target, StagingDir(out)); err != nil {
 		t.Fatalf("linking staging path: %v", err)
 	}
 
 	downloadThreeSegments(t, out)
 
 	assertContent(t, foreign, "foreign")
-	assertGone(t, out+".parts")
+	assertGone(t, StagingDir(out))
 }
 
 func TestHLSDownloadRemovesSegmentNamedSymlinkButNotItsTarget(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "output.mkv")
-	partsDir := out + ".parts"
+	partsDir := StagingDir(out)
 	if err := os.Mkdir(partsDir, 0o755); err != nil {
 		t.Fatalf("creating staging directory: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestHLSDownloadRemovesSegmentNamedSymlinkButNotItsTarget(t *testing.T) {
 func TestHLSDownloadRemovesConcatSymlinkButNotItsTarget(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "output.mkv")
-	partsDir := out + ".parts"
+	partsDir := StagingDir(out)
 	if err := os.Mkdir(partsDir, 0o755); err != nil {
 		t.Fatalf("creating staging directory: %v", err)
 	}

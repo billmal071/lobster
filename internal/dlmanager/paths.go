@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"lobster/internal/dlmanager/engine"
 	"lobster/internal/httputil"
 )
 
@@ -13,7 +14,7 @@ var releaseYear = regexp.MustCompile(`^[0-9]{4}$`)
 
 const (
 	fileExt          = ".mkv"
-	maxFileNameBytes = 255 - len(".parts")
+	maxFileNameBytes = 255 - len(engine.StagingSuffix)
 )
 
 // MovieOutputPath returns where a queued movie is saved: one file directly in

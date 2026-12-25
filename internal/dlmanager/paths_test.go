@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"lobster/internal/dlmanager/engine"
 )
 
 var hostileTitles = []string{
@@ -162,13 +164,13 @@ func TestEpisodeOutputPathKeepsEpisodeTitleTextBeforeSlash(t *testing.T) {
 	}
 }
 
-const longestStagingName = 255 - len(".parts")
+const longestStagingName = 255 - len(engine.StagingSuffix)
 
 func assertFitsStagingBudget(t *testing.T, path string) {
 	t.Helper()
 	base := filepath.Base(path)
 	if len(base) > longestStagingName {
-		t.Errorf("%d-byte name %q leaves no room for .parts", len(base), base)
+		t.Errorf("%d-byte name %q leaves no room for the staging suffix", len(base), base)
 	}
 	if !utf8.ValidString(base) {
 		t.Errorf("name %q is not valid UTF-8", base)
@@ -238,8 +240,8 @@ func TestLongestOutputPathsCanHoldStagingFiles(t *testing.T) {
 			t.Fatalf("creating .part: %v", err)
 		}
 		f.Close()
-		if err := os.Mkdir(path+".parts", 0o755); err != nil {
-			t.Fatalf("creating .parts: %v", err)
+		if err := os.Mkdir(engine.StagingDir(path), 0o755); err != nil {
+			t.Fatalf("creating staging directory: %v", err)
 		}
 	}
 }
