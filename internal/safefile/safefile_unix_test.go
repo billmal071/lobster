@@ -985,3 +985,47 @@ func TestCommitFailsWhenAFileItMustBeNoWiderThanCannotBeRead(t *testing.T) {
 		t.Fatalf("destination = %q, want it untouched", got)
 	}
 }
+
+func TestAbortLeavesAnotherFileNowAtItsStageName(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	first, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Abort()
+	second.File().WriteString("the other run's join")
+
+	first.Abort()
+
+	if got := readFile(t, dest+".join"); got != "the other run's join" {
+		t.Fatalf("the other stage = %q", got)
+	}
+}
+
+func TestVerifyReportsAStageWhoseNameWasSwapped(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := BeginAt(dest, ".rest", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if err := s.Verify(); err != nil {
+		t.Fatalf("Verify of an untouched stage = %v", err)
+	}
+	if err := os.Remove(dest + ".rest"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Verify(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Verify with the name gone = %v, want ErrChanged", err)
+	}
+	writeFile(t, dest+".rest", "swapped in")
+	if err := s.Verify(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Verify with another file at the name = %v, want ErrChanged", err)
+	}
+}
