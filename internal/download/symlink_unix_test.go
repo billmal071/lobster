@@ -652,24 +652,46 @@ func TestDownloadLeavesThePreviousOutputWhenEveryAttemptFails(t *testing.T) {
 	}
 }
 
-func TestDownloadKeepsAPlayablePartWhenEveryAttemptFails(t *testing.T) {
+func TestDownloadLeavesNoWorkFileWhenEveryAttemptFails(t *testing.T) {
 	tools := installFakeTools(t)
 	t.Setenv("FAKE_FAIL", "1")
 	t.Setenv("FAKE_PART_DURATION", "12")
 	dir := t.TempDir()
+	previous := filepath.Join(dir, "Film.mkv")
+	if err := os.WriteFile(previous, []byte("previous"), 0o640); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
 		t.Fatal("Download succeeded though every ffmpeg run failed")
 	}
-	assertContent(t, filepath.Join(dir, "Film.mkv.dpart"), "half")
-	assertOnly(t, dir, "Film.mkv.dpart")
+	assertContent(t, previous, "previous")
+	assertMode(t, previous, 0o640)
+	assertOnly(t, dir, "Film.mkv")
 	calls := tools.calls(t)
 	if len(calls) != maxDownloadRetries {
 		t.Fatalf("ffmpeg ran %d times, want %d", len(calls), maxDownloadRetries)
 	}
 	if got := argAfter(calls[1], "-ss"); got != "10.000" {
-		t.Fatalf("second attempt -ss = %q, want 10.000 from the kept .dpart", got)
+		t.Fatalf("second attempt -ss = %q, want 10.000 from the first attempt's .dpart", got)
 	}
+}
+
+func TestDownloadRemovesAKilledRunsPartWhenEveryAttemptFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_FAIL", "1")
+	t.Setenv("FAKE_PART_DURATION", "12")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Film.mkv.dpart"), []byte("left by a killed run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	queued := writeQueuePart(t, dir)
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("Download succeeded though every ffmpeg run failed")
+	}
+	assertContent(t, queued, "queue bytes")
+	assertOnly(t, dir, "Film.mkv.part")
 }
 
 func TestDownloadResumesFromThePartAFailedAttemptKept(t *testing.T) {

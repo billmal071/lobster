@@ -39,7 +39,8 @@ const (
 // On failure it retries up to 3 times, resuming from the duration
 // already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
 // The output file is replaced only by a finished download; a failed one
-// leaves it as it was.
+// leaves it as it was. When the last attempt fails, the partial kept
+// between attempts is removed.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -101,6 +102,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 	}
 
+	os.Remove(safefile.WorkName(outputPath, partSuffix))
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", maxDownloadRetries, lastErr)
 }
 
@@ -238,8 +240,8 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 // attempt kept one with a readable duration, else from a file at outputPath
 // with a readable duration: ffmpeg seeks past that duration with -ss and the
 // remainder is joined to the earlier file. With nothing to resume from, ffmpeg
-// writes that file, which is kept after a failure only if its duration can
-// be read. A remainder, join or concat list left by a killed run is removed first.
+// writes that file, which is kept after a failure, for the next attempt,
+// only if its duration can be read. A remainder, join or concat list left by a killed run is removed first.
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
 	part, _, err := safefile.ResumeAs(outputPath, partSuffix, 0o666)
 	if err != nil {
