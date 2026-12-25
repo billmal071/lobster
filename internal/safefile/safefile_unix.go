@@ -50,3 +50,28 @@ func refuseSymlink(err error) error {
 	}
 	return err
 }
+
+var groupOf = func(fi os.FileInfo) (uint32, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Gid, true
+}
+
+var chownGroup = func(f *os.File, gid uint32) error { return f.Chown(-1, int(gid)) }
+
+func keepReaders(f *os.File, old os.FileInfo) error {
+	oldGid, oldKnown := groupOf(old)
+	cur, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if gid, ok := groupOf(cur); oldKnown && ok && gid == oldGid {
+		return nil
+	}
+	if oldKnown && chownGroup(f, oldGid) == nil {
+		return nil
+	}
+	return f.Chmod(cur.Mode().Perm() &^ 0o070)
+}

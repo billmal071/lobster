@@ -284,3 +284,82 @@ func TestCreateOfAMissingFileUsesTheRequestedModeUnderTheUmask(t *testing.T) {
 		t.Fatalf("mode = %o, want 644", got)
 	}
 }
+
+func stubGroups(t *testing.T, oldSize int64, oldGid uint32, chown func(*os.File, uint32) error) {
+	t.Helper()
+	realGroup, realChown := groupOf, chownGroup
+	groupOf = func(fi os.FileInfo) (uint32, bool) {
+		g, ok := realGroup(fi)
+		if fi.Size() == oldSize {
+			return oldGid, true
+		}
+		return g, ok
+	}
+	chownGroup = chown
+	t.Cleanup(func() { groupOf, chownGroup = realGroup, realChown })
+}
+
+func replaceWithGroupBits(t *testing.T) (string, os.FileInfo) {
+	t.Helper()
+	withUmask(t, 0)
+	path := filepath.Join(t.TempDir(), "out.mkv.part")
+	writeFile(t, path, "old data")
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, fi
+}
+
+func TestCreateKeepsTheModeWhenTheReplacementHasTheSameGroup(t *testing.T) {
+	path, _ := replaceWithGroupBits(t)
+	f, err := Create(path, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	fi, _ := os.Stat(path)
+	if got := fi.Mode().Perm(); got != 0o640 {
+		t.Fatalf("mode = %o, want 640", got)
+	}
+}
+
+func TestCreateRestoresTheOldGroupWhenTheReplacementGotAnother(t *testing.T) {
+	path, old := replaceWithGroupBits(t)
+	want, _ := groupOf(old)
+	var chowned []uint32
+	stubGroups(t, old.Size(), want+1, func(f *os.File, gid uint32) error {
+		chowned = append(chowned, gid)
+		return nil
+	})
+	f, err := Create(path, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if len(chowned) != 1 || chowned[0] != want+1 {
+		t.Fatalf("chown calls = %v, want [%d]", chowned, want+1)
+	}
+	fi, _ := os.Stat(path)
+	if got := fi.Mode().Perm(); got != 0o640 {
+		t.Fatalf("mode = %o, want 640 when the group was restored", got)
+	}
+}
+
+func TestCreateDropsGroupBitsWhenTheOldGroupCannotBeRestored(t *testing.T) {
+	path, old := replaceWithGroupBits(t)
+	want, _ := groupOf(old)
+	stubGroups(t, old.Size(), want+1, func(*os.File, uint32) error { return syscall.EPERM })
+	f, err := Create(path, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	fi, _ := os.Stat(path)
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode = %o, want 600", got)
+	}
+}
