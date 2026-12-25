@@ -16,8 +16,9 @@ import (
 	"lobster/internal/safefile/devfdtest"
 )
 
-func TestHTTPResumeRefusesHardLinkedPart(t *testing.T) {
-	srv := rangeServer([]byte("0123456789abcdef"))
+func TestHTTPResumeRestartsHardLinkedPartFromZero(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	srv := rangeServer(data)
 	defer srv.Close()
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
@@ -26,9 +27,21 @@ func TestHTTPResumeRefusesHardLinkedPart(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var last int64
+	progress := func(done, _ int64) { last = done }
 	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
-	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
-		t.Fatal("resume appended to a hard-linked .part")
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, progress); err != nil {
+		t.Fatalf("resume of a hard-linked .part = %v, want a restart", err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(data) {
+		t.Fatalf("output = %q, want %q", got, data)
+	}
+	if last != int64(len(data)) {
+		t.Fatalf("last progress = %d, want %d", last, len(data))
 	}
 	assertVictimIntact(t, victim)
 }

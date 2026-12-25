@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,12 +27,17 @@ func (e *HTTPEngine) Download(ctx context.Context, streamURL, outputPath string,
 	return e.download(ctx, streamURL, outputPath, hdr, progressFn, 0)
 }
 
-// Resume continues a partial download by checking the .part file size.
+// Resume continues a partial download by checking the .part file size. A .part with more than one link is restarted from zero instead, leaving the other link untouched.
 func (e *HTTPEngine) Resume(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
 	partPath := outputPath + ".part"
 	info, err := os.Stat(partPath)
 	if err != nil || info.Size() == 0 {
 		return e.Download(ctx, streamURL, outputPath, hdr, progressFn)
+	}
+	if f, err := safefile.Open(partPath); errors.Is(err, safefile.ErrLinked) {
+		return e.Download(ctx, streamURL, outputPath, hdr, progressFn)
+	} else if err == nil {
+		f.Close()
 	}
 	return e.download(ctx, streamURL, outputPath, hdr, progressFn, info.Size())
 }
