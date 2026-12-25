@@ -1029,3 +1029,36 @@ func TestVerifyReportsAStageWhoseNameWasSwapped(t *testing.T) {
 		t.Fatalf("Verify with another file at the name = %v, want ErrChanged", err)
 	}
 }
+
+func TestBeginAtNeverCreatesWiderThanAnyFileNamed(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	open := filepath.Join(dir, "open")
+	writeFile(t, open, "abc")
+	private := filepath.Join(dir, "private")
+	writeFile(t, private, "abc")
+	chmod(t, private, 0o600)
+	var modes []os.FileMode
+	realOpen := openNew
+	openNew = func(name string, mode os.FileMode) (*os.File, error) {
+		modes = append(modes, mode)
+		return realOpen(name, mode)
+	}
+	t.Cleanup(func() { openNew = realOpen })
+
+	s, err := BeginAt(dest, ".rest", 0o666, open, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if len(modes) == 0 {
+		t.Fatal("the stage was not created through openNew")
+	}
+	for _, mode := range modes {
+		if mode&^0o600 != 0 {
+			t.Fatalf("created with mode %o, wider than the 600 file it must be no wider than", mode)
+		}
+	}
+}

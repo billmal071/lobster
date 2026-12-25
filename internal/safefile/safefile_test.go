@@ -805,3 +805,11 @@ func TestWorkNameKeepsShortNamesAndBoundsLongOnes(t *testing.T) {
 		t.Fatalf("working name left the directory: %q", got)
 	}
 }
+
+func TestOnlyALinkCountAboveOneIsAHardLink(t *testing.T) {
+	for count, want := range map[uint32]bool{0: false, 1: false, 2: true, 7: true} {
+		if got := hardLinked(count); got != want {
+			t.Errorf("hardLinked(%d) = %v, want %v", count, got, want)
+		}
+	}
+}

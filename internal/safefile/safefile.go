@@ -262,6 +262,11 @@ func (s *Stage) working() os.FileMode {
 	return s.mode
 }
 
+// hardLinked reports whether a link count read from a Windows handle shows
+// another name for the file. Zero is what a filesystem that does not count
+// links reports, and is not a second name.
+func hardLinked(count uint32) bool { return count > 1 }
+
 func openOwnOrDiscard(name string) (*os.File, error) {
 	f, err := openChecked(name, os.O_RDWR, true)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
