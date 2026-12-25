@@ -71,7 +71,7 @@ func hostOf(rawURL string) (host, hostname string) {
 	return u.Host, u.Hostname()
 }
 
-// siteKey identifies a site for disable matching: scheme, user info, fragment, host case, a default port and trailing slashes do not count.
+// siteKey identifies a site for disable matching: scheme, fragment, host case, the scheme's default port and trailing slashes do not count.
 func siteKey(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" {
@@ -80,6 +80,9 @@ func siteKey(rawURL string) string {
 	host := strings.ToLower(u.Hostname())
 	if port := u.Port(); port != "" && port != defaultPort[u.Scheme] {
 		host = net.JoinHostPort(host, port)
+	}
+	if u.User != nil {
+		host = u.User.String() + "@" + host
 	}
 	key := "site:" + host + strings.TrimRight(u.EscapedPath(), "/")
 	if u.RawQuery != "" {

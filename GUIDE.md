@@ -591,7 +591,7 @@ tbcpl_include_untrusted = false
 ```
 
 - `tbcpl_feed` — master switch for the feature. When `false`, lobster skips fetching the catalog entirely and none of the TBCPL-derived behavior (mirror refresh, fallback embeds, live-TV feed) is active.
-- `tbcpl_region` — set to one of the values above to overlay that country's sites on top of the global list. Leave blank for the global list only. A value that is not 1 to 32 capital letters A-Z is ignored with a warning, and the global list is used. A site that either list marks disabled (`enabled` false or left out) stays off in the merged list. That match ignores the scheme, the case of the host, a default port and trailing slashes; a different path or query is a different site.
+- `tbcpl_region` — set to one of the values above to overlay that country's sites on top of the global list. Leave blank for the global list only. A value that is not 1 to 32 capital letters A-Z is ignored with a warning, and the global list is used. A site the region list marks disabled (`enabled` false or left out) is turned off in the merged list, and a region entry cannot turn on a site the global list marks disabled; entries of the global list are otherwise kept as the global list has them. That match ignores the scheme, the case of the host, the scheme's default port (80 for http, 443 for https), trailing slashes and the fragment; a different host, port, path, query or user name and password is a different site.
 - `tbcpl_include_untrusted` — by default only sites TBCPL flags as "trusted" participate in the generic TMDB-id embed fallback and the live-TV/IPTV feed. Set to `true` to widen that pool to all listed sites (lower confidence, more coverage).
 
 ### TMDB key for title search

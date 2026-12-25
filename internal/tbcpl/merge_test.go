@@ -159,7 +159,6 @@ func TestLoadMergedRegionDisableMatchesOtherSpellingsOfTheSite(t *testing.T) {
 		"explicit :443":        "https://www.1shows.org:443/",
 		"http on explicit :80": "http://www.1shows.org:80",
 		"upper-case scheme":    "HTTPS://www.1shows.org/",
-		"user info":            "https://user@www.1shows.org/",
 		"fragment":             "https://www.1shows.org/#top",
 	}
 	for name, regionURL := range spellings {
@@ -180,6 +179,12 @@ func TestLoadMergedRegionDisableLeavesADifferentSiteAlone(t *testing.T) {
 		"host suffix":         {"https://www.1shows.org/", "https://www.1shows.org.example/"},
 		"deeper path":         {"https://www.1shows.org/", "https://www.1shows.org/home"},
 		"path case":           {"https://site.example/Live", "https://site.example/live"},
+		"https port on http":  {"https://h.example/", "http://h.example:443/"},
+		"http port on https":  {"http://h.example/", "https://h.example:80/"},
+		"other credentials":   {"https://u1:p1@iptv.example/list.m3u", "https://u2:p2@iptv.example/list.m3u"},
+		"other password":      {"https://u1:p1@iptv.example/list.m3u", "https://u1:p2@iptv.example/list.m3u"},
+		"added credentials":   {"https://www.1shows.org/", "https://user@www.1shows.org/"},
+		"dropped credentials": {"https://u1:p1@iptv.example/list.m3u", "https://iptv.example/list.m3u"},
 		"other port":          {"https://www.1shows.org/", "https://www.1shows.org:8443/"},
 		"other query":         {"https://host.example/get.php?username=a", "https://host.example/get.php?username=b"},
 		"empty URL":           {"https://www.1shows.org/", ""},
@@ -234,5 +239,29 @@ func TestLoadMergedKeepsARespelledRegionSiteAsItsOwnEntry(t *testing.T) {
 	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
 	if !eligible(cat, respelled) || !eligible(cat, oneShows) {
 		t.Fatalf("an enabled respelling was dropped from the merge: %+v", cat.Sites)
+	}
+}
+
+func TestLoadMergedRegionDisableMatchesTheSameCredentialsInAnotherSpelling(t *testing.T) {
+	const listed = "https://u1:p1@iptv.example/list.m3u"
+	serveLists(t, oneSiteList(listed, true), oneSiteList("HTTP://u1:p1@IPTV.example:80/list.m3u/#x", false))
+	cache := filepath.Join(t.TempDir(), "c.json")
+	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+	if eligible(cat, listed) {
+		t.Fatalf("%s stays eligible though the region list disables it with the same credentials", listed)
+	}
+}
+
+func TestLoadMergedLeavesGlobalEntriesAsTheGlobalListHasThem(t *testing.T) {
+	global := `{"categories":[{"id":"movies","name":"M","sites":[
+		{"name":"X","url":"https://x.example/","enabled":false,"status":"trusted"},
+		{"name":"X","url":"http://x.example","enabled":true,"status":"trusted"}]}]}`
+	serveLists(t, global, altJSON)
+	cache := filepath.Join(t.TempDir(), "c.json")
+	cl := NewClient(cache, time.Hour, nil, nil)
+	withRegion := eligible(cl.LoadMerged(context.Background(), "US"), "http://x.example")
+	withoutRegion := eligible(cl.LoadMerged(context.Background(), ""), "http://x.example")
+	if !withRegion || !withoutRegion {
+		t.Fatalf("eligible with a region = %v, without = %v; want the global list's own entry kept in both", withRegion, withoutRegion)
 	}
 }

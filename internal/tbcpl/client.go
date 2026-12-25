@@ -115,9 +115,10 @@ func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 }
 
 // LoadMerged loads the global catalog and, if region is non-empty, overlays the
-// region file (union by exact URL). A site either list disables stays disabled
-// under every spelling siteKey treats as the same site. Always returns a
-// non-nil catalog.
+// region file (union by exact URL). A region disable turns off every entry
+// siteKey treats as the same site; a global disable turns off the region
+// entries it matches that way, and leaves other global entries as listed.
+// Always returns a non-nil catalog.
 func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 	global := cl.Load(ctx, "")
 	if region == "" {
