@@ -430,3 +430,64 @@ func TestHTTPDownloadRefusesPartialContentItDidNotAskFor(t *testing.T) {
 		t.Fatalf(".part = %q, %v, want it untouched", got, err)
 	}
 }
+
+func partialContentServer(t *testing.T, contentRange, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if contentRange != "" {
+			w.Header().Set("Content-Range", contentRange)
+		}
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestHTTPResumeRefusesPartialContentWhenItSentNoRange(t *testing.T) {
+	srv := partialContentServer(t, "", "tail")
+	out := filepath.Join(t.TempDir(), "out.mkv")
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 2}
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+		t.Fatal("Resume published a partial response to a request for the whole file")
+	}
+	if _, err := os.Lstat(out); !os.IsNotExist(err) {
+		t.Fatalf("output exists after the refusal: %v", err)
+	}
+	if got, err := os.ReadFile(out + ".part"); err != nil || len(got) != 0 {
+		t.Fatalf(".part = %q, %v, want it empty", got, err)
+	}
+}
+
+func TestHTTPResumeRefusesPartialContentFromAnotherOffset(t *testing.T) {
+	for _, contentRange := range []string{"bytes 0-3/14", "bytes 4-7/14", "bytes */14", "items 10-13/14", "10-13/14"} {
+		srv := partialContentServer(t, contentRange, "tail")
+		out := filepath.Join(t.TempDir(), "out.mkv")
+		if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+		if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+			t.Fatalf("Resume appended a response for %q to 10 bytes", contentRange)
+		}
+		if got, err := os.ReadFile(out + ".part"); err != nil || string(got) != "0123456789" {
+			t.Fatalf("Content-Range %q: .part = %q, %v, want it untouched", contentRange, got, err)
+		}
+	}
+}
+
+func TestHTTPResumeAppendsPartialContentFromItsOffset(t *testing.T) {
+	for _, contentRange := range []string{"bytes 10-13/14", "bytes 10-13/*", ""} {
+		srv := partialContentServer(t, contentRange, "tail")
+		out := filepath.Join(t.TempDir(), "out.mkv")
+		if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+		if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+			t.Fatalf("Content-Range %q: %v", contentRange, err)
+		}
+		assertOutput(t, out, "0123456789tail")
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"lobster/internal/safefile"
@@ -80,7 +82,7 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doRequest makes one request for url, asking for the bytes after those already in part, or for the whole file when fromStart is set, and appends the body to part. A response with the whole file restarts part from the beginning; part is not changed before a response is accepted, which accepted reports.
+// doRequest makes one request for url, asking for the bytes after those already in part, or for the whole file when fromStart is set, and appends the body to part. A response with the whole file restarts part from the beginning; partial content is refused when no range was asked for or when its Content-Range starts at another byte; part is not changed before a response is accepted, which accepted reports.
 func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc, fromStart bool) (accepted bool, err error) {
 	f := part.File()
 	info, err := f.Stat()
@@ -115,8 +117,11 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 		}
 		offset = 0
 	case http.StatusPartialContent:
-		if fromStart {
+		if offset == 0 {
 			return false, fmt.Errorf("partial content for a request without a range")
+		}
+		if cr := resp.Header.Get("Content-Range"); cr != "" && !rangeStartsAt(cr, offset) {
+			return false, fmt.Errorf("partial content %q does not start at byte %d", cr, offset)
 		}
 	default:
 		return false, fmt.Errorf("unexpected status %d", resp.StatusCode)
@@ -159,4 +164,13 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 	}
 
 	return true, nil
+}
+
+// rangeStartsAt reports whether a Content-Range value is a byte range that
+// starts at offset.
+func rangeStartsAt(contentRange string, offset int64) bool {
+	rest, isBytes := strings.CutPrefix(contentRange, "bytes ")
+	first, _, _ := strings.Cut(rest, "-")
+	start, err := strconv.ParseInt(first, 10, 64)
+	return isBytes && err == nil && start == offset
 }

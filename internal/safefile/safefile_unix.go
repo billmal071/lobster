@@ -95,15 +95,19 @@ func (s *Stage) chmod(mode os.FileMode) error {
 	return nil
 }
 
-// holdForRollback keeps a second descriptor of the stage across the close
-// that precedes the rename, so the working mode can be put back whatever
-// mode the stage was narrowed to.
-func (s *Stage) holdForRollback() {
-	fd, err := unix.FcntlInt(s.f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+// holdForRollback keeps a second descriptor of a kept stage across the
+// close that precedes the rename, so the working mode can be put back
+// whatever mode the stage was narrowed to.
+func (s *Stage) holdForRollback() error {
+	if !s.kept {
+		return nil
+	}
+	fd, err := dupFD(s.f.Fd())
 	if err != nil {
-		return
+		return err
 	}
 	s.rollback = os.NewFile(uintptr(fd), s.name)
+	return nil
 }
 
 func (s *Stage) restoreWorkingMode() {
@@ -117,4 +121,40 @@ func (s *Stage) dropRollback() {
 		s.rollback.Close()
 		s.rollback = nil
 	}
+}
+
+var dupFD = func(fd uintptr) (int, error) {
+	return unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
+}
+
+var chmodNoFollow = func(name string, mode os.FileMode) error {
+	return unix.Fchmodat(unix.AT_FDCWD, name, uint32(mode), unix.AT_SYMLINK_NOFOLLOW)
+}
+
+// giveOwnerReadWrite adds owner read and write bits to the regular,
+// single-link file at name, which the kernel allows only to its owner, through a descriptor when the file can
+// be opened either way and otherwise by name without following a symlink,
+// then to 0600. It reports whether the bits were added.
+func giveOwnerReadWrite(name string) bool {
+	for _, flag := range []int{os.O_RDONLY, os.O_WRONLY} {
+		f, err := os.OpenFile(name, flag|existingNoFollow, 0)
+		if err != nil {
+			continue
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil || !regularSingle(fi) {
+			return false
+		}
+		return f.Chmod(fi.Mode().Perm()|0o600) == nil
+	}
+	fi, err := os.Lstat(name)
+	if err != nil || !regularSingle(fi) {
+		return false
+	}
+	return chmodNoFollow(name, 0o600) == nil
+}
+
+func regularSingle(fi os.FileInfo) bool {
+	return fi.Mode().IsRegular() && ownerOf(fi).links == 1
 }

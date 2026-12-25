@@ -4,6 +4,7 @@ package safefile
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -444,22 +445,6 @@ func TestResumeRestartsAPartOwnedByAnotherUser(t *testing.T) {
 	})
 	if _, size := resume(t, dest); size != 0 {
 		t.Fatalf("size = %d, want a fresh start", size)
-	}
-}
-
-func TestResumeRestartsAPartItCannotWrite(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root opens a read-only file for writing")
-	}
-	dest := filepath.Join(t.TempDir(), "out.mkv")
-	writeFile(t, dest+".part", "read-only")
-	chmod(t, dest+".part", 0o400)
-	s, size := resume(t, dest)
-	if size != 0 {
-		t.Fatalf("size = %d, want a fresh start", size)
-	}
-	if _, err := s.File().WriteString("video"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1059,6 +1044,185 @@ func TestBeginAtNeverCreatesWiderThanAnyFileNamed(t *testing.T) {
 	for _, mode := range modes {
 		if mode&^0o600 != 0 {
 			t.Fatalf("created with mode %o, wider than the 600 file it must be no wider than", mode)
+		}
+	}
+}
+
+func keptPartWithMode(t *testing.T, dest string, mode os.FileMode) {
+	t.Helper()
+	writeFile(t, dest+".part", "finished")
+	chmod(t, dest+".part", mode)
+}
+
+func TestResumeRepairsItsOwnPartThatLacksOwnerBits(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	for _, mode := range []os.FileMode{0o400, 0o200, 0o444, 0o000} {
+		t.Run(fmt.Sprintf("%03o", mode), func(t *testing.T) {
+			withUmask(t, 0o022)
+			dest := filepath.Join(t.TempDir(), "out.mkv")
+			writeFile(t, dest, "old")
+			chmod(t, dest, 0o444)
+			keptPartWithMode(t, dest, mode)
+			if mode == 0 && !canChmodWithoutFollowing(t) {
+				t.Skip("this kernel cannot chmod a name without following it")
+			}
+
+			s, size := resume(t, dest)
+			if size != int64(len("finished")) {
+				t.Fatalf("size = %d, want the kept bytes", size)
+			}
+			if got := stageMode(t, s); got != mode|0o600 {
+				t.Fatalf("mode while open = %o, want %o", got, mode|0o600)
+			}
+			if err := s.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			assertMode(t, dest, (mode|0o600)&0o444)
+			if got := readFile2(t, dest); got != "finished" {
+				t.Fatalf("content = %q", got)
+			}
+		})
+	}
+}
+
+func readFile2(t *testing.T, path string) string {
+	t.Helper()
+	chmod(t, path, 0o600)
+	return readFile(t, path)
+}
+
+func canChmodWithoutFollowing(t *testing.T) bool {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "probe")
+	writeFile(t, probe, "")
+	return chmodNoFollow(probe, 0o600) == nil
+}
+
+func TestResumeDoesNotRepairAHardLinkedPart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	chmod(t, victim, 0o400)
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, dest+".part"); err != nil {
+		t.Fatal(err)
+	}
+
+	s, size := resume(t, dest)
+	defer s.Abort()
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	assertMode(t, victim, 0o400)
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+}
+
+func TestResumeDoesNotRepairAPartOwnedByAnotherUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	keptPartWithMode(t, dest, 0o400)
+	stubOwner(t, func(_ os.FileInfo, o *owner) { o.uid++ })
+	var created []string
+	realOpen := openNew
+	openNew = func(name string, mode os.FileMode) (*os.File, error) {
+		created = append(created, name)
+		return realOpen(name, mode)
+	}
+	t.Cleanup(func() { openNew = realOpen })
+
+	s, size := resume(t, dest)
+	defer s.Abort()
+	if size != 0 || len(created) != 1 {
+		t.Fatalf("size = %d, created %q, want the part replaced by a new file", size, created)
+	}
+}
+
+func TestCommitFailsAndKeepsThePartWhenItCannotHoldARollbackDescriptor(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+	s, _ := resume(t, dest)
+	s.File().WriteString("finished")
+	realDup := dupFD
+	dupFD = func(uintptr) (int, error) { return 0, syscall.EMFILE }
+	t.Cleanup(func() { dupFD = realDup })
+
+	if err := s.Commit(); !errors.Is(err, syscall.EMFILE) {
+		t.Fatalf("Commit = %v, want the descriptor error", err)
+	}
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination = %q, want it untouched", got)
+	}
+	assertMode(t, dest+".part", 0o644)
+	if got := readFile(t, dest+".part"); got != "finished" {
+		t.Fatalf(".part = %q", got)
+	}
+}
+
+func TestCommitOfAStageThatIsNotKeptNeedsNoRollbackDescriptor(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	s := begin(t, dest, "video")
+	realDup := dupFD
+	dupFD = func(uintptr) (int, error) { return 0, syscall.EMFILE }
+	t.Cleanup(func() { dupFD = realDup })
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestResumeRepairsAWriteOnlyPartWhereNamesCannotBeChmodded(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	keptPartWithMode(t, dest, 0o200)
+	realChmod := chmodNoFollow
+	chmodNoFollow = func(string, os.FileMode) error { return syscall.EOPNOTSUPP }
+	t.Cleanup(func() { chmodNoFollow = realChmod })
+
+	s, size := resume(t, dest)
+	defer s.Abort()
+	if size != int64(len("finished")) {
+		t.Fatalf("size = %d, want the kept bytes", size)
+	}
+}
+
+func TestGiveOwnerReadWriteLeavesWhatIsNotARegularSingleLinkFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	for _, mode := range []os.FileMode{0o400, 0o000} {
+		dir := t.TempDir()
+		fifo := filepath.Join(dir, "fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		victim := filepath.Join(dir, "victim")
+		writeFile(t, victim, "keep me")
+		linked := filepath.Join(dir, "linked")
+		if err := os.Link(victim, linked); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{fifo, linked} {
+			chmod(t, name, mode)
+			if giveOwnerReadWrite(name) {
+				t.Errorf("%s at %03o was given owner bits", filepath.Base(name), mode)
+			}
+			assertMode(t, name, mode)
 		}
 	}
 }

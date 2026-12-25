@@ -144,8 +144,9 @@ func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
 
 // ResumeAs opens the stage kept at WorkName(dest, suffix) and returns it with its size,
 // positioned at its end. A file there that is a symlink, not a regular file,
-// hard-linked, not the caller's, or not writable is unlinked by name and
-// replaced with an empty one. Its mode is narrowed as Begin's is, except
+// hard-linked or not the caller's is unlinked by name and replaced with an
+// empty one. The caller's own file that lacks owner read or write bits is
+// given them and resumed. Its mode is narrowed as Begin's is, except
 // that it stays readable and writable by its owner until Commit, so a kept
 // one can be resumed. A failed Commit keeps the file unless its name no
 // longer names it.
@@ -269,6 +270,9 @@ func hardLinked(count uint32) bool { return count > 1 }
 
 func openOwnOrDiscard(name string) (*os.File, error) {
 	f, err := openChecked(name, os.O_RDWR, true)
+	if errors.Is(err, fs.ErrPermission) && giveOwnerReadWrite(name) {
+		f, err = openChecked(name, os.O_RDWR, true)
+	}
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		return f, nil
 	}
@@ -408,7 +412,9 @@ func (s *Stage) publish() error {
 	if err := s.chmod(s.mode); err != nil {
 		return err
 	}
-	s.holdForRollback()
+	if err := s.holdForRollback(); err != nil {
+		return err
+	}
 	if err := s.close(); err != nil {
 		return err
 	}

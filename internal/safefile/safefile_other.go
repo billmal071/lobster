@@ -26,6 +26,8 @@ func (s *Stage) chmod(os.FileMode) error { return nil }
 
 func (s *Stage) restoreWorkingMode() {}
 
-func (s *Stage) holdForRollback() {}
+func (s *Stage) holdForRollback() error { return nil }
+
+func giveOwnerReadWrite(string) bool { return false }
 
 func (s *Stage) dropRollback() {}
