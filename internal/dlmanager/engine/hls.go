@@ -337,7 +337,7 @@ func (e *HLSEngine) muxSegments(ctx context.Context, partsDir, outputPath string
 	if e.SubtitleURL != "" {
 		return e.muxWithFFmpeg(ctx, partsDir, outputPath, totalSegments)
 	}
-	return e.concatDirect(partsDir, outputPath, totalSegments)
+	return e.concatDirect(ctx, partsDir, outputPath, totalSegments)
 }
 
 // muxWithFFmpeg uses ffmpeg to concatenate segments and optionally embed subtitles. ffmpeg writes a stage that replaces outputPath only once ffmpeg has succeeded.
@@ -350,7 +350,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		// Fallback to direct concat (subtitles won't be embedded).
-		return e.concatDirect(partsDir, outputPath, totalSegments)
+		return e.concatDirect(ctx, partsDir, outputPath, totalSegments)
 	}
 
 	concatPath := filepath.Join(partsDir, "concat.txt")
@@ -396,8 +396,8 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	return nil
 }
 
-// concatDirect concatenates .ts files directly when ffmpeg is unavailable, into a stage that replaces outputPath only once every segment is copied.
-func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int) error {
+// concatDirect concatenates .ts files directly when ffmpeg is unavailable, into a stage that replaces outputPath only once every segment is copied and ctx is still live.
+func (e *HLSEngine) concatDirect(ctx context.Context, partsDir, outputPath string, totalSegments int) error {
 	stage, err := safefile.Begin(outputPath, 0o666)
 	if err != nil {
 		return err
@@ -418,6 +418,9 @@ func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int)
 		f.Close()
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return stage.Commit()
 }
 

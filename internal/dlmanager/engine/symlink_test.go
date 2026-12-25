@@ -332,7 +332,7 @@ func TestHLSDirectConcatRefusesSymlinkedSegment(t *testing.T) {
 	out := filepath.Join(dir, "out.mkv")
 
 	e := &HLSEngine{}
-	err := e.concatDirect(partsDir, out, 1)
+	err := e.concatDirect(context.Background(), partsDir, out, 1)
 	if !errors.Is(err, safefile.ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}

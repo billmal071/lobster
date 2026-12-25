@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -411,7 +412,7 @@ func TestHLSDirectConcatReplacesThePreviousOutputAndKeepsItPrivate(t *testing.T)
 	t.Cleanup(setUmask(0o022))
 
 	e := &HLSEngine{}
-	if err := e.concatDirect(partsDir, out, 1); err != nil {
+	if err := e.concatDirect(context.Background(), partsDir, out, 1); err != nil {
 		t.Fatal(err)
 	}
 	assertOutput(t, out, "ts")
@@ -423,7 +424,7 @@ func TestHLSDirectConcatKeepsThePreviousOutputWhenASegmentIsMissing(t *testing.T
 	partsDir, out := muxInputs(t)
 
 	e := &HLSEngine{}
-	if err := e.concatDirect(partsDir, out, 2); err == nil {
+	if err := e.concatDirect(context.Background(), partsDir, out, 2); err == nil {
 		t.Fatal("concat succeeded though segment 1 is missing")
 	}
 	assertPrevious(t, out)
@@ -447,4 +448,17 @@ func TestHLSSegmentCutOffMidBodyLeavesNoSegmentFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertOutput(t, segPath, "0123456789abcdef")
+}
+
+func TestHLSDirectConcatKeepsThePreviousOutputWhenCancelled(t *testing.T) {
+	partsDir, out := muxInputs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	e := &HLSEngine{}
+	if err := e.concatDirect(ctx, partsDir, out, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("concat under a cancelled context = %v, want context.Canceled", err)
+	}
+	assertPrevious(t, out)
+	assertNoStage(t, filepath.Dir(out))
 }
