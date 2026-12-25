@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func symlinkOrSkip(t *testing.T, target, link string) {
@@ -30,52 +32,111 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-func withHook(t *testing.T, hook func(name string)) {
+func withBeforeOpen(t *testing.T, hook func(name string)) {
 	t.Helper()
-	prev := BeforeOpen
-	BeforeOpen = hook
-	t.Cleanup(func() { BeforeOpen = prev })
+	prev := beforeOpen
+	beforeOpen = hook
+	t.Cleanup(func() { beforeOpen = prev })
 }
 
-func TestCreateMakesMissingFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path, 0o666)
+func fixSuffix(t *testing.T, suffix string) {
+	t.Helper()
+	prev := randSuffix
+	randSuffix = func() (string, error) { return suffix, nil }
+	t.Cleanup(func() { randSuffix = prev })
+}
+
+func names(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteString("video"); err != nil {
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func assertOnly(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	if got := names(t, dir); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("directory holds %v, want %v", got, want)
+	}
+}
+
+func begin(t *testing.T, dest, content string) *Stage {
+	t.Helper()
+	s, err := Begin(dest, 0o666)
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
-	if got := readFile(t, path); got != "video" {
+	t.Cleanup(s.Abort)
+	if _, err := s.File().WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestCommitCreatesAMissingDestination(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s := begin(t, dest, "video")
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the destination exists before Commit: %v", err)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestCommitReplacesAnExistingDestination(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	s := begin(t, dest, "video")
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination before Commit = %q, want it untouched", got)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestCommitTwiceFails(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	s := begin(t, dest, "video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); err == nil {
+		t.Fatal("a second Commit succeeded")
+	}
+	if got := readFile(t, dest); got != "video" {
 		t.Fatalf("content = %q", got)
 	}
 }
 
-func TestCreateReplacesExistingRegularFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv.part")
-	writeFile(t, path, "stale partial")
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	if got := readFile(t, path); got != "" {
-		t.Fatalf("content = %q, want an empty file", got)
-	}
-}
-
-func TestCreateRefusesSymlinkAndLeavesTargetAlone(t *testing.T) {
+func TestBeginRefusesSymlinkAndLeavesItAndItsTarget(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "out.mkv")
-	symlinkOrSkip(t, victim, path)
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest)
 
-	f, err := Create(path, 0o666)
+	s, err := Begin(dest, 0o666)
 	if err == nil {
-		f.Close()
-		t.Fatal("Create followed a symlink at the final component")
+		s.Abort()
+		t.Fatal("Begin accepted a symlink at the destination")
 	}
 	if !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
@@ -83,128 +144,192 @@ func TestCreateRefusesSymlinkAndLeavesTargetAlone(t *testing.T) {
 	if got := readFile(t, victim); got != "keep me" {
 		t.Fatalf("victim = %q", got)
 	}
-	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("the planted link was removed or replaced: %v", err)
+	if fi, err := os.Lstat(dest); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was removed or replaced: %v", err)
 	}
+	assertOnly(t, dir, "out.mkv", "victim")
 }
 
-func TestCreateRefusesDirectory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv")
-	if err := os.Mkdir(path, 0o755); err != nil {
+func TestBeginRefusesDirectory(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.Mkdir(dest, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Create(path, 0o666); !errors.Is(err, ErrNotRegular) {
+	if _, err := Begin(dest, 0o666); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}
+	assertOnly(t, dir, "out.mkv")
 }
 
-func TestCreateKeepsHardLinkedFileIntact(t *testing.T) {
+func TestCommitLeavesTheOtherLinkOfAHardLinkedDestinationIntact(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "out.mkv")
-	if err := os.Link(victim, path); err != nil {
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, dest); err != nil {
 		t.Skipf("hard links unavailable: %v", err)
 	}
-	f, err := Create(path, 0o666)
-	if err != nil {
+	s := begin(t, dest, "video")
+	if err := s.Commit(); err != nil {
 		t.Fatal(err)
-	}
-	f.WriteString("video")
-	f.Close()
-	if got := readFile(t, victim); got != "keep me" {
-		t.Fatalf("victim = %q", got)
-	}
-}
-
-func TestCreateRefusesSymlinkPlantedAfterCheck(t *testing.T) {
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "out.mkv")
-	writeFile(t, path, "stale partial")
-	withHook(t, func(name string) {
-		_ = os.Remove(name)
-		symlinkOrSkip(t, victim, name)
-	})
-
-	f, err := Create(path, 0o666)
-	if err == nil {
-		f.Close()
-		t.Fatal("Create opened a symlink planted between its check and its open")
-	}
-	if !Refused(err) {
-		t.Fatalf("err = %v, want a refusal", err)
 	}
 	if got := readFile(t, victim); got != "keep me" {
 		t.Fatalf("victim = %q", got)
 	}
-}
-
-func TestOpenAppendAppendsToRegularFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv.part")
-	writeFile(t, path, "abc")
-	f, err := OpenAppend(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.WriteString("def")
-	f.Close()
-	if got := readFile(t, path); got != "abcdef" {
+	if got := readFile(t, dest); got != "video" {
 		t.Fatalf("content = %q", got)
 	}
 }
 
-func TestOpenAppendRefusesSymlink(t *testing.T) {
+func TestBeginReturnsErrChangedWhenItsStageNameIsTaken(t *testing.T) {
+	fixSuffix(t, "taken")
 	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "out.mkv.part")
-	symlinkOrSkip(t, victim, path)
+	dest := filepath.Join(dir, "out.mkv")
+	planted := filepath.Join(dir, ".out.mkv.taken.stage")
+	writeFile(t, planted, "planted")
 
-	f, err := OpenAppend(path)
+	s, err := Begin(dest, 0o666)
 	if err == nil {
-		f.WriteString("x")
-		f.Close()
-	}
-	if !errors.Is(err, ErrNotRegular) {
-		t.Fatalf("err = %v, want ErrNotRegular", err)
-	}
-	if got := readFile(t, victim); got != "keep me" {
-		t.Fatalf("victim = %q", got)
-	}
-}
-
-func TestOpenAppendRefusesFileReplacedAfterCheck(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "out.mkv.part")
-	writeFile(t, path, "abc")
-	moved := filepath.Join(dir, "moved")
-	withHook(t, func(name string) {
-		if err := os.Rename(name, moved); err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, name, "other")
-	})
-
-	f, err := OpenAppend(path)
-	if err == nil {
-		f.WriteString("x")
-		f.Close()
-		t.Fatal("OpenAppend opened a file other than the one it checked")
+		s.Abort()
+		t.Fatal("Begin opened a file already at its stage name")
 	}
 	if !errors.Is(err, ErrChanged) {
 		t.Fatalf("err = %v, want ErrChanged", err)
 	}
-	if got := readFile(t, path); got != "other" {
-		t.Fatalf("replacement = %q", got)
+	if got := readFile(t, planted); got != "planted" {
+		t.Fatalf("planted file = %q", got)
 	}
 }
 
-func TestOpenAppendMissingFile(t *testing.T) {
-	_, err := OpenAppend(filepath.Join(t.TempDir(), "nope"))
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("err = %v, want ErrNotExist", err)
+func TestBeginDoesNotFollowASymlinkAtItsStageName(t *testing.T) {
+	fixSuffix(t, "taken")
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	symlinkOrSkip(t, victim, filepath.Join(dir, ".out.mkv.taken.stage"))
+
+	s, err := Begin(filepath.Join(dir, "out.mkv"), 0o666)
+	if err == nil {
+		s.File().WriteString("video")
+		s.Abort()
+	}
+	if !errors.Is(err, ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+}
+
+func TestBeginNamesEachStageDifferently(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	a := begin(t, dest, "a")
+	b := begin(t, dest, "b")
+	if a.File().Name() == b.File().Name() {
+		t.Fatalf("two stages share the name %s", a.File().Name())
+	}
+}
+
+func TestBeginKeepsAStageNameWithinTheNameLimit(t *testing.T) {
+	dir := t.TempDir()
+	base := strings.Repeat("é", 120) + ".mkv"
+	dest := filepath.Join(dir, base)
+	s := begin(t, dest, "video")
+	stage := filepath.Base(s.File().Name())
+	if len(stage) > 255 {
+		t.Fatalf("stage name is %d bytes", len(stage))
+	}
+	if !utf8.ValidString(stage) {
+		t.Fatalf("stage name %q splits a character", stage)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertOnly(t, dir, base)
+}
+
+func TestAbortLeavesTheDestinationAndNoStage(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	s := begin(t, dest, "half a video")
+	s.Abort()
+	s.Abort()
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination = %q, want it untouched", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+	if err := s.Commit(); err == nil {
+		t.Fatal("Commit succeeded after Abort")
+	}
+}
+
+func TestAbortAfterCommitKeepsTheResult(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s := begin(t, dest, "video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	s.Abort()
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestCommitReplacesASymlinkSwappedInAtTheDestination(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	s := begin(t, dest, "video")
+	if err := os.Remove(dest); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, victim, dest)
+
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+	fi, err := os.Lstat(dest)
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("destination is not the committed file: %v", err)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestCommitRefusesADirectorySwappedInAndRemovesTheStage(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s := begin(t, dest, "video")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestCommitRunsBeforeCommitWithTheStageAndDestination(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	s := begin(t, dest, "video")
+	var stage, to string
+	prev := BeforeCommit
+	BeforeCommit = func(a, b string) { stage, to = a, b }
+	t.Cleanup(func() { BeforeCommit = prev })
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if stage != s.File().Name() || to != dest {
+		t.Fatalf("BeforeCommit(%q, %q), want (%q, %q)", stage, to, s.File().Name(), dest)
 	}
 }
 
@@ -223,14 +348,17 @@ func TestWriteFileRefusesSymlink(t *testing.T) {
 	}
 }
 
-func TestWriteFileWritesData(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "concat.txt")
+func TestWriteFileReplacesTheFileAndLeavesNoStage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "concat.txt")
+	writeFile(t, path, "a longer earlier list")
 	if err := WriteFile(path, []byte("list"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "list" {
 		t.Fatalf("content = %q", got)
 	}
+	assertOnly(t, dir, "concat.txt")
 }
 
 func TestOpenReadsRegularFile(t *testing.T) {
@@ -262,4 +390,209 @@ func TestOpenRefusesSymlink(t *testing.T) {
 	if !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}
+}
+
+func TestOpenMissingFile(t *testing.T) {
+	_, err := Open(filepath.Join(t.TempDir(), "nope"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+}
+
+func TestOpenRefusesFileReplacedAfterCheck(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "seg_00000.ts")
+	writeFile(t, path, "abc")
+	withBeforeOpen(t, func(name string) {
+		if err := os.Rename(name, filepath.Join(dir, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, name, "other")
+	})
+
+	f, err := Open(path)
+	if err == nil {
+		f.Close()
+		t.Fatal("Open opened a file other than the one it checked")
+	}
+	if !errors.Is(err, ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
+	}
+}
+
+func resume(t *testing.T, dest string) (*Stage, int64) {
+	t.Helper()
+	s, size, err := Resume(dest, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Keep() })
+	return s, size
+}
+
+func TestResumeCreatesAMissingPart(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want 0", size)
+	}
+	if got := s.File().Name(); got != dest+".part" {
+		t.Fatalf("stage name = %q, want %q", got, dest+".part")
+	}
+	assertOnly(t, dir, "out.mkv.part")
+}
+
+func TestResumeAppendsToThePartAnEarlierRunKept(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	first, _ := resume(t, dest)
+	first.File().WriteString("abc")
+	if err := first.Keep(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest+".part"); got != "abc" {
+		t.Fatalf("kept part = %q", got)
+	}
+
+	second, size := resume(t, dest)
+	if size != 3 {
+		t.Fatalf("size = %d, want 3", size)
+	}
+	second.File().WriteString("def")
+	if err := second.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "abcdef" {
+		t.Fatalf("content = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestTruncateRestartsTheStageFromItsBeginning(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest+".part", "stale bytes")
+	s, _ := resume(t, dest)
+	if err := s.Truncate(); err != nil {
+		t.Fatal(err)
+	}
+	s.File().WriteString("new")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "new" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestResumeDiscardsASymlinkedPartAndLeavesItsTarget(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest+".part")
+
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	s.File().WriteString("video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestResumeRefusesAPartThatIsANonEmptyDirectory(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.MkdirAll(filepath.Join(dest+".part", "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := Resume(dest, 0o666)
+	if err == nil {
+		s.Keep()
+		t.Fatal("Resume succeeded with a non-empty directory at .part")
+	}
+	if !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+}
+
+func TestResumeRefusesSymlinkAtTheDestination(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest)
+
+	s, _, err := Resume(dest, 0o666)
+	if err == nil {
+		s.Abort()
+	}
+	if !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv", "victim")
+}
+
+func TestResumeDiscardsAPartReplacedAfterItsCheck(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".part", "abc")
+	moved := filepath.Join(dir, "moved")
+	withBeforeOpen(t, func(name string) {
+		if err := os.Rename(name, moved); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, name, "other")
+	})
+
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	s.File().WriteString("x")
+	if got := readFile(t, moved); got != "abc" {
+		t.Fatalf("the checked file = %q", got)
+	}
+}
+
+func TestCommitAfterKeepFailsAndLeavesThePart(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s, _ := resume(t, dest)
+	s.File().WriteString("abc")
+	if err := s.Keep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); err == nil {
+		t.Fatal("Commit succeeded after Keep")
+	}
+	assertOnly(t, dir, "out.mkv.part")
+}
+
+func TestAbortAfterKeepLeavesThePart(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := resume(t, filepath.Join(dir, "out.mkv"))
+	if err := s.Keep(); err != nil {
+		t.Fatal(err)
+	}
+	s.Abort()
+	assertOnly(t, dir, "out.mkv.part")
+}
+
+func TestKeepAfterAbortDoesNothing(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := resume(t, filepath.Join(dir, "out.mkv"))
+	s.Abort()
+	if err := s.Keep(); err != nil {
+		t.Fatalf("Keep after Abort = %v", err)
+	}
+	assertOnly(t, dir)
 }

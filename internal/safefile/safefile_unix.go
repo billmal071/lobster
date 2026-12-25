@@ -7,19 +7,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 )
 
 var devFD = "/dev/fd"
 
-func childPath(cmd *exec.Cmd, f *os.File) string {
-	if !devFDNames(f) {
-		return f.Name()
+func (s *Stage) childPath(cmd *exec.Cmd) string {
+	if !devFDNames(s.f) {
+		return s.name
 	}
-	cmd.ExtraFiles = append(cmd.ExtraFiles, f)
+	cmd.ExtraFiles = append(cmd.ExtraFiles, s.f)
 	return devFD + "/" + strconv.Itoa(2+len(cmd.ExtraFiles))
 }
 
@@ -39,13 +37,6 @@ func devFDNames(f *os.File) bool {
 
 const existingNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
-func linkCount(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Nlink)
-	}
-	return 0
-}
-
 func refuseSymlink(err error) error {
 	if errors.Is(err, syscall.ELOOP) {
 		return fmt.Errorf("%w: %w", ErrNotRegular, err)
@@ -53,53 +44,51 @@ func refuseSymlink(err error) error {
 	return err
 }
 
-var groupOf = func(fi os.FileInfo) (uint32, bool) {
+type owner struct {
+	uid, gid uint32
+	links    uint64
+}
+
+var ownerOf = func(fi os.FileInfo) (owner, bool) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, false
+		return owner{}, false
 	}
-	return st.Gid, true
+	return owner{uid: st.Uid, gid: st.Gid, links: uint64(st.Nlink)}, true
 }
 
-var chownGroup = func(f *os.File, gid uint32) error { return f.Chown(-1, int(gid)) }
+func ownedSingle(fi os.FileInfo) bool {
+	o, ok := ownerOf(fi)
+	return ok && o.uid == uint32(os.Geteuid()) && o.links == 1
+}
 
-func keepReaders(f *os.File, old os.FileInfo, perm os.FileMode) error {
-	oldGid, oldKnown := groupOf(old)
-	cur, err := f.Stat()
-	if err != nil {
-		return err
+func createMode(perm os.FileMode, old os.FileInfo) os.FileMode {
+	if old == nil {
+		return perm
 	}
-	if gid, ok := groupOf(cur); !(oldKnown && ok && gid == oldGid) {
-		if !oldKnown || chownGroup(f, oldGid) != nil {
-			return nil
-		}
+	return perm & old.Mode().Perm()
+}
+
+func publishMode(mode os.FileMode, stage, dest os.FileInfo) os.FileMode {
+	if dest == nil {
+		return mode
 	}
-	bits := umaskAllows(filepath.Dir(f.Name()), perm&0o070)
-	if bits == 0 {
+	mode &= dest.Mode().Perm()
+	mine, ok := ownerOf(stage)
+	theirs, okDest := ownerOf(dest)
+	if !ok || !okDest || mine.gid != theirs.gid {
+		mode &^= 0o070
+	}
+	return mode
+}
+
+func (s *Stage) chmod(mode os.FileMode) error {
+	if mode == s.current {
 		return nil
 	}
-	return f.Chmod(cur.Mode().Perm() | bits)
-}
-
-var probeSeq atomic.Uint64
-
-// umaskAllows returns the bits of want that a plain create would keep under
-// the process umask. Chmod ignores the umask, so the bits are read off a
-// probe file created with want. Any failure yields no bits.
-func umaskAllows(dir string, want os.FileMode) os.FileMode {
-	if want == 0 {
-		return 0
+	if err := s.f.Chmod(mode); err != nil {
+		return err
 	}
-	name := filepath.Join(dir, fmt.Sprintf(".umask-probe-%d-%d", os.Getpid(), probeSeq.Add(1)))
-	p, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, want)
-	if err != nil {
-		return 0
-	}
-	defer os.Remove(name)
-	defer p.Close()
-	fi, err := p.Stat()
-	if err != nil {
-		return 0
-	}
-	return fi.Mode().Perm() & want
+	s.current = mode
+	return nil
 }

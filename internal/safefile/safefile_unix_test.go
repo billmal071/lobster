@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -14,71 +15,440 @@ import (
 	"lobster/internal/safefile/devfdtest"
 )
 
-func TestOpenAppendRefusesHardLinkedFile(t *testing.T) {
+func withUmask(t *testing.T, mask int) {
+	t.Helper()
+	old := syscall.Umask(mask)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+func chmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != want {
+		t.Fatalf("%s mode = %o, want %o", filepath.Base(path), got, want)
+	}
+}
+
+func stageMode(t *testing.T, s *Stage) os.FileMode {
+	t.Helper()
+	fi, err := s.File().Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+func stubOwner(t *testing.T, change func(fi os.FileInfo, o *owner)) {
+	t.Helper()
+	real := ownerOf
+	ownerOf = func(fi os.FileInfo) (owner, bool) {
+		o, ok := real(fi)
+		change(fi, &o)
+		return o, ok
+	}
+	t.Cleanup(func() { ownerOf = real })
+}
+
+func childWrites(t *testing.T, s *Stage) string {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
+	arg, err := s.ChildPath(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = append(cmd.Args, arg)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	return arg
+}
+
+func recordCreates(t *testing.T) *[]os.FileMode {
+	t.Helper()
+	var modes []os.FileMode
+	real := openNew
+	openNew = func(name string, mode os.FileMode) (*os.File, error) {
+		f, err := real(name, mode)
+		if err == nil {
+			fi, statErr := f.Stat()
+			if statErr != nil {
+				t.Fatal(statErr)
+			}
+			modes = append(modes, fi.Mode().Perm())
+		}
+		return f, err
+	}
+	t.Cleanup(func() { openNew = real })
+	return &modes
+}
+
+func TestBeginRefusesFIFO(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	if err := syscall.Mkfifo(dest, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Begin(dest, 0o666); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestBeginKeepsAPrivateDestinationPrivate(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o600)
+
+	creates := recordCreates(t)
+	s := begin(t, dest, "video")
+	if len(*creates) != 1 || (*creates)[0] != 0o600 {
+		t.Fatalf("modes at creation = %o, want one file created 600", *creates)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o600)
+}
+
+func TestBeginOfAMissingDestinationUsesTheRequestedModeUnderTheUmask(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s := begin(t, dest, "video")
+	assertOnly(t, dir, filepath.Base(s.File().Name()))
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o644)
+}
+
+func groupReadableDest(t *testing.T) string {
+	t.Helper()
+	withUmask(t, 0)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old data")
+	chmod(t, dest, 0o640)
+	return dest
+}
+
+func TestBeginKeepsGroupBitsWhenTheGroupIsTheDestinations(t *testing.T) {
+	dest := groupReadableDest(t)
+	s := begin(t, dest, "video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o640)
+}
+
+func TestBeginDropsGroupBitsBeforeTheFirstWriteWhenTheGroupDiffers(t *testing.T) {
+	dest := groupReadableDest(t)
+	stubOwner(t, func(fi os.FileInfo, o *owner) {
+		if fi.Size() == int64(len("old data")) {
+			o.gid++
+		}
+	})
+	creates := recordCreates(t)
+	dir := filepath.Dir(dest)
+	s, err := Begin(dest, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if len(*creates) != 2 || (*creates)[1] != 0o600 {
+		t.Fatalf("modes at creation = %o, want a second file created 600", *creates)
+	}
+	assertOnly(t, dir, filepath.Base(s.File().Name()), "out.mkv")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o600)
+}
+
+func TestResumeCreatesAPartWithoutGroupBitsWhenTheGroupDiffers(t *testing.T) {
+	dest := groupReadableDest(t)
+	stubOwner(t, func(fi os.FileInfo, o *owner) {
+		if fi.Size() == int64(len("old data")) {
+			o.gid++
+		}
+	})
+	creates := recordCreates(t)
+	s, _ := resume(t, dest)
+	if len(*creates) != 2 || (*creates)[1] != 0o600 {
+		t.Fatalf("modes at creation = %o, want a second file created 600", *creates)
+	}
+	if got := stageMode(t, s); got != 0o600 {
+		t.Fatalf(".part mode = %o, want 600", got)
+	}
+}
+
+func TestResumeDropsGroupBitsFromAKeptPartWhenTheGroupDiffers(t *testing.T) {
+	dest := groupReadableDest(t)
+	writeFile(t, dest+".part", "abc")
+	chmod(t, dest+".part", 0o640)
+	stubOwner(t, func(fi os.FileInfo, o *owner) {
+		if fi.Size() == int64(len("old data")) {
+			o.gid++
+		}
+	})
+	s, size := resume(t, dest)
+	if size != 3 {
+		t.Fatalf("size = %d, want the kept part", size)
+	}
+	if got := stageMode(t, s); got != 0o600 {
+		t.Fatalf(".part mode = %o, want 600", got)
+	}
+}
+
+func TestCommitNarrowsToADestinationMadePrivateDuringTheWrite(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	s := begin(t, dest, "video")
+	chmod(t, dest, 0o600)
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o600)
+}
+
+func TestCommitDoesNotWidenToADestinationOpenedUpDuringTheWrite(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o600)
+	s := begin(t, dest, "video")
+	chmod(t, dest, 0o666)
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o600)
+}
+
+func TestCommitRefusesAStageSwappedAtItsName(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	writeFile(t, victim, "keep me")
-	path := filepath.Join(dir, "out.mkv.part")
-	if err := os.Link(victim, path); err != nil {
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	s := begin(t, dest, "video")
+	name := s.File().Name()
+	if err := os.Remove(name); err != nil {
 		t.Fatal(err)
 	}
+	symlinkOrSkip(t, victim, name)
 
-	f, err := OpenAppend(path)
-	if err == nil {
-		f.WriteString("x")
-		f.Close()
+	if err := s.Commit(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
 	}
-	if !errors.Is(err, ErrLinked) {
-		t.Fatalf("err = %v, want ErrLinked", err)
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination = %q, want it untouched", got)
 	}
 	if got := readFile(t, victim); got != "keep me" {
 		t.Fatalf("victim = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv", "victim")
+}
+
+func TestCommitRefusesAStageRemovedFromItsName(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	s := begin(t, dest, "video")
+	if err := os.Remove(s.File().Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
 	}
 }
 
 func TestChildPathHandsTheOpenFileToTheChild(t *testing.T) {
 	devfdtest.Require(t)
 	dir := t.TempDir()
-	path := filepath.Join(dir, "out.mkv")
-	f, err := Create(path, 0o666)
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := Begin(dest, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer s.Abort()
 
 	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
-	path2, _, err := ChildPath(cmd, f)
+	arg, err := s.ChildPath(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Args = append(cmd.Args, path2)
+	cmd.Args = append(cmd.Args, arg)
 
+	name := s.File().Name()
 	moved := filepath.Join(dir, "moved.mkv")
-	if err := os.Rename(path, moved); err != nil {
+	if err := os.Rename(name, moved); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, path, "planted after create")
+	writeFile(t, name, "planted after create")
 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("child: %v\n%s", err, out)
 	}
 	if got := readFile(t, moved); got != "video" {
-		t.Fatalf("created file = %q, want the child's output", got)
+		t.Fatalf("stage file = %q, want the child's output", got)
 	}
-	if got := readFile(t, path); got != "planted after create" {
+	if got := readFile(t, name); got != "planted after create" {
 		t.Fatalf("file now at the name = %q, the child wrote by name", got)
 	}
 }
 
-func TestOpenAppendDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "out.mkv.part")
-	staged := filepath.Join(dir, "staged")
-	writeFile(t, staged, "abc")
-	if err := os.Rename(staged, path); err != nil {
+func TestChildPathLetsTheChildWriteUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	withUmask(t, 0o277)
+	s, err := Begin(dest, 0o666)
+	if err != nil {
 		t.Fatal(err)
 	}
-	withHook(t, func(name string) {
+	defer s.Abort()
+
+	childWrites(t, s)
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o400)
+	chmod(t, dest, 0o600)
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestKeepRestoresTheModeChildPathWidened(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	withUmask(t, 0o277)
+	s, _, err := Resume(dest, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childWrites(t, s)
+	if err := s.Keep(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest+".part", 0o400)
+}
+
+func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
+	prev := devFD
+	devFD = filepath.Join(t.TempDir(), "no-dev-fd")
+	t.Cleanup(func() { devFD = prev })
+
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	s, err := Begin(dest, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+
+	if arg := childWrites(t, s); arg != s.File().Name() {
+		t.Fatalf("path = %q, want the stage's name %q", arg, s.File().Name())
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestChildPathFallsBackWhenDevFDDoesNotNameTheFile(t *testing.T) {
+	prev := devFD
+	devFD = t.TempDir()
+	t.Cleanup(func() { devFD = prev })
+	for n := 0; n < 256; n++ {
+		writeFile(t, filepath.Join(devFD, strconv.Itoa(n)), "another file")
+	}
+
+	s, err := Begin(filepath.Join(t.TempDir(), "out.mkv"), 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+
+	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
+	arg, err := s.ChildPath(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arg != s.File().Name() {
+		t.Fatalf("path = %q, want the stage's name when %s/N does not name the file", arg, devFD)
+	}
+	if len(cmd.ExtraFiles) != 0 {
+		t.Fatalf("ExtraFiles = %d, want none on the fallback", len(cmd.ExtraFiles))
+	}
+}
+
+func TestOpenRefusesHardLinkedFile(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	path := filepath.Join(dir, "seg_00000.ts")
+	if err := os.Link(victim, path); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(path)
+	if err == nil {
+		f.Close()
+	}
+	if !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("err = %v, want ErrNotOwned", err)
+	}
+}
+
+func TestOpenRefusesAnotherUsersFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seg_00000.ts")
+	writeFile(t, path, "segment")
+	stubOwner(t, func(_ os.FileInfo, o *owner) { o.uid++ })
+	f, err := Open(path)
+	if err == nil {
+		f.Close()
+	}
+	if !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("err = %v, want ErrNotOwned", err)
+	}
+}
+
+func TestOpenRefusesSymlinkPlantedAfterCheck(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	path := filepath.Join(dir, "seg_00000.ts")
+	writeFile(t, path, "abc")
+	withBeforeOpen(t, func(name string) {
+		_ = os.Remove(name)
+		symlinkOrSkip(t, victim, name)
+	})
+
+	f, err := Open(path)
+	if err == nil {
+		f.Close()
+		t.Fatal("Open followed a symlink planted between its check and its open")
+	}
+	if !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("err = %v, want ELOOP from a no-follow open", err)
+	}
+	if !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+}
+
+func TestOpenDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "seg_00000.ts")
+	writeFile(t, path, "abc")
+	withBeforeOpen(t, func(name string) {
 		if err := os.Rename(name, filepath.Join(dir, "moved")); err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +459,7 @@ func TestOpenAppendDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		f, err := OpenAppend(path)
+		f, err := Open(path)
 		if err == nil {
 			f.Close()
 		}
@@ -98,311 +468,142 @@ func TestOpenAppendDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("OpenAppend opened a FIFO")
+			t.Fatal("Open opened a FIFO")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("OpenAppend blocked opening a FIFO with no reader")
+		t.Fatal("Open blocked opening a FIFO with no writer")
 	}
 }
 
-func withUmask(t *testing.T, mask int) {
-	t.Helper()
-	old := syscall.Umask(mask)
-	t.Cleanup(func() { syscall.Umask(old) })
-}
-
-func runChild(t *testing.T, f *os.File) (finish func() error) {
-	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
-	arg, finish, err := ChildPath(cmd, f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Args = append(cmd.Args, arg)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("child: %v\n%s", err, out)
-	}
-	return finish
-}
-
-func TestChildPathLetsTheChildWriteUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv")
-	withUmask(t, 0o277)
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	finish := runChild(t, f)
-	if err := finish(); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode().Perm(); got != 0o400 {
-		t.Fatalf("mode after finish = %o, want the umask's 0400", got)
-	}
-	if got := readFile(t, path); got != "video" {
-		t.Fatalf("content = %q", got)
-	}
-}
-
-func TestChildPathFinishRefusesANameReplacedWhileTheChildRan(t *testing.T) {
+func TestResumeRestartsAHardLinkedPartAndLeavesTheOtherLink(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "out.mkv")
-	f, err := Create(path, 0o666)
-	if err != nil {
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, dest+".part"); err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
 
-	finish := runChild(t, f)
-	if err := os.Rename(path, filepath.Join(dir, "moved")); err != nil {
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	s.File().WriteString("video")
+	if err := s.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, path, "planted")
-	if err := finish(); !errors.Is(err, ErrChanged) {
-		t.Fatalf("finish = %v, want ErrChanged", err)
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
 	}
-}
-
-func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
-	prev := devFD
-	devFD = filepath.Join(t.TempDir(), "no-dev-fd")
-	t.Cleanup(func() { devFD = prev })
-
-	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
-	arg, finish, err := ChildPath(cmd, f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if arg != path {
-		t.Fatalf("path = %q, want the file's name %q", arg, path)
-	}
-	cmd.Args = append(cmd.Args, arg)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("child: %v\n%s", err, out)
-	}
-	if err := finish(); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, path); got != "video" {
+	if got := readFile(t, dest); got != "video" {
 		t.Fatalf("content = %q", got)
 	}
 }
 
-func TestChildPathFinishRefusesANameRemovedWhileTheChildRan(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	finish := runChild(t, f)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := finish(); !errors.Is(err, ErrChanged) {
-		t.Fatalf("finish = %v, want ErrChanged", err)
-	}
-}
-
-func TestChildPathFallsBackWhenDevFDDoesNotNameTheFile(t *testing.T) {
-	prev := devFD
-	devFD = t.TempDir()
-	t.Cleanup(func() { devFD = prev })
-
-	path := filepath.Join(t.TempDir(), "out.mkv")
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	cmd := exec.Command("/bin/sh", "-c", `printf video > "$1"`, "sh")
-	arg, _, err := ChildPath(cmd, f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if arg != path {
-		t.Fatalf("path = %q, want the file's name %q when %s/N does not name the file", arg, path, devFD)
-	}
-	if len(cmd.ExtraFiles) != 0 {
-		t.Fatalf("ExtraFiles = %d, want none on the fallback", len(cmd.ExtraFiles))
-	}
-}
-
-func TestCreateKeepsTheRestrictiveModeOfTheFileItReplaces(t *testing.T) {
-	withUmask(t, 0o022)
-	path := filepath.Join(t.TempDir(), "out.mkv.part")
-	writeFile(t, path, "old")
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	f, err := Create(path, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %o, want 600", got)
-	}
-}
-
-func TestCreateOfAMissingFileUsesTheRequestedModeUnderTheUmask(t *testing.T) {
-	withUmask(t, 0o022)
-	path := filepath.Join(t.TempDir(), "out.mkv.part")
-
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode().Perm(); got != 0o644 {
-		t.Fatalf("mode = %o, want 644", got)
-	}
-}
-
-func stubGroups(t *testing.T, oldSize int64, oldGid uint32, chown func(*os.File, uint32) error) {
-	t.Helper()
-	realGroup, realChown := groupOf, chownGroup
-	groupOf = func(fi os.FileInfo) (uint32, bool) {
-		g, ok := realGroup(fi)
-		if fi.Size() == oldSize {
-			return oldGid, true
+func TestResumeRestartsAPartOwnedByAnotherUser(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest+".part", "theirs")
+	stubOwner(t, func(fi os.FileInfo, o *owner) {
+		if fi.Size() == int64(len("theirs")) {
+			o.uid++
 		}
-		return g, ok
+	})
+	if _, size := resume(t, dest); size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
 	}
-	chownGroup = chown
-	t.Cleanup(func() { groupOf, chownGroup = realGroup, realChown })
 }
 
-func replaceWithGroupBits(t *testing.T) (string, os.FileInfo) {
-	t.Helper()
+func TestResumeRestartsAPartItCannotWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a read-only file for writing")
+	}
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest+".part", "read-only")
+	chmod(t, dest+".part", 0o400)
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	if _, err := s.File().WriteString("video"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeReplacesAFIFOAtPart(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	if err := syscall.Mkfifo(dest+".part", 0o666); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := resume(t, dest)
+	fi, err := os.Lstat(s.File().Name())
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf(".part is not a regular file: %v", err)
+	}
+}
+
+func TestResumeDiscardsASymlinkPlantedAfterItsCheck(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".part", "abc")
+	withBeforeOpen(t, func(name string) {
+		_ = os.Remove(name)
+		symlinkOrSkip(t, victim, name)
+	})
+
+	s, size := resume(t, dest)
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start", size)
+	}
+	s.File().WriteString("video")
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+}
+
+func TestResumeNarrowsAPartWiderThanTheDestination(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o600)
+	writeFile(t, dest+".part", "abc")
+
+	s, size := resume(t, dest)
+	if size != 3 {
+		t.Fatalf("size = %d, want 3", size)
+	}
+	if got := stageMode(t, s); got != 0o600 {
+		t.Fatalf(".part mode = %o, want 600", got)
+	}
+}
+
+func TestResumeNarrowsAPartWiderThanTheRequestedMode(t *testing.T) {
 	withUmask(t, 0)
-	path := filepath.Join(t.TempDir(), "out.mkv.part")
-	writeFile(t, path, "old data")
-	if err := os.Chmod(path, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path, fi
-}
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest+".part", "abc")
+	chmod(t, dest+".part", 0o666)
 
-func TestCreateSkipsTheChownWhenTheReplacementHasTheSameGroup(t *testing.T) {
-	path, _ := replaceWithGroupBits(t)
-	realChown := chownGroup
-	chowns := 0
-	chownGroup = func(f *os.File, gid uint32) error { chowns++; return realChown(f, gid) }
-	t.Cleanup(func() { chownGroup = realChown })
-	f, err := Create(path, 0o666)
+	s, _, err := Resume(dest, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
-	if chowns != 0 {
-		t.Fatalf("chown called %d times, want 0 when the group matches", chowns)
-	}
-	fi, _ := os.Stat(path)
-	if got := fi.Mode().Perm(); got != 0o640 {
-		t.Fatalf("mode = %o, want 640", got)
+	defer s.Keep()
+	if got := stageMode(t, s); got != 0o644 {
+		t.Fatalf(".part mode = %o, want 644", got)
 	}
 }
 
-func TestCreateHasNoGroupBitsWhenTheChownRuns(t *testing.T) {
-	path, old := replaceWithGroupBits(t)
-	want, _ := groupOf(old)
-	var seen os.FileMode
-	stubGroups(t, old.Size(), want+1, func(f *os.File, gid uint32) error {
-		fi, err := f.Stat()
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen = fi.Mode().Perm()
-		return nil
-	})
-	f, err := Create(path, 0o666)
-	if err != nil {
+func TestKeepAfterACommitThatNarrowedTheModeDoesNothing(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	s := begin(t, dest, "video")
+	chmod(t, dest, 0o600)
+	if err := s.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
-	if seen&0o070 != 0 {
-		t.Fatalf("mode at chown = %o, want no group bits", seen)
-	}
-}
-
-func TestCreateKeepsNoGroupBitsTheUmaskStrips(t *testing.T) {
-	path, _ := replaceWithGroupBits(t)
-	withUmask(t, 0o077)
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	fi, _ := os.Stat(path)
-	if got := fi.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %o, want 600 under umask 077", got)
-	}
-}
-
-func TestCreateRestoresTheOldGroupWhenTheReplacementGotAnother(t *testing.T) {
-	path, old := replaceWithGroupBits(t)
-	want, _ := groupOf(old)
-	var chowned []uint32
-	stubGroups(t, old.Size(), want+1, func(f *os.File, gid uint32) error {
-		chowned = append(chowned, gid)
-		return nil
-	})
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	if len(chowned) != 1 || chowned[0] != want+1 {
-		t.Fatalf("chown calls = %v, want [%d]", chowned, want+1)
-	}
-	fi, _ := os.Stat(path)
-	if got := fi.Mode().Perm(); got != 0o640 {
-		t.Fatalf("mode = %o, want 640 when the group was restored", got)
-	}
-}
-
-func TestCreateDropsGroupBitsWhenTheOldGroupCannotBeRestored(t *testing.T) {
-	path, old := replaceWithGroupBits(t)
-	want, _ := groupOf(old)
-	stubGroups(t, old.Size(), want+1, func(*os.File, uint32) error { return syscall.EPERM })
-	f, err := Create(path, 0o666)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	fi, _ := os.Stat(path)
-	if got := fi.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %o, want 600", got)
+	if err := s.Keep(); err != nil {
+		t.Fatalf("Keep after Commit = %v", err)
 	}
 }

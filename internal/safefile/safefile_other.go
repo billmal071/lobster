@@ -7,15 +7,19 @@ import (
 	"os/exec"
 )
 
-func childPath(cmd *exec.Cmd, f *os.File) string {
-	f.Close()
-	return f.Name()
+func (s *Stage) childPath(*exec.Cmd) string {
+	s.close()
+	return s.name
 }
 
 const existingNoFollow = 0
 
-func linkCount(os.FileInfo) uint64 { return 0 }
-
 func refuseSymlink(err error) error { return err }
 
-func keepReaders(*os.File, os.FileInfo, os.FileMode) error { return nil }
+func ownedSingle(os.FileInfo) bool { return true }
+
+func createMode(perm os.FileMode, _ os.FileInfo) os.FileMode { return perm }
+
+func publishMode(mode os.FileMode, _, _ os.FileInfo) os.FileMode { return mode }
+
+func (s *Stage) chmod(os.FileMode) error { return nil }
