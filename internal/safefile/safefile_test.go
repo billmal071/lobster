@@ -703,3 +703,20 @@ func TestResumeAsUsesItsOwnSuffixAndLeavesAPartAlone(t *testing.T) {
 	}
 	assertOnly(t, dir, "out.mkv", "out.mkv.part")
 }
+
+func TestCommitRefusesADirectorySwappedInAndRemovesABeginAtStage(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.File().WriteString("video")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv")
+}

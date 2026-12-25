@@ -714,3 +714,78 @@ func TestAFailedRenameDoesNotChangeTheModeOfAFileSwappedInAtThePartName(t *testi
 	}
 	assertMode(t, other, 0o400)
 }
+
+func TestBeginAtStageGetsNoOwnerBitsItsDestinationLacks(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+	s, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if got := stageMode(t, s); got != 0o444 {
+		t.Fatalf("stage mode = %o, want 444: only a resumable stage stays owner-writable", got)
+	}
+}
+
+func commitWithNameSwappedDuringRename(t *testing.T, swap func(name string)) error {
+	t.Helper()
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+	s, _ := resume(t, dest)
+	realRename := renameFile
+	renameFile = func(from, _ string) error {
+		if err := os.Remove(from); err != nil {
+			t.Fatal(err)
+		}
+		swap(from)
+		return errors.New("injected rename failure")
+	}
+	t.Cleanup(func() { renameFile = realRename })
+
+	done := make(chan error, 1)
+	go func() { done <- s.Commit() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Commit blocked opening what was swapped in at the stage name")
+		return nil
+	}
+}
+
+func fifoWithReleasedReaders(t *testing.T, name string) {
+	t.Helper()
+	if err := syscall.Mkfifo(name, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if w, err := os.OpenFile(name, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			w.Close()
+		}
+	})
+}
+
+func TestAFailedRenameDoesNotBlockOnAFIFOSwappedInAtThePartName(t *testing.T) {
+	err := commitWithNameSwappedDuringRename(t, func(name string) { fifoWithReleasedReaders(t, name) })
+	if err == nil || err.Error() != "injected rename failure" {
+		t.Fatalf("Commit = %v, want the rename failure", err)
+	}
+}
+
+func TestAFailedRenameDoesNotFollowASymlinkSwappedInAtThePartName(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	fifoWithReleasedReaders(t, fifo)
+	err := commitWithNameSwappedDuringRename(t, func(name string) {
+		if err := os.Symlink(fifo, name); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err == nil || err.Error() != "injected rename failure" {
+		t.Fatalf("Commit = %v, want the rename failure", err)
+	}
+}
