@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,7 +62,25 @@ func rangeServer(data []byte) *httptest.Server {
 	}))
 }
 
-func TestHTTPDownloadRefusesSymlinkAtPart(t *testing.T) {
+func assertOutput(t *testing.T, out, want string) {
+	t.Helper()
+	fi, err := os.Lstat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file: %v", filepath.Base(out), fi.Mode())
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
+
+func TestHTTPDownloadDiscardsASymlinkedPartAndLeavesItsTarget(t *testing.T) {
 	srv := rangeServer([]byte("0123456789"))
 	defer srv.Close()
 	dir := t.TempDir()
@@ -70,13 +89,14 @@ func TestHTTPDownloadRefusesSymlinkAtPart(t *testing.T) {
 	plantSymlink(t, victim, out+".part")
 
 	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
-	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
-		t.Fatal("download succeeded through a symlinked .part")
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatalf("download over a symlinked .part = %v, want a fresh start", err)
 	}
 	assertVictimIntact(t, victim)
+	assertOutput(t, out, "0123456789")
 }
 
-func TestHTTPResumeRefusesSymlinkAtPart(t *testing.T) {
+func TestHTTPResumeDiscardsASymlinkedPartAndLeavesItsTarget(t *testing.T) {
 	srv := rangeServer([]byte("0123456789abcdef"))
 	defer srv.Close()
 	dir := t.TempDir()
@@ -85,10 +105,117 @@ func TestHTTPResumeRefusesSymlinkAtPart(t *testing.T) {
 	plantSymlink(t, victim, out+".part")
 
 	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
-	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
-		t.Fatal("resume succeeded through a symlinked .part")
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatalf("resume over a symlinked .part = %v, want a fresh start", err)
 	}
 	assertVictimIntact(t, victim)
+	assertOutput(t, out, "0123456789abcdef")
+}
+
+func TestHTTPDownloadStartsOverAPartLeftByAnEarlierDownload(t *testing.T) {
+	var ranges atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			ranges.Add(1)
+		}
+		w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", []byte("stale and longer than the file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := ranges.Load(); n != 0 {
+		t.Fatalf("%d requests asked for a range, want a download from the start", n)
+	}
+	assertOutput(t, out, "0123456789")
+}
+
+func cutOffServer(t *testing.T, data []byte, cut int, failures int32) (*httptest.Server, func() []string) {
+	t.Helper()
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var ranges []string
+	seen := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), ranges...)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rh := r.Header.Get("Range")
+		mu.Lock()
+		ranges = append(ranges, rh)
+		mu.Unlock()
+		var start int
+		if rh != "" {
+			fmt.Sscanf(rh, "bytes=%d-", &start)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)-start))
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+		}
+		if calls.Add(1) <= failures {
+			w.Write(data[start : start+cut])
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+			return
+		}
+		w.Write(data[start:])
+	}))
+	t.Cleanup(srv.Close)
+	return srv, seen
+}
+
+func TestHTTPRetryAsksForTheBytesAlreadyInThePart(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	srv, ranges := cutOffServer(t, data, 4, 1)
+	out := filepath.Join(t.TempDir(), "out.mkv")
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 2}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ranges(), ","); got != ",bytes=4-" {
+		t.Fatalf("Range headers = %q, want none then bytes=4-", got)
+	}
+	assertOutput(t, out, string(data))
+}
+
+func TestHTTPFailedDownloadKeepsThePartAndThePreviousOutput(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	srv, ranges := cutOffServer(t, data, 4, 2)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.mkv")
+	if err := os.WriteFile(out, []byte("previous"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 2}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+		t.Fatal("download succeeded though every response was cut off")
+	}
+	assertOutput(t, out, "previous")
+	assertOutput(t, out+".part", "01234567")
+
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if all := ranges(); all[len(all)-1] != "bytes=8-" {
+		got := all[len(all)-1]
+		t.Fatalf("Range on the next run = %q, want bytes=8-", got)
+	}
+	assertOutput(t, out, string(data))
+	if _, err := os.Lstat(out + ".part"); !os.IsNotExist(err) {
+		t.Fatalf(".part left behind after success: %v", err)
+	}
 }
 
 func TestHLSRefusesSymlinkedPartsDir(t *testing.T) {
@@ -148,7 +275,7 @@ func TestHLSRefusesSymlinkAtOutput(t *testing.T) {
 	assertVictimIntact(t, victim)
 }
 
-func TestHTTPRefusalIsNotRetried(t *testing.T) {
+func TestHTTPRefusesSymlinkAtOutputBeforeAnyRequest(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -158,15 +285,19 @@ func TestHTTPRefusalIsNotRetried(t *testing.T) {
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
 	out := filepath.Join(dir, "out.mkv")
-	plantSymlink(t, victim, out+".part")
+	plantSymlink(t, victim, out)
 
 	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
 	err := e.Download(context.Background(), srv.URL, out, Headers{}, nil)
 	if !errors.Is(err, safefile.ErrNotRegular) {
 		t.Fatalf("err = %v, want ErrNotRegular", err)
 	}
-	if n := requests.Load(); n != 1 {
-		t.Fatalf("server saw %d requests, want 1: a refusal was retried", n)
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("server saw %d requests, want none", n)
+	}
+	assertVictimIntact(t, victim)
+	if fi, err := os.Lstat(out); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link at the output was removed or replaced: %v", err)
 	}
 }
 

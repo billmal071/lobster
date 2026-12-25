@@ -50,7 +50,7 @@ func TestHTTPResumeRestartsHardLinkedPartFromZero(t *testing.T) {
 	assertVictimIntact(t, victim)
 }
 
-func TestHTTPResumeKeepsRestartingWhileTheLinkedPartIsUntouched(t *testing.T) {
+func TestHTTPResumeOfAHardLinkedPartSucceedsAfterAFailedFirstRequest(t *testing.T) {
 	data := []byte("0123456789abcdef")
 	var calls atomic.Int32
 	var rangeSeen atomic.Bool
@@ -91,7 +91,7 @@ func TestHTTPResumeKeepsRestartingWhileTheLinkedPartIsUntouched(t *testing.T) {
 		t.Fatalf("output = %q, want %q", got, data)
 	}
 	if rangeSeen.Load() {
-		t.Fatal("a request sent Range for a .part that is still hard-linked")
+		t.Fatal("a request sent Range though the hard-linked .part was restarted empty")
 	}
 	assertVictimIntact(t, victim)
 }
@@ -289,4 +289,21 @@ func TestHLSMuxKeepsConcatListPermissionsUnderAGroupWritableUmask(t *testing.T) 
 	}
 	assertPerm(t, kept, 0o644)
 	assertPerm(t, out, 0o664)
+}
+
+func TestHTTPDownloadKeepsAPrivateOutputPrivate(t *testing.T) {
+	srv := rangeServer([]byte("0123456789"))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out, []byte("previous"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(setUmask(0o022))
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertOutput(t, out, "0123456789")
+	assertPerm(t, out, 0o600)
 }

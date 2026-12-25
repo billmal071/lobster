@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,32 +21,31 @@ type HTTPEngine struct {
 
 func (e *HTTPEngine) Type() string { return "http" }
 
-// Download fetches the full file from streamURL to outputPath.
+// Download fetches the full file from streamURL to outputPath, starting over any .part an earlier download left.
 func (e *HTTPEngine) Download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	return e.download(ctx, streamURL, outputPath, hdr, progressFn, 0)
+	return e.download(ctx, streamURL, outputPath, hdr, progressFn, false)
 }
 
-// Resume continues a partial download by checking the .part file size. A .part with more than one link is restarted from zero instead, leaving the other link untouched.
+// Resume continues a partial download from the bytes already in the .part file.
 func (e *HTTPEngine) Resume(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	partPath := outputPath + ".part"
-	info, err := os.Stat(partPath)
-	if err != nil || info.Size() == 0 {
-		return e.Download(ctx, streamURL, outputPath, hdr, progressFn)
-	}
-	if f, err := safefile.Open(partPath); errors.Is(err, safefile.ErrLinked) {
-		return e.Download(ctx, streamURL, outputPath, hdr, progressFn)
-	} else if err == nil {
-		f.Close()
-	}
-	return e.download(ctx, streamURL, outputPath, hdr, progressFn, info.Size())
+	return e.download(ctx, streamURL, outputPath, hdr, progressFn, true)
 }
 
-// download writes the stream to outputPath+".part" and renames it into place on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), resuming each retry from the bytes already on disk.
-func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, offset int64) error {
-	partPath := outputPath + ".part"
-
-	if err := os.MkdirAll(filepath.Dir(partPath), 0755); err != nil {
+// download writes the stream to outputPath+".part" through one open handle and renames it over outputPath on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), each attempt continuing from the bytes already in the .part, and leaves the .part in place when it fails.
+func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, resume bool) error {
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return fmt.Errorf("creating directory: %w", err)
+	}
+
+	part, _, err := safefile.Resume(outputPath, 0o644)
+	if err != nil {
+		return fmt.Errorf("opening part file: %w", err)
+	}
+	defer part.Keep()
+	if !resume {
+		if err := part.Truncate(); err != nil {
+			return fmt.Errorf("restarting part file: %w", err)
+		}
 	}
 
 	maxRetries := e.MaxRetries
@@ -68,39 +66,31 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 				return ctx.Err()
 			case <-time.After(delay):
 			}
-			offset = resumeOffset(partPath, offset)
 		}
 
-		lastErr = e.doRequest(ctx, streamURL, partPath, hdr, progressFn, offset)
+		lastErr = e.doRequest(ctx, streamURL, part, hdr, progressFn)
 		if lastErr == nil {
-			return os.Rename(partPath, outputPath)
+			if err := part.Commit(); err != nil {
+				return fmt.Errorf("publishing download: %w", err)
+			}
+			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
-		}
-		if safefile.Refused(lastErr) {
-			return lastErr
 		}
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// resumeOffset returns where the next attempt resumes: the size of the partial on disk, or zero while it is still hard-linked, so a restart stays a restart until lobster has created its own file.
-func resumeOffset(partPath string, offset int64) int64 {
-	info, err := os.Stat(partPath)
+// doRequest makes one request for url, asking for the bytes after those already in part, and appends the body to part. A server that ignores the range restarts part from the beginning.
+func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc) error {
+	f := part.File()
+	info, err := f.Stat()
 	if err != nil {
-		return offset
+		return fmt.Errorf("reading part file: %w", err)
 	}
-	if f, err := safefile.Open(partPath); errors.Is(err, safefile.ErrLinked) {
-		return 0
-	} else if err == nil {
-		f.Close()
-	}
-	return info.Size()
-}
+	offset := info.Size()
 
-// doRequest makes one request for url, asking for a byte range from offset when it is positive, and appends the body to partPath. A server that ignores the range restarts the file from the beginning.
-func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr Headers, progressFn ProgressFunc, offset int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("creating request: %w", err)
@@ -117,13 +107,13 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 	}
 	defer resp.Body.Close()
 
-	// Handle range response.
 	switch resp.StatusCode {
 	case http.StatusOK:
-		// Server doesn't support range or fresh download. Start from beginning.
+		if err := part.Truncate(); err != nil {
+			return fmt.Errorf("restarting part file: %w", err)
+		}
 		offset = 0
 	case http.StatusPartialContent:
-		// Range request honored, append to existing file.
 	default:
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
@@ -132,18 +122,6 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 	if resp.ContentLength > 0 {
 		totalBytes = resp.ContentLength + offset
 	}
-
-	var f *os.File
-	if offset > 0 && resp.StatusCode == http.StatusPartialContent {
-		f, err = safefile.OpenAppend(partPath)
-	} else {
-		offset = 0
-		f, err = safefile.Create(partPath, 0o644)
-	}
-	if err != nil {
-		return fmt.Errorf("opening part file: %w", err)
-	}
-	defer f.Close()
 
 	// Copy with progress reporting.
 	buf := make([]byte, 32*1024)
