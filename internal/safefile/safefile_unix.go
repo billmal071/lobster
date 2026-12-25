@@ -84,11 +84,13 @@ func publishMode(mode os.FileMode, stage os.FileInfo, readers []os.FileInfo) os.
 	return mode
 }
 
+var chmodStage = (*os.File).Chmod
+
 func (s *Stage) chmod(mode os.FileMode) error {
 	if mode == s.current {
 		return nil
 	}
-	if err := s.f.Chmod(mode); err != nil {
+	if err := chmodStage(s.f, mode); err != nil {
 		return err
 	}
 	s.current = mode

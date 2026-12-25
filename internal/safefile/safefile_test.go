@@ -1026,3 +1026,83 @@ func TestStageInfoDescribesItsFile(t *testing.T) {
 		t.Fatal("Info is not the file at the stage's name")
 	}
 }
+
+var errSetup = errors.New("setup step failed")
+
+// failSetup makes the named step of setting up a stage fail.
+func failSetup(t *testing.T, step string) {
+	t.Helper()
+	stat, seek := statStage, seekEnd
+	t.Cleanup(func() { statStage, seekEnd = stat, seek })
+	switch step {
+	case "stat":
+		statStage = func(*os.File) (os.FileInfo, error) { return nil, errSetup }
+	case "seek":
+		seekEnd = func(*os.File) (int64, error) { return 0, errSetup }
+	default:
+		t.Fatalf("unknown step %q", step)
+	}
+}
+
+func TestBeginRemovesItsFileWhenSetupFails(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	failSetup(t, "stat")
+	if _, err := Begin(dest, 0o666); !errors.Is(err, errSetup) {
+		t.Fatalf("Begin = %v, want the setup failure", err)
+	}
+	if _, err := BeginAt(dest, ".rest.dpart", 0o666); !errors.Is(err, errSetup) {
+		t.Fatalf("BeginAt = %v, want the setup failure", err)
+	}
+	assertOnly(t, dir)
+}
+
+func TestResumeAsLeavesAPartThatWasThereWhenSetupFails(t *testing.T) {
+	for _, step := range []string{"stat", "seek"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "out.mkv")
+			writeFile(t, dest+".part", "earlier work")
+			failSetup(t, step)
+			if _, _, err := ResumeAs(dest, ".part", 0o666); !errors.Is(err, errSetup) {
+				t.Fatalf("ResumeAs = %v, want the setup failure", err)
+			}
+			if got := readFile(t, dest+".part"); got != "earlier work" {
+				t.Fatalf("part = %q, want it left as it was", got)
+			}
+			assertOnly(t, dir, "out.mkv.part")
+		})
+	}
+}
+
+func TestResumeAsRemovesAPartItCreatedWhenSetupFails(t *testing.T) {
+	for _, step := range []string{"stat", "seek"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			failSetup(t, step)
+			if _, _, err := ResumeAs(filepath.Join(dir, "out.mkv"), ".part", 0o666); !errors.Is(err, errSetup) {
+				t.Fatalf("ResumeAs = %v, want the setup failure", err)
+			}
+			assertOnly(t, dir)
+		})
+	}
+}
+
+func TestPublishLeavesTheFinishedFileWhenSetupFails(t *testing.T) {
+	for _, step := range []string{"stat", "seek"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "out.mkv")
+			writeFile(t, dest+".dpart", "finished")
+			kept := infoAt(dest, ".dpart")
+			failSetup(t, step)
+			if err := Publish(dest, ".dpart", 0o666, kept); !errors.Is(err, errSetup) {
+				t.Fatalf("Publish = %v, want the setup failure", err)
+			}
+			if got := readFile(t, dest+".dpart"); got != "finished" {
+				t.Fatalf("finished file = %q, want it left as it was", got)
+			}
+			assertOnly(t, dir, "out.mkv.dpart")
+		})
+	}
+}

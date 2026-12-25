@@ -1393,3 +1393,32 @@ func TestDiscardFailsWhenAFileCannotBeRemoved(t *testing.T) {
 		t.Fatalf("err = %v, want a permission error", err)
 	}
 }
+
+func failChmod(t *testing.T) {
+	t.Helper()
+	prev := chmodStage
+	chmodStage = func(*os.File, os.FileMode) error { return errSetup }
+	t.Cleanup(func() { chmodStage = prev })
+}
+
+func TestAFileThatWasThereSurvivesAFailedChmodAtSetup(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".dpart", "finished")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o600)
+	kept := infoAt(dest, ".dpart")
+	failChmod(t)
+
+	if _, _, err := ResumeAs(dest, ".dpart", 0o666); !errors.Is(err, errSetup) {
+		t.Fatalf("ResumeAs = %v, want the setup failure", err)
+	}
+	if err := Publish(dest, ".dpart", 0o666, kept); !errors.Is(err, errSetup) {
+		t.Fatalf("Publish = %v, want the setup failure", err)
+	}
+	if got := readFile(t, dest+".dpart"); got != "finished" {
+		t.Fatalf("file = %q, want it left as it was", got)
+	}
+	assertOnly(t, dir, "out.mkv", "out.mkv.dpart")
+}

@@ -57,6 +57,7 @@ type Stage struct {
 	limits   []string
 	rollback *os.File
 	kept     bool
+	existed  bool
 	closed   bool
 	done     bool
 }
@@ -94,7 +95,7 @@ func beginNamed(dest, name string, perm os.FileMode, replace bool, limits []stri
 	if err != nil {
 		return nil, err
 	}
-	s, err := newStage(f, name, dest, perm, readers, false)
+	s, err := newStage(f, name, dest, perm, readers, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -171,21 +172,29 @@ func ResumeAs(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*St
 	if err != nil {
 		return nil, 0, err
 	}
-	if f == nil {
+	existed := f != nil
+	if !existed {
 		if f, err = createNarrow(name, perm, readers); err != nil {
 			return nil, 0, err
 		}
 	}
-	return keptStage(f, name, dest, perm, readers, noWiderThan)
+	return keptStage(f, name, dest, perm, readers, noWiderThan, existed)
 }
 
-func keptStage(f *os.File, name, dest string, perm os.FileMode, readers []os.FileInfo, limits []string) (*Stage, int64, error) {
-	s, err := newStage(f, name, dest, perm, readers, true)
+// Steps of setting up a stage on its open file, variables so that tests can
+// make one fail.
+var (
+	statStage = (*os.File).Stat
+	seekEnd   = func(f *os.File) (int64, error) { return f.Seek(0, io.SeekEnd) }
+)
+
+func keptStage(f *os.File, name, dest string, perm os.FileMode, readers []os.FileInfo, limits []string, existed bool) (*Stage, int64, error) {
+	s, err := newStage(f, name, dest, perm, readers, true, existed)
 	if err != nil {
 		return nil, 0, err
 	}
 	s.limits = limits
-	size, err := f.Seek(0, io.SeekEnd)
+	size, err := seekEnd(f)
 	if err != nil {
 		s.giveUp()
 		return nil, 0, err
@@ -213,7 +222,7 @@ func Publish(dest, suffix string, perm os.FileMode, kept os.FileInfo, noWiderTha
 		f.Close()
 		return &os.PathError{Op: "publish", Path: name, Err: ErrChanged}
 	}
-	s, _, err := keptStage(f, name, dest, perm, readers, noWiderThan)
+	s, _, err := keptStage(f, name, dest, perm, readers, noWiderThan, true)
 	if err != nil {
 		return err
 	}
@@ -313,16 +322,19 @@ func createNarrow(name string, perm os.FileMode, readers []os.FileInfo) (*os.Fil
 	return createExclusive(name, narrowed)
 }
 
-func newStage(f *os.File, name, dest string, perm os.FileMode, readers []os.FileInfo, kept bool) (*Stage, error) {
-	id, err := f.Stat()
+// newStage wraps f, open at name. existed says the file was there before
+// this call and not created by it: such a file is left in place when the
+// stage cannot be set up, and a file this call created is removed.
+func newStage(f *os.File, name, dest string, perm os.FileMode, readers []os.FileInfo, kept, existed bool) (*Stage, error) {
+	id, err := statStage(f)
 	if err != nil {
 		f.Close()
-		if !kept {
+		if !existed {
 			os.Remove(name)
 		}
 		return nil, err
 	}
-	s := &Stage{f: f, name: name, dest: dest, id: id, current: id.Mode().Perm(), kept: kept}
+	s := &Stage{f: f, name: name, dest: dest, id: id, current: id.Mode().Perm(), kept: kept, existed: existed}
 	s.mode = publishMode(s.current&createMode(perm, readers), id, readers)
 	if err := s.chmod(s.working()); err != nil {
 		s.giveUp()
@@ -331,10 +343,11 @@ func newStage(f *os.File, name, dest string, perm os.FileMode, readers []os.File
 	return s, nil
 }
 
-// giveUp ends a stage that could not be set up. A stage from ResumeAs or
-// Publish leaves its file, which may hold an earlier run's work.
+// giveUp ends a stage that could not be set up. A file that was there before
+// the stage is left, as it may hold an earlier run's work; one the stage
+// created is removed.
 func (s *Stage) giveUp() {
-	if s.kept {
+	if s.existed {
 		s.Keep()
 		return
 	}
