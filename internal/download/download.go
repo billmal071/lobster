@@ -230,14 +230,17 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 // runFFmpegDownload runs a single ffmpeg download attempt. If a partial file
 // already exists at outputPath, it probes its duration and uses -ss to seek
 // past the already-downloaded content, appending to a temporary file and then
-// concatenating the parts.
+// concatenating the parts. An existing output with no readable duration is
+// replaced the same way: the download goes to the .part file and is renamed
+// over the output once ffmpeg succeeds.
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
 	// Check if we can resume from a partial download.
 	resumeFromSec := probeDuration(outputPath)
 
 	targetPath := outputPath
-	if resumeFromSec > 0 {
-		// When resuming, write to a temporary file; we'll concatenate after.
+	_, statErr := os.Lstat(outputPath)
+	staged := resumeFromSec == 0 && statErr == nil
+	if resumeFromSec > 0 || staged {
 		targetPath = outputPath + ".part"
 	}
 	target, err := safefile.Create(targetPath, 0o666)
@@ -245,6 +248,11 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return fmt.Errorf("creating download target: %w", err)
 	}
 	defer target.Close()
+	created, err := target.Stat()
+	if err != nil {
+		os.Remove(targetPath)
+		return fmt.Errorf("creating download target: %w", err)
+	}
 
 	cmd := exec.Command(ffmpegPath)
 	targetArg, finishTarget, err := childPath(cmd, target)
@@ -340,6 +348,17 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 			return fmt.Errorf("concatenating resume parts: %w", err)
 		}
 		os.Remove(targetPath)
+	}
+
+	if staged {
+		beforePublish(targetPath)
+		if err := os.Rename(targetPath, outputPath); err != nil {
+			os.Remove(targetPath)
+			return fmt.Errorf("replacing the earlier download: %w", err)
+		}
+		if err := safefile.Check(outputPath, created); err != nil {
+			return fmt.Errorf("checking the published download: %w", err)
+		}
 	}
 
 	return nil

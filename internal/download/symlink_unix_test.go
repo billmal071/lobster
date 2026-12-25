@@ -464,3 +464,43 @@ func TestDownloadRemovesThePartWhenFFmpegCannotStart(t *testing.T) {
 		t.Fatalf(".part left behind after ffmpeg failed to start: %v", err)
 	}
 }
+
+func TestRunFFmpegDownloadKeepsTheOldOutputWhenFFmpegCannotStart(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+
+	err := runFFmpegDownload("/nonexistent/ffmpeg", testStream(), "Film", "", output)
+	if err == nil {
+		t.Fatal("download succeeded with an ffmpeg that cannot start")
+	}
+	assertPartialKept(t, output)
+	if _, err := os.Lstat(output + ".part"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".part left behind: %v", err)
+	}
+}
+
+func TestRunFFmpegDownloadReplacesAnUnreadableOutputOnceFFmpegSucceeds(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(output); string(got) != "video" {
+		t.Fatalf("output = %q, want the new download", got)
+	}
+	if _, err := os.Lstat(output + ".part"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".part left behind: %v", err)
+	}
+}
+
+func mustLookPath(t *testing.T, name string) string {
+	t.Helper()
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
