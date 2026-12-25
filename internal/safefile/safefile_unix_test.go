@@ -957,3 +957,31 @@ func TestCommitLeavesNoDescriptorOpen(t *testing.T) {
 		t.Fatalf("%d descriptors open after Commit, %d before", after, before)
 	}
 }
+
+func TestCommitFailsWhenAFileItMustBeNoWiderThanCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(sub, "base")
+	writeFile(t, base, "abc")
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	s, err := BeginAt(dest, ".join", 0o666, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, sub, "a file where the directory was")
+
+	if err := s.Commit(); err == nil {
+		t.Fatal("Commit published without reading the file it must be no wider than")
+	}
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination = %q, want it untouched", got)
+	}
+}

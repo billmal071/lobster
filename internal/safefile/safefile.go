@@ -342,8 +342,9 @@ func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
 // ErrChanged when the stage's name no longer names the stage, and
 // ErrNotRegular when a directory or other non-regular file is at the
 // destination; a symlink there is replaced, not followed. The mode is
-// narrowed again to the regular files now at the destination and at the
-// names given to BeginAt.
+// narrowed again to the regular file now at the destination and to the files
+// now at the names given to BeginAt; one of those that is gone is skipped,
+// and one that cannot be read fails the Commit.
 func (s *Stage) Commit() error {
 	if s.done {
 		return errors.New("safefile: stage already finished")
@@ -389,9 +390,14 @@ func (s *Stage) publish() error {
 	}
 	readers := []os.FileInfo{dest}
 	for _, limit := range s.limits {
-		if fi, err := os.Lstat(limit); err == nil {
-			readers = append(readers, fi)
+		fi, err := os.Lstat(limit)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil {
+			return err
+		}
+		readers = append(readers, fi)
 	}
 	s.mode = publishMode(s.mode, s.id, readers)
 	if err := s.chmod(s.mode); err != nil {
