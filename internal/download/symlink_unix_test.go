@@ -287,6 +287,9 @@ func TestDownloadFailsWhenItsPartIsSwappedWhileFFmpegRan(t *testing.T) {
 	if n := len(tools.calls(t)); n != 1 {
 		t.Fatalf("ffmpeg ran %d times, want 1: a refusal was retried", n)
 	}
+	if target, err := os.Readlink(previous + ".dpart"); err != nil || target != victim {
+		t.Fatalf("the link swapped in at .dpart = %q, %v, want it left alone after a refusal", target, err)
+	}
 }
 
 func TestDownloadRefusesSymlinkAtOutput(t *testing.T) {
@@ -1096,4 +1099,20 @@ func TestDownloadWorksForATitleWhoseWorkingNamesWouldBeTooLong(t *testing.T) {
 			t.Fatalf("ffmpeg was given a %d-byte name", len(name))
 		}
 	}
+}
+
+func TestDownloadLeavesNoWorkFileForALongTitleWhenEveryAttemptFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_FAIL", "1")
+	t.Setenv("FAKE_PART_DURATION", "12")
+	dir := t.TempDir()
+	title := strings.Repeat("a", 246)
+
+	if _, err := Download(testStream(), title, dir, ""); err == nil {
+		t.Fatal("Download succeeded though every ffmpeg run failed")
+	}
+	if safefile.WorkName(filepath.Join(dir, title+".mkv"), ".dpart") == filepath.Join(dir, title+".mkv.dpart") {
+		t.Skip("the title was shortened before the download")
+	}
+	assertOnly(t, dir)
 }

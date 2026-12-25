@@ -127,14 +127,11 @@ var dupFD = func(fd uintptr) (int, error) {
 	return unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
 }
 
-var chmodNoFollow = func(name string, mode os.FileMode) error {
-	return unix.Fchmodat(unix.AT_FDCWD, name, uint32(mode), unix.AT_SYMLINK_NOFOLLOW)
-}
-
-// giveOwnerReadWrite adds owner read and write bits to the regular,
-// single-link file at name, which the kernel allows only to its owner, through a descriptor when the file can
-// be opened either way and otherwise by name without following a symlink,
-// then to 0600. It reports whether the bits were added.
+// giveOwnerReadWrite adds owner read and write bits to the file at name
+// and reports whether it did. It opens the file without following a
+// symlink, read-only or else write-only, and changes the mode of that open
+// file only if it is regular and has one link. A file it cannot open either
+// way is left alone: the mode of a name is never changed.
 func giveOwnerReadWrite(name string) bool {
 	for _, flag := range []int{os.O_RDONLY, os.O_WRONLY} {
 		f, err := os.OpenFile(name, flag|existingNoFollow, 0)
@@ -148,11 +145,7 @@ func giveOwnerReadWrite(name string) bool {
 		}
 		return f.Chmod(fi.Mode().Perm()|0o600) == nil
 	}
-	fi, err := os.Lstat(name)
-	if err != nil || !regularSingle(fi) {
-		return false
-	}
-	return chmodNoFollow(name, 0o600) == nil
+	return false
 }
 
 func regularSingle(fi os.FileInfo) bool {

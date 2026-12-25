@@ -1058,16 +1058,13 @@ func TestResumeRepairsItsOwnPartThatLacksOwnerBits(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a file whatever its mode")
 	}
-	for _, mode := range []os.FileMode{0o400, 0o200, 0o444, 0o000} {
+	for _, mode := range []os.FileMode{0o400, 0o200, 0o444} {
 		t.Run(fmt.Sprintf("%03o", mode), func(t *testing.T) {
 			withUmask(t, 0o022)
 			dest := filepath.Join(t.TempDir(), "out.mkv")
 			writeFile(t, dest, "old")
 			chmod(t, dest, 0o444)
 			keptPartWithMode(t, dest, mode)
-			if mode == 0 && !canChmodWithoutFollowing(t) {
-				t.Skip("this kernel cannot chmod a name without following it")
-			}
 
 			s, size := resume(t, dest)
 			if size != int64(len("finished")) {
@@ -1091,13 +1088,6 @@ func readFile2(t *testing.T, path string) string {
 	t.Helper()
 	chmod(t, path, 0o600)
 	return readFile(t, path)
-}
-
-func canChmodWithoutFollowing(t *testing.T) bool {
-	t.Helper()
-	probe := filepath.Join(t.TempDir(), "probe")
-	writeFile(t, probe, "")
-	return chmodNoFollow(probe, 0o600) == nil
 }
 
 func TestResumeDoesNotRepairAHardLinkedPart(t *testing.T) {
@@ -1184,23 +1174,6 @@ func TestCommitOfAStageThatIsNotKeptNeedsNoRollbackDescriptor(t *testing.T) {
 	}
 }
 
-func TestResumeRepairsAWriteOnlyPartWhereNamesCannotBeChmodded(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root opens a file whatever its mode")
-	}
-	dest := filepath.Join(t.TempDir(), "out.mkv")
-	keptPartWithMode(t, dest, 0o200)
-	realChmod := chmodNoFollow
-	chmodNoFollow = func(string, os.FileMode) error { return syscall.EOPNOTSUPP }
-	t.Cleanup(func() { chmodNoFollow = realChmod })
-
-	s, size := resume(t, dest)
-	defer s.Abort()
-	if size != int64(len("finished")) {
-		t.Fatalf("size = %d, want the kept bytes", size)
-	}
-}
-
 func TestGiveOwnerReadWriteLeavesWhatIsNotARegularSingleLinkFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a file whatever its mode")
@@ -1224,5 +1197,55 @@ func TestGiveOwnerReadWriteLeavesWhatIsNotARegularSingleLinkFile(t *testing.T) {
 			}
 			assertMode(t, name, mode)
 		}
+	}
+}
+
+func TestResumeReplacesItsOwnPartThatCannotBeOpenedAtAll(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	keptPartWithMode(t, dest, 0o000)
+
+	s, size := resume(t, dest)
+	defer s.Abort()
+	if size != 0 {
+		t.Fatalf("size = %d, want a fresh start: the mode of a name is never changed", size)
+	}
+	if _, err := s.File().WriteString("video"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeNeverChangesTheModeOfAHardLinkSwappedInAtThePartName(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	for _, mode := range []os.FileMode{0o000, 0o400, 0o555} {
+		dir := t.TempDir()
+		victim := filepath.Join(t.TempDir(), "victim")
+		writeFile(t, victim, "keep me")
+		chmod(t, victim, mode)
+		dest := filepath.Join(dir, "out.mkv")
+		keptPartWithMode(t, dest, 0o000)
+		realBefore := beforeOpen
+		beforeOpen = func(name string) {
+			beforeOpen = realBefore
+			if err := os.Remove(name); err != nil {
+				t.Error(err)
+			}
+			if err := os.Link(victim, name); err != nil {
+				t.Error(err)
+			}
+		}
+		t.Cleanup(func() { beforeOpen = realBefore })
+
+		s, size := resume(t, dest)
+		if size != 0 {
+			t.Fatalf("victim %03o: size = %d, want a fresh start", mode, size)
+		}
+		s.Abort()
+		assertMode(t, victim, mode)
 	}
 }
