@@ -101,11 +101,15 @@ func tbcplOutageWarnings() []map[string]any {
 		return nil
 	}
 	d := tbcplCatVal.DroppedCache
+	cache := fmt.Sprintf("its %d-day-old cache", d.AgeDays)
+	if d.NoSites {
+		cache = "its cache, which named no sites,"
+	}
 	return []map[string]any{{
 		"code":           "tbcpl_list_outdated",
 		"cache_age_days": d.AgeDays,
-		"message": fmt.Sprintf("the TBCPL list could not be refreshed (%s) and its %d-day-old cache was set aside for the built-in list, so live TV playlists from TBCPL may be missing",
-			d.Err, d.AgeDays),
+		"message": fmt.Sprintf("the TBCPL list could not be refreshed (%s) and %s was set aside for the built-in list, so live TV playlists from TBCPL may be missing",
+			d.Err, cache),
 	}}
 }
 

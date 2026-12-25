@@ -97,8 +97,8 @@ func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 				cl.log("tbcpl: using stale cache")
 				return c
 			}
-			dropped = &DroppedCache{AgeDays: int(age / (24 * time.Hour)), Err: err.Error()}
-			if len(c.Sites) == 0 {
+			dropped = &DroppedCache{AgeDays: int(age / (24 * time.Hour)), NoSites: len(c.Sites) == 0, Err: err.Error()}
+			if dropped.NoSites {
 				cl.warn("TBCPL cache names no sites; refresh failed: %v; using the built-in list", err)
 			} else {
 				cl.warn("TBCPL list is %d days old; refresh failed: %v; using the built-in list", dropped.AgeDays, err)

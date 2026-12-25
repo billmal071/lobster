@@ -353,7 +353,7 @@ func TestLoadRecordsTheDroppedOverAgeCache(t *testing.T) {
 	if cat.DroppedCache == nil {
 		t.Fatal("DroppedCache not set after an over-age cache was set aside")
 	}
-	if cat.DroppedCache.AgeDays != 31 || !strings.Contains(cat.DroppedCache.Err, "http 404") {
+	if cat.DroppedCache.AgeDays != 31 || cat.DroppedCache.NoSites || !strings.Contains(cat.DroppedCache.Err, "http 404") {
 		t.Fatalf("DroppedCache = %+v, want 31 days and the 404", *cat.DroppedCache)
 	}
 }
@@ -498,8 +498,8 @@ func TestLoadReportsACachedListWithNoSitesAsDropped(t *testing.T) {
 			if cat.DroppedCache == nil {
 				t.Fatal("DroppedCache not set after a cache naming no sites was set aside")
 			}
-			if cat.DroppedCache.AgeDays != tc.days || !strings.Contains(cat.DroppedCache.Err, "http 404") {
-				t.Fatalf("DroppedCache = %+v, want %d days and the 404", *cat.DroppedCache, tc.days)
+			if cat.DroppedCache.AgeDays != tc.days || !cat.DroppedCache.NoSites || !strings.Contains(cat.DroppedCache.Err, "http 404") {
+				t.Fatalf("DroppedCache = %+v, want NoSites, %d days and the 404", *cat.DroppedCache, tc.days)
 			}
 			if len(warn.lines) != 1 {
 				t.Fatalf("want exactly one warning, got %q", warn.lines)

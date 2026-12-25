@@ -51,7 +51,7 @@ func assertOutageWarning(t *testing.T, holder map[string]any) {
 	if w["code"] != "tbcpl_list_outdated" || w["cache_age_days"] != float64(31) {
 		t.Fatalf("warning = %v", w)
 	}
-	if msg, _ := w["message"].(string); !strings.Contains(msg, "http 503") {
+	if msg, _ := w["message"].(string); !strings.Contains(msg, "http 503") || !strings.Contains(msg, "its 31-day-old cache was set aside") {
 		t.Fatalf("warning message does not name the refresh failure: %q", msg)
 	}
 }
@@ -131,5 +131,25 @@ func TestChannelsHasNoTBCPLOutageWarningWithTheFeedOff(t *testing.T) {
 	}
 	if w, ok := decodeEnvelope(t, r)["warnings"]; ok {
 		t.Fatalf("warnings = %v, want none with tbcpl_feed off", w)
+	}
+}
+
+func TestChannelsOutageWarningSaysAnEmptyCacheNamedNoSites(t *testing.T) {
+	seedTBCPLCatalog(t, nil, &tbcpl.Catalog{DroppedCache: &tbcpl.DroppedCache{NoSites: true, Err: "https://tbcpl.lol/links.json: http 503"}})
+	r := runCLIWithConfig(t, configuredPlaylistTOML(t), "channels")
+	if r.err != nil {
+		t.Fatalf("channels: %v (stdout=%s)", r.err, r.stdout.String())
+	}
+	ws, _ := decodeEnvelope(t, r)["warnings"].([]any)
+	if len(ws) != 1 {
+		t.Fatalf("warnings = %v, want one TBCPL outage entry", ws)
+	}
+	w := ws[0].(map[string]any)
+	if w["code"] != "tbcpl_list_outdated" || w["cache_age_days"] != float64(0) {
+		t.Fatalf("warning = %v", w)
+	}
+	msg, _ := w["message"].(string)
+	if !strings.Contains(msg, "http 503") || !strings.Contains(msg, "its cache, which named no sites, was set aside") || strings.Contains(msg, "day-old") {
+		t.Fatalf("message does not say the cache named no sites: %q", msg)
 	}
 }
