@@ -200,6 +200,78 @@ func TestHLSResume(t *testing.T) {
 	if got != 4 {
 		t.Errorf("requests made: got %d, want 4 (1 playlist + 3 segments)", got)
 	}
+
+	if _, err := os.Stat(partsDir); !os.IsNotExist(err) {
+		t.Errorf("staging directory left behind after resume: stat err = %v", err)
+	}
+}
+
+func TestHLSDownloadKeepsForeignFilesInStagingDirectory(t *testing.T) {
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "Heat (1995).mkv")
+	partsDir := out + ".parts"
+	foreign := filepath.Join(partsDir, "Season 01", "S01E01 - Pilot.mkv")
+	if err := os.MkdirAll(filepath.Dir(foreign), 0o755); err != nil {
+		t.Fatalf("creating foreign directory: %v", err)
+	}
+	if err := os.WriteFile(foreign, []byte("pilot"), 0o644); err != nil {
+		t.Fatalf("writing foreign file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(partsDir, "concat.txt"), []byte("file 'seg_00000.ts'\n"), 0o644); err != nil {
+		t.Fatalf("writing leftover concat.txt: %v", err)
+	}
+	segmentNamedDir := filepath.Join(partsDir, "seg_00009.ts")
+	if err := os.Mkdir(segmentNamedDir, 0o755); err != nil {
+		t.Fatalf("creating foreign directory named like a segment: %v", err)
+	}
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
+		t.Fatalf("output not written: info = %v, err = %v", info, err)
+	}
+	if got, err := os.ReadFile(foreign); err != nil || string(got) != "pilot" {
+		t.Errorf("foreign file not preserved: content = %q, err = %v", got, err)
+	}
+	if info, err := os.Stat(segmentNamedDir); err != nil || !info.IsDir() {
+		t.Errorf("foreign directory named like a segment not preserved: err = %v", err)
+	}
+	for _, own := range []string{"seg_00000.ts", "seg_00001.ts", "seg_00002.ts", "concat.txt"} {
+		if _, err := os.Stat(filepath.Join(partsDir, own)); !os.IsNotExist(err) {
+			t.Errorf("engine file %s left in staging directory: stat err = %v", own, err)
+		}
+	}
+}
+
+func TestHLSDownloadRemovesSegmentsLeftByALongerPlaylist(t *testing.T) {
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	partsDir := out + ".parts"
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatalf("creating staging directory: %v", err)
+	}
+	for _, stale := range []string{"seg_00004.ts", "seg_123456.ts"} {
+		if err := os.WriteFile(filepath.Join(partsDir, stale), []byte("stale"), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", stale, err)
+		}
+	}
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	if _, err := os.Stat(partsDir); !os.IsNotExist(err) {
+		entries, _ := os.ReadDir(partsDir)
+		t.Errorf("staging directory left behind with %d entries: stat err = %v", len(entries), err)
+	}
 }
 
 type countingRoundTripper struct {

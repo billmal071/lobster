@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,7 +50,7 @@ func (e *HLSEngine) ResumeWithID(ctx context.Context, downloadID int, streamURL,
 	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, downloadID)
 }
 
-// downloadHLS fetches the playlist, downloads the segments that are not already recorded as complete for downloadID into outputPath+".parts", reporting progress per segment, then muxes them into outputPath and removes the parts directory.
+// downloadHLS fetches the playlist, downloads the segments that are not already recorded as complete for downloadID into outputPath+".parts", reporting progress per segment, then muxes them into outputPath, removes the files it staged there and removes the parts directory when nothing else is left in it.
 func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, downloadID int) error {
 	partsDir := outputPath + ".parts"
 	if err := os.MkdirAll(partsDir, 0755); err != nil {
@@ -186,10 +187,23 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 		return fmt.Errorf("muxing segments: %w", err)
 	}
 
-	// Clean up parts directory.
-	os.RemoveAll(partsDir)
+	removeStagedFiles(partsDir)
 
 	return nil
+}
+
+var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts$`)
+
+// removeStagedFiles deletes every regular file named like a segment and concat.txt from partsDir, then partsDir itself when that leaves it empty.
+func removeStagedFiles(partsDir string) {
+	entries, _ := os.ReadDir(partsDir)
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && segmentFileName.MatchString(entry.Name()) {
+			_ = os.Remove(filepath.Join(partsDir, entry.Name()))
+		}
+	}
+	_ = os.Remove(filepath.Join(partsDir, "concat.txt"))
+	_ = os.Remove(partsDir)
 }
 
 // downloadSegment downloads one segment, retrying with exponential backoff up to MaxRetries attempts (three when unset) and stopping early when ctx is cancelled.
