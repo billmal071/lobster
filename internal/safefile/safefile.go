@@ -351,7 +351,8 @@ func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
 // ErrChanged when the stage's name no longer names the stage, and
 // ErrNotRegular when a directory or other non-regular file is at the
 // destination; a symlink there is replaced, not followed. The mode is
-// narrowed again to the regular file now at the destination and to the files
+// A stage from ResumeAs keeps owner read until the rename has happened. The
+// mode is narrowed again to the regular file now at the destination and to the files
 // now at the names given to BeginAt; one of those that is gone is skipped,
 // and one that cannot be read fails the Commit.
 func (s *Stage) Commit() error {
@@ -361,6 +362,7 @@ func (s *Stage) Commit() error {
 	BeforeCommit(s.name, s.dest)
 	err := s.publish()
 	if err == nil {
+		s.setFinalMode()
 		s.done = true
 	} else if s.kept && !errors.Is(err, ErrChanged) {
 		s.restoreWorkingMode()
@@ -409,7 +411,7 @@ func (s *Stage) publish() error {
 		readers = append(readers, fi)
 	}
 	s.mode = publishMode(s.mode, s.id, readers)
-	if err := s.chmod(s.mode); err != nil {
+	if err := s.chmod(s.beforeRename()); err != nil {
 		return err
 	}
 	if err := s.holdForRollback(); err != nil {

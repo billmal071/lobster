@@ -116,6 +116,24 @@ func (s *Stage) restoreWorkingMode() {
 	}
 }
 
+// beforeRename is the mode a stage has across the rename: its final mode,
+// and for a kept stage also owner read, so that a run killed there leaves a
+// part that can be opened and resumed.
+func (s *Stage) beforeRename() os.FileMode {
+	if s.kept {
+		return s.mode | 0o400
+	}
+	return s.mode
+}
+
+// setFinalMode gives a kept stage, now at its destination, its exact mode
+// through the descriptor held across the rename.
+func (s *Stage) setFinalMode() {
+	if s.rollback != nil {
+		s.rollback.Chmod(s.mode)
+	}
+}
+
 func (s *Stage) dropRollback() {
 	if s.rollback != nil {
 		s.rollback.Close()
@@ -130,7 +148,7 @@ var dupFD = func(fd uintptr) (int, error) {
 // giveOwnerReadWrite adds owner read and write bits to the file at name
 // and reports whether it did. It opens the file without following a
 // symlink, read-only or else write-only, and changes the mode of that open
-// file only if it is regular and has one link. A file it cannot open either
+// file only if it is regular, has one link and belongs to the caller. A file it cannot open either
 // way is left alone: the mode of a name is never changed.
 func giveOwnerReadWrite(name string) bool {
 	for _, flag := range []int{os.O_RDONLY, os.O_WRONLY} {
@@ -140,7 +158,7 @@ func giveOwnerReadWrite(name string) bool {
 		}
 		defer f.Close()
 		fi, err := f.Stat()
-		if err != nil || !regularSingle(fi) {
+		if err != nil || !regularSingle(fi) || !ownedByCaller(fi) {
 			return false
 		}
 		return f.Chmod(fi.Mode().Perm()|0o600) == nil

@@ -31,3 +31,7 @@ func (s *Stage) holdForRollback() error { return nil }
 func giveOwnerReadWrite(string) bool { return false }
 
 func (s *Stage) dropRollback() {}
+
+func (s *Stage) beforeRename() os.FileMode { return s.mode }
+
+func (s *Stage) setFinalMode() {}

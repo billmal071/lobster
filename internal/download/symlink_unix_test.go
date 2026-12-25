@@ -664,6 +664,9 @@ func TestDownloadLeavesNoWorkFileWhenEveryAttemptFails(t *testing.T) {
 	if err := os.WriteFile(previous, []byte("previous"), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(previous, 0o640); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
 		t.Fatal("Download succeeded though every ffmpeg run failed")

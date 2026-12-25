@@ -82,14 +82,13 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doRequest makes one request for url, asking for the bytes after those already in part, or for the whole file when fromStart is set, and appends the body to part. A response with the whole file restarts part from the beginning; partial content is refused when no range was asked for or when its Content-Range starts at another byte; part is not changed before a response is accepted, which accepted reports.
+// doRequest makes one request for url, asking for the bytes after the end of part, where it also moves the write position, or for the whole file when fromStart is set, and appends the body to part. A response with the whole file restarts part from the beginning; partial content is refused when no range was asked for or when its Content-Range is malformed or starts at another byte, and a body that ends before the total it declares is an error; part is not changed before a response is accepted, which accepted reports.
 func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc, fromStart bool) (accepted bool, err error) {
 	f := part.File()
-	info, err := f.Stat()
+	offset, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return false, fmt.Errorf("reading part file: %w", err)
 	}
-	offset := info.Size()
 	if fromStart {
 		offset = 0
 	}
@@ -110,6 +109,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 	}
 	defer resp.Body.Close()
 
+	var declaredTotal int64
 	switch resp.StatusCode {
 	case http.StatusOK:
 		if err := part.Truncate(); err != nil {
@@ -120,8 +120,12 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 		if offset == 0 {
 			return false, fmt.Errorf("partial content for a request without a range")
 		}
-		if cr := resp.Header.Get("Content-Range"); cr != "" && !rangeStartsAt(cr, offset) {
-			return false, fmt.Errorf("partial content %q does not start at byte %d", cr, offset)
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			start, total := parseContentRange(cr)
+			if start != offset {
+				return false, fmt.Errorf("partial content %q is not a byte range starting at byte %d", cr, offset)
+			}
+			declaredTotal = total
 		}
 	default:
 		return false, fmt.Errorf("unexpected status %d", resp.StatusCode)
@@ -163,14 +167,31 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 		progressFn(written, totalBytes)
 	}
 
+	if written < declaredTotal {
+		return false, fmt.Errorf("received %d of the %d bytes the server declared", written, declaredTotal)
+	}
 	return true, nil
 }
 
-// rangeStartsAt reports whether a Content-Range value is a byte range that
-// starts at offset.
-func rangeStartsAt(contentRange string, offset int64) bool {
-	unit, rest, _ := strings.Cut(contentRange, " ")
-	first, _, _ := strings.Cut(rest, "-")
-	start, err := strconv.ParseInt(first, 10, 64)
-	return strings.EqualFold(unit, "bytes") && err == nil && start == offset
+// parseContentRange reads "bytes start-end/total" and returns start and
+// total, with total 0 when it is "*". It returns a start of -1 for another
+// unit, a missing or non-numeric part, an end before start and a total not
+// past end.
+func parseContentRange(v string) (start, total int64) {
+	unit, rest, _ := strings.Cut(v, " ")
+	span, size, _ := strings.Cut(rest, "/")
+	first, last, _ := strings.Cut(span, "-")
+	from, errFrom := strconv.ParseUint(first, 10, 63)
+	to, errTo := strconv.ParseUint(last, 10, 63)
+	if !strings.EqualFold(unit, "bytes") || errFrom != nil || errTo != nil || to < from {
+		return -1, 0
+	}
+	if size == "*" {
+		return int64(from), 0
+	}
+	whole, err := strconv.ParseUint(size, 10, 63)
+	if err != nil || whole <= to {
+		return -1, 0
+	}
+	return int64(from), int64(whole)
 }

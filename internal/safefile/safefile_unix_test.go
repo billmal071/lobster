@@ -1249,3 +1249,57 @@ func TestResumeNeverChangesTheModeOfAHardLinkSwappedInAtThePartName(t *testing.T
 		assertMode(t, victim, mode)
 	}
 }
+
+func TestCommitKeepsAPartReadableByItsOwnerUntilTheRename(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o200)
+	s, _ := resume(t, dest)
+	s.File().WriteString("finished")
+	var atRename os.FileMode
+	realRename := renameFile
+	renameFile = func(from, to string) error {
+		fi, err := os.Lstat(from)
+		if err != nil {
+			return err
+		}
+		atRename = fi.Mode().Perm()
+		return realRename(from, to)
+	}
+	t.Cleanup(func() { renameFile = realRename })
+
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if atRename != 0o600 {
+		t.Fatalf("mode at the rename = %o, want 600: owner-readable so a killed run can resume it, nothing for group or other that the destination lacks under the umask", atRename)
+	}
+	assertMode(t, dest, 0o200)
+}
+
+func TestGiveOwnerReadWriteLeavesAFileOfAnotherUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	name := filepath.Join(t.TempDir(), "out.mkv.part")
+	writeFile(t, name, "abc")
+	chmod(t, name, 0o400)
+	stubOwner(t, func(_ os.FileInfo, o *owner) { o.uid++ })
+	if giveOwnerReadWrite(name) {
+		t.Error("a file reported as another user's was given owner bits")
+	}
+	assertMode(t, name, 0o400)
+}
+
+func TestCommitOfAStageThatIsNotKeptAddsNoOwnerRead(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o200)
+	s := begin(t, dest, "video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o200)
+}

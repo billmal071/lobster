@@ -491,3 +491,112 @@ func TestHTTPResumeAppendsPartialContentFromItsOffset(t *testing.T) {
 		assertOutput(t, out, "0123456789tail")
 	}
 }
+
+func TestHTTPRetryWritesAtTheOffsetItAsksForWhenThePartGrewMeanwhile(t *testing.T) {
+	data := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCD")
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", data[:10], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	var appendErr, secondRange atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			f, err := os.OpenFile(out+".part", os.O_WRONLY|os.O_APPEND, 0)
+			if err == nil {
+				_, err = f.Write(data[10:30])
+				f.Close()
+			}
+			if err != nil {
+				appendErr.Store(err)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		secondRange.Store(r.Header.Get("Range"))
+		var start int
+		fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(data)-1, len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(data[start:])
+	}))
+	defer srv.Close()
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 2}
+	err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil)
+	if stored := appendErr.Load(); stored != nil {
+		t.Fatal(stored)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := secondRange.Load(); got != "bytes=30-" {
+		t.Fatalf("retry asked for %q, want the bytes after the end of the part", got)
+	}
+	assertOutput(t, out, string(data))
+}
+
+func TestHTTPResumeRefusesAMalformedContentRange(t *testing.T) {
+	for _, contentRange := range []string{
+		"bytes 10-x/14", "bytes 10-13", "bytes 10-/14", "bytes 10-13/x", "bytes 10-13/",
+		"bytes 10-5/14", "bytes 10-13/12", "bytes 10-13/13", "bytes -13/14", "bytes x-13/14",
+	} {
+		srv := partialContentServer(t, contentRange, "tail")
+		out := filepath.Join(t.TempDir(), "out.mkv")
+		if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+		if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+			t.Fatalf("Resume accepted Content-Range %q", contentRange)
+		}
+		if got, err := os.ReadFile(out + ".part"); err != nil || string(got) != "0123456789" {
+			t.Fatalf("Content-Range %q: .part = %q, %v, want it untouched", contentRange, got, err)
+		}
+	}
+}
+
+func TestHTTPResumeDoesNotPublishFewerBytesThanTheDeclaredTotal(t *testing.T) {
+	data := []byte("0123456789abcdefghij")
+	var ranges []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ranges = append(ranges, r.Header.Get("Range"))
+		mu.Unlock()
+		var start int
+		fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start)
+		end := start + 4
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(data[start : end+1])
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", data[:5], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 2}
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err == nil {
+		t.Fatal("Resume published a file shorter than the total the server declared")
+	}
+	if _, err := os.Lstat(out); !os.IsNotExist(err) {
+		t.Fatalf("output exists: %v", err)
+	}
+	if got, err := os.ReadFile(out + ".part"); err != nil || string(got) != string(data[:15]) {
+		t.Fatalf(".part = %q, %v, want the 15 bytes received so far", got, err)
+	}
+	mu.Lock()
+	seen := append([]string(nil), ranges...)
+	mu.Unlock()
+	if len(seen) != 2 || seen[0] != "bytes=5-" || seen[1] != "bytes=10-" {
+		t.Fatalf("ranges = %q, want the retry to continue from the new size", seen)
+	}
+
+	e.MaxRetries = 1
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatalf("the request that reaches the total: %v", err)
+	}
+	assertOutput(t, out, string(data))
+}
