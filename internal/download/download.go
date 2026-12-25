@@ -26,6 +26,15 @@ const maxDownloadRetries = 3
 
 var childPath = (*safefile.Stage).ChildPath
 
+// Working files of a -d download, named after the output. The queue keeps
+// its own partial at <output>.part, which -d must not read or change.
+const (
+	partSuffix = ".dpart"
+	restSuffix = ".rest.dpart"
+	joinSuffix = ".join.dpart"
+	listSuffix = ".concat.txt"
+)
+
 // Download fetches a stream to a local file using ffmpeg.
 // On failure it retries up to 3 times, resuming from the duration
 // already downloaded (detected via ffprobe) using ffmpeg's -ss flag.
@@ -225,18 +234,21 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 }
 
 // runFFmpegDownload runs a single download attempt and replaces outputPath
-// only when it succeeds. It resumes from outputPath+".part" when an earlier
+// only when it succeeds. It resumes from outputPath+partSuffix when an earlier
 // attempt kept one with a readable duration, else from a file at outputPath
 // with a readable duration: ffmpeg seeks past that duration with -ss and the
 // remainder is joined to the earlier file. With nothing to resume from, ffmpeg
-// writes the .part, which is kept after a failure only if its duration can
-// be read.
+// writes that file, which is kept after a failure only if its duration can
+// be read. A remainder, join or concat list left by a killed run is removed first.
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) error {
-	part, _, err := safefile.Resume(outputPath, 0o666)
+	part, _, err := safefile.ResumeAs(outputPath, partSuffix, 0o666)
 	if err != nil {
 		return fmt.Errorf("creating download target: %w", err)
 	}
 	defer part.Abort()
+	os.Remove(outputPath + restSuffix)
+	os.Remove(outputPath + joinSuffix)
+	os.Remove(outputPath + listSuffix)
 	partPath := part.File().Name()
 
 	if sec := probeDuration(partPath); sec > 0 {
@@ -271,13 +283,14 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 
 // downloadRemainder downloads the stream from resumeFromSec on into a stage,
 // joins it to base and replaces outputPath with the result. base is not
-// modified, and neither stage is readable by anyone base is not readable by.
+// modified. Both stages have fixed names and are created with no permission
+// bit that base lacks.
 func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) error {
 	perm, err := safefile.NoWiderThan(0o666, base)
 	if err != nil {
 		return fmt.Errorf("reading the earlier partial: %w", err)
 	}
-	rest, err := safefile.Begin(outputPath, perm)
+	rest, err := safefile.BeginAt(outputPath, restSuffix, perm)
 	if err != nil {
 		return fmt.Errorf("creating download target: %w", err)
 	}
@@ -367,14 +380,14 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 // concatMKVFiles joins first and second with ffmpeg's concat demuxer into a
 // stage created with perm and replaces dest with the result.
 func concatMKVFiles(ffmpegPath, dest, first, second string, perm os.FileMode) error {
-	concatList := dest + ".concat.txt"
+	concatList := dest + listSuffix
 	content := fmt.Sprintf("file '%s'\nfile '%s'\n", first, second)
 	if err := safefile.WriteFile(concatList, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)
 
-	merged, err := safefile.Begin(dest, perm)
+	merged, err := safefile.BeginAt(dest, joinSuffix, perm)
 	if err != nil {
 		return fmt.Errorf("creating concat output: %w", err)
 	}
