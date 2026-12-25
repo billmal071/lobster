@@ -51,10 +51,10 @@ func stageMode(t *testing.T, s *Stage) os.FileMode {
 func stubOwner(t *testing.T, change func(fi os.FileInfo, o *owner)) {
 	t.Helper()
 	real := ownerOf
-	ownerOf = func(fi os.FileInfo) (owner, bool) {
-		o, ok := real(fi)
+	ownerOf = func(fi os.FileInfo) owner {
+		o := real(fi)
 		change(fi, &o)
-		return o, ok
+		return o
 	}
 	t.Cleanup(func() { ownerOf = real })
 }
@@ -326,7 +326,7 @@ func TestChildPathLetsTheChildWriteUnderAUmaskThatDropsOwnerWrite(t *testing.T) 
 	}
 }
 
-func TestKeepRestoresTheModeChildPathWidened(t *testing.T) {
+func TestKeepLeavesThePartOwnerReadWriteUnderAUmaskThatDropsThem(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "out.mkv")
 	withUmask(t, 0o277)
 	s, _, err := Resume(dest, 0o666)
@@ -337,7 +337,7 @@ func TestKeepRestoresTheModeChildPathWidened(t *testing.T) {
 	if err := s.Keep(); err != nil {
 		t.Fatal(err)
 	}
-	assertMode(t, dest+".part", 0o400)
+	assertMode(t, dest+".part", 0o600)
 }
 
 func TestChildPathFallsBackToTheNameWithoutDevFD(t *testing.T) {
@@ -407,17 +407,15 @@ func TestOpenRefusesHardLinkedFile(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesAnotherUsersFile(t *testing.T) {
+func TestOpenReadsAFileReportedAsAnotherUsers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "seg_00000.ts")
 	writeFile(t, path, "segment")
 	stubOwner(t, func(_ os.FileInfo, o *owner) { o.uid++ })
 	f, err := Open(path)
-	if err == nil {
-		f.Close()
+	if err != nil {
+		t.Fatalf("Open = %v, want the file: a read needs no owner check", err)
 	}
-	if !errors.Is(err, ErrNotOwned) {
-		t.Fatalf("err = %v, want ErrNotOwned", err)
-	}
+	f.Close()
 }
 
 func TestOpenDoesNotBlockOnFIFOPlantedAfterCheck(t *testing.T) {
@@ -573,5 +571,92 @@ func TestNoWiderThanDropsTheBitsTheFileLacks(t *testing.T) {
 	}
 	if got != 0o640 {
 		t.Fatalf("mode = %o, want 640", got)
+	}
+}
+
+func TestAKeptPartOfAReadOnlyDestinationStaysResumable(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+
+	first, _ := resume(t, dest)
+	if got := stageMode(t, first); got != 0o644 {
+		t.Fatalf(".part mode while open = %o, want 644 so a killed run can resume it", got)
+	}
+	first.File().WriteString("abc")
+	if err := first.Keep(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest+".part", 0o644)
+
+	second, size := resume(t, dest)
+	if size != 3 {
+		t.Fatalf("size = %d, want the kept 3 bytes", size)
+	}
+	second.File().WriteString("def")
+	if err := second.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o444)
+	if got := readFile(t, dest); got != "abcdef" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestAPartWhoseRenameFailedStaysResumable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root renames inside a read-only directory")
+	}
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+	s, _ := resume(t, dest)
+	s.File().WriteString("finished")
+	chmod(t, dir, 0o555)
+	err := s.Commit()
+	chmod(t, dir, 0o755)
+	if err == nil {
+		t.Fatal("Commit succeeded in a read-only directory")
+	}
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination = %q, want it untouched", got)
+	}
+	assertMode(t, dest+".part", 0o644)
+	if _, size := resume(t, dest); size != int64(len("finished")) {
+		t.Fatalf("size = %d, want the finished download", size)
+	}
+}
+
+func TestCommitRemovesAPartSwappedAtItsName(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	s, _ := resume(t, dest)
+	if err := os.Remove(dest + ".part"); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOrSkip(t, victim, dest+".part")
+	if err := s.Commit(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
+	}
+	assertOnly(t, dir, "victim")
+}
+
+func TestBeginAtNarrowsLikeBegin(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o600)
+	s, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if got := stageMode(t, s); got != 0o600 {
+		t.Fatalf("stage mode = %o, want 600", got)
 	}
 }

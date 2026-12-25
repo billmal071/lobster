@@ -51,6 +51,7 @@ type Stage struct {
 	id      os.FileInfo
 	mode    os.FileMode
 	current os.FileMode
+	kept    bool
 	closed  bool
 	done    bool
 }
@@ -60,31 +61,53 @@ type Stage struct {
 // at dest, and without group bits when that file is in another group. A
 // symlink or other non-regular file at dest is refused and left alone.
 func Begin(dest string, perm os.FileMode) (*Stage, error) {
+	name, err := stageName(dest)
+	if err != nil {
+		return nil, err
+	}
+	return beginNamed(dest, name, perm, false)
+}
+
+// BeginAt is Begin with the fixed stage name dest+suffix. Whatever is at
+// that name is unlinked first, never opened, so a stage a killed run left
+// there is replaced.
+func BeginAt(dest, suffix string, perm os.FileMode) (*Stage, error) {
+	return beginNamed(dest, dest+suffix, perm, true)
+}
+
+func beginNamed(dest, name string, perm os.FileMode, replace bool) (*Stage, error) {
 	old, err := regularOrAbsent(dest)
 	if err != nil {
 		return nil, err
 	}
-	name, err := stageName(dest)
-	if err != nil {
-		return nil, err
+	if replace {
+		os.Remove(name)
 	}
 	f, err := createNarrow(name, perm, old)
 	if err != nil {
 		return nil, err
 	}
-	return newStage(f, name, dest, perm, old)
+	return newStage(f, name, dest, perm, old, false)
 }
 
-// Resume opens the stage kept at dest+".part" and returns it with its size,
-// positioned at its end. A .part that is a symlink, not a regular file,
-// hard-linked, not the caller's, or not writable is unlinked by name and
-// replaced with an empty one. Its mode is narrowed as Begin's is.
+// Resume is ResumeAs with the suffix ".part".
 func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
+	return ResumeAs(dest, ".part", perm)
+}
+
+// ResumeAs opens the stage kept at dest+suffix and returns it with its size,
+// positioned at its end. A file there that is a symlink, not a regular file,
+// hard-linked, not the caller's, or not writable is unlinked by name and
+// replaced with an empty one. Its mode is narrowed as Begin's is, except
+// that it stays readable and writable by its owner until Commit, so a kept
+// one can be resumed. A failed Commit keeps the file unless its name no
+// longer names it.
+func ResumeAs(dest, suffix string, perm os.FileMode) (*Stage, int64, error) {
 	old, err := regularOrAbsent(dest)
 	if err != nil {
 		return nil, 0, err
 	}
-	name := dest + ".part"
+	name := dest + suffix
 	f, err := openOwnOrDiscard(name)
 	if err != nil {
 		return nil, 0, err
@@ -94,7 +117,7 @@ func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
 			return nil, 0, err
 		}
 	}
-	s, err := newStage(f, name, dest, perm, old)
+	s, err := newStage(f, name, dest, perm, old, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -183,24 +206,31 @@ func createNarrow(name string, perm os.FileMode, old os.FileInfo) (*os.File, err
 	return createExclusive(name, narrowed)
 }
 
-func newStage(f *os.File, name, dest string, perm os.FileMode, old os.FileInfo) (*Stage, error) {
+func newStage(f *os.File, name, dest string, perm os.FileMode, old os.FileInfo, kept bool) (*Stage, error) {
 	id, err := f.Stat()
 	if err != nil {
 		f.Close()
 		os.Remove(name)
 		return nil, err
 	}
-	s := &Stage{f: f, name: name, dest: dest, id: id, current: id.Mode().Perm()}
+	s := &Stage{f: f, name: name, dest: dest, id: id, current: id.Mode().Perm(), kept: kept}
 	s.mode = publishMode(s.current&createMode(perm, old), id, old)
-	if err := s.chmod(s.mode); err != nil {
+	if err := s.chmod(s.working()); err != nil {
 		s.Abort()
 		return nil, err
 	}
 	return s, nil
 }
 
+func (s *Stage) working() os.FileMode {
+	if s.kept {
+		return s.mode | 0o600
+	}
+	return s.mode
+}
+
 func openOwnOrDiscard(name string) (*os.File, error) {
-	f, err := openChecked(name, os.O_RDWR)
+	f, err := openChecked(name, os.O_RDWR, true)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		return f, nil
 	}
@@ -213,7 +243,7 @@ func openOwnOrDiscard(name string) (*os.File, error) {
 	return nil, nil
 }
 
-func openChecked(name string, flag int) (*os.File, error) {
+func openChecked(name string, flag int, mustOwn bool) (*os.File, error) {
 	before, err := os.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -237,7 +267,7 @@ func openChecked(name string, flag int) (*os.File, error) {
 		f.Close()
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrChanged}
 	}
-	if !ownedSingle(after) {
+	if !singleLink(after) || mustOwn && !ownedByCaller(after) {
 		f.Close()
 		return nil, &os.PathError{Op: "open", Path: name, Err: ErrNotOwned}
 	}
@@ -246,9 +276,9 @@ func openChecked(name string, flag int) (*os.File, error) {
 
 // Open opens the regular file at name for reading. It refuses a symlink or
 // non-regular file, a file replaced between its check and its open, and, on
-// Unix, a file that is hard-linked or belongs to another user.
+// Unix, a file that is hard-linked.
 func Open(name string) (*os.File, error) {
-	return openChecked(name, os.O_RDONLY)
+	return openChecked(name, os.O_RDONLY, false)
 }
 
 // File returns the stage's open file. ChildPath may close it.
@@ -267,14 +297,15 @@ func (s *Stage) Truncate() error {
 // /dev/fd/N where that reopens the stage's file, else the stage's name. The
 // stage is owner-writable from this call until Commit or Keep.
 func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
-	if err := s.chmod(s.mode | 0o200); err != nil {
+	if err := s.chmod(s.working() | 0o200); err != nil {
 		return "", err
 	}
 	return s.childPath(cmd), nil
 }
 
-// Commit renames the stage over its destination and removes the stage on any
-// failure, leaving the destination as it was. It returns ErrChanged when the
+// Commit renames the stage over its destination. On failure the destination
+// is left as it was and the stage is removed, except a stage from ResumeAs
+// whose name still names it, which is kept. It returns ErrChanged when the
 // stage's name no longer names the stage, and ErrNotRegular when a directory
 // or other non-regular file is at the destination; a symlink there is
 // replaced, not followed. The mode is narrowed again to a regular file now at
@@ -285,7 +316,11 @@ func (s *Stage) Commit() error {
 	}
 	BeforeCommit(s.name, s.dest)
 	if err := s.publish(); err != nil {
-		s.Abort()
+		if s.kept && !errors.Is(err, ErrChanged) {
+			s.Keep()
+		} else {
+			s.Abort()
+		}
 		return err
 	}
 	s.done = true
@@ -312,10 +347,15 @@ func (s *Stage) publish() error {
 	if err := s.chmod(publishMode(s.mode, s.id, dest)); err != nil {
 		return err
 	}
-	if err := s.close(); err != nil {
+	if closeBeforeRename {
+		if err := s.close(); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(s.name, s.dest); err != nil {
 		return err
 	}
-	return os.Rename(s.name, s.dest)
+	return s.close()
 }
 
 // Abort removes the stage. It does nothing after Commit, Keep or Abort.
@@ -335,7 +375,7 @@ func (s *Stage) Keep() error {
 		return nil
 	}
 	s.done = true
-	err := s.chmod(s.mode)
+	err := s.chmod(s.working())
 	if closeErr := s.close(); err == nil {
 		err = closeErr
 	}

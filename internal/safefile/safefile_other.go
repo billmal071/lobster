@@ -14,9 +14,14 @@ func (s *Stage) childPath(*exec.Cmd) string {
 
 const existingNoFollow = 0
 
+// Windows does not rename a file that is open.
+const closeBeforeRename = true
+
 func refuseSymlink(err error) error { return err }
 
-func ownedSingle(os.FileInfo) bool { return true }
+func singleLink(os.FileInfo) bool { return true }
+
+func ownedByCaller(os.FileInfo) bool { return true }
 
 func createMode(perm os.FileMode, _ os.FileInfo) os.FileMode { return perm }
 

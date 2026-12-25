@@ -37,6 +37,8 @@ func devFDNames(f *os.File) bool {
 
 const existingNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
+const closeBeforeRename = false
+
 func refuseSymlink(err error) error {
 	if errors.Is(err, syscall.ELOOP) {
 		return fmt.Errorf("%w: %w", ErrNotRegular, err)
@@ -49,18 +51,14 @@ type owner struct {
 	links    uint64
 }
 
-var ownerOf = func(fi os.FileInfo) (owner, bool) {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return owner{}, false
-	}
-	return owner{uid: st.Uid, gid: st.Gid, links: uint64(st.Nlink)}, true
+var ownerOf = func(fi os.FileInfo) owner {
+	st := fi.Sys().(*syscall.Stat_t)
+	return owner{uid: st.Uid, gid: st.Gid, links: uint64(st.Nlink)}
 }
 
-func ownedSingle(fi os.FileInfo) bool {
-	o, ok := ownerOf(fi)
-	return ok && o.uid == uint32(os.Geteuid()) && o.links == 1
-}
+func singleLink(fi os.FileInfo) bool { return ownerOf(fi).links == 1 }
+
+func ownedByCaller(fi os.FileInfo) bool { return ownerOf(fi).uid == uint32(os.Geteuid()) }
 
 func createMode(perm os.FileMode, old os.FileInfo) os.FileMode {
 	if old == nil {
@@ -74,9 +72,7 @@ func publishMode(mode os.FileMode, stage, dest os.FileInfo) os.FileMode {
 		return mode
 	}
 	mode &= dest.Mode().Perm()
-	mine, ok := ownerOf(stage)
-	theirs, okDest := ownerOf(dest)
-	if !ok || !okDest || mine.gid != theirs.gid {
+	if ownerOf(stage).gid != ownerOf(dest).gid {
 		mode &^= 0o070
 	}
 	return mode

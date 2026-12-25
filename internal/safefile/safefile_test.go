@@ -602,3 +602,104 @@ func TestNoWiderThanFailsForAMissingFile(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
 }
+
+func TestCommitFailureKeepsAFinishedPart(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	s, _ := resume(t, dest)
+	s.File().WriteString("finished")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if got := readFile(t, dest+".part"); got != "finished" {
+		t.Fatalf(".part = %q, want the finished download", got)
+	}
+}
+
+func TestBeginAtReplacesAStageAKilledRunLeft(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".join", "left by a killed run, longer than the video")
+	s, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if got := s.File().Name(); got != dest+".join" {
+		t.Fatalf("stage name = %q, want %q", got, dest+".join")
+	}
+	s.File().WriteString("video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestBeginAtUnlinksASymlinkAtItsNameAndLeavesTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest+".join")
+	s, err := BeginAt(dest, ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	s.File().WriteString("video")
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+}
+
+func TestBeginAtRefusesSymlinkAtTheDestinationAndKeepsItsLeftover(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest)
+	writeFile(t, dest+".join", "leftover")
+	if _, err := BeginAt(dest, ".join", 0o666); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if got := readFile(t, dest+".join"); got != "leftover" {
+		t.Fatalf("leftover = %q", got)
+	}
+}
+
+func TestAbortRemovesABeginAtStage(t *testing.T) {
+	dir := t.TempDir()
+	s, err := BeginAt(filepath.Join(dir, "out.mkv"), ".join", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Abort()
+	assertOnly(t, dir)
+}
+
+func TestResumeAsUsesItsOwnSuffixAndLeavesAPartAlone(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".part", "someone else's bytes")
+	s, size, err := ResumeAs(dest, ".dpart", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != 0 || s.File().Name() != dest+".dpart" {
+		t.Fatalf("stage %q size %d, want an empty %q", s.File().Name(), size, dest+".dpart")
+	}
+	s.File().WriteString("video")
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest+".part"); got != "someone else's bytes" {
+		t.Fatalf(".part = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv", "out.mkv.part")
+}
