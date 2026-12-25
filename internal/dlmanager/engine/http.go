@@ -68,10 +68,7 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 				return ctx.Err()
 			case <-time.After(delay):
 			}
-			// Re-check part file size in case previous attempt wrote something.
-			if info, err := os.Stat(partPath); err == nil {
-				offset = info.Size()
-			}
+			offset = resumeOffset(partPath, offset)
 		}
 
 		lastErr = e.doRequest(ctx, streamURL, partPath, hdr, progressFn, offset)
@@ -86,6 +83,20 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 		}
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
+}
+
+// resumeOffset returns where the next attempt resumes: the size of the partial on disk, or zero while it is still hard-linked, so a restart stays a restart until lobster has created its own file.
+func resumeOffset(partPath string, offset int64) int64 {
+	info, err := os.Stat(partPath)
+	if err != nil {
+		return offset
+	}
+	if f, err := safefile.Open(partPath); errors.Is(err, safefile.ErrLinked) {
+		return 0
+	} else if err == nil {
+		f.Close()
+	}
+	return info.Size()
 }
 
 // doRequest makes one request for url, asking for a byte range from offset when it is positive, and appends the body to partPath. A server that ignores the range restarts the file from the beginning.

@@ -5,9 +5,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +46,52 @@ func TestHTTPResumeRestartsHardLinkedPartFromZero(t *testing.T) {
 	}
 	if last != int64(len(data)) {
 		t.Fatalf("last progress = %d, want %d", last, len(data))
+	}
+	assertVictimIntact(t, victim)
+}
+
+func TestHTTPResumeKeepsRestartingWhileTheLinkedPartIsUntouched(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	var calls atomic.Int32
+	var rangeSeen atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			rangeSeen.Store(true)
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if rh := r.Header.Get("Range"); rh != "" {
+			var start int64
+			fmt.Sscanf(rh, "bytes=%d-", &start)
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(data[start:])
+			return
+		}
+		w.Write(data)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	out := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, out+".part"); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatalf("resume = %v, want success after the first request failed", err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(data) {
+		t.Fatalf("output = %q, want %q", got, data)
+	}
+	if rangeSeen.Load() {
+		t.Fatal("a request sent Range for a .part that is still hard-linked")
 	}
 	assertVictimIntact(t, victim)
 }
