@@ -19,6 +19,16 @@ import (
 const guardFakeFFmpeg = `#!/bin/sh
 printf '%s\n' "$@" >> "$FAKE_ARGS"
 printf -- '--\n' >> "$FAKE_ARGS"
+for a; do out=$a; done
+if [ -n "$FAKE_FAIL_ONCE" ] && [ ! -e "$FAKE_FAIL_ONCE" ]; then
+	: > "$FAKE_FAIL_ONCE"
+	printf half > "$out"
+	exit 1
+fi
+if [ -n "$FAKE_FAIL" ]; then
+	printf half > "$out"
+	exit 1
+fi
 if [ -n "$FAKE_SWAP" ]; then
 	rm -f "$FAKE_SWAP"
 	ln -s "$FAKE_VICTIM" "$FAKE_SWAP"
@@ -31,18 +41,21 @@ if [ "$f1 $f2" != "-f matroska" ]; then
 fi
 case " $* " in
 *" concat "*)
+	if [ -n "$FAKE_CONCAT_FAIL" ]; then exit 1; fi
 	printf merged > "$last"
 	if [ -n "$FAKE_KEEP" ]; then cp -p "$7" "$FAKE_KEEP"; fi
-	if [ -n "$FAKE_SWAP_CONCAT" ]; then
-		rm -f "$FAKE_SWAP_CONCAT"
-		ln -s "$FAKE_VICTIM" "$FAKE_SWAP_CONCAT"
-	fi ;;
+	;;
 *) printf video > "$last" ;;
 esac
 `
 
 const guardFakeFFprobe = `#!/bin/sh
-if [ -n "$FAKE_DURATION" ]; then echo "$FAKE_DURATION"; else echo N/A; fi
+for a; do file=$a; done
+case "$file" in
+*.part) d=$FAKE_PART_DURATION ;;
+*) d=$FAKE_DURATION ;;
+esac
+if [ -n "$d" ]; then echo "$d"; else echo N/A; fi
 `
 
 type fakeTools struct {
@@ -61,7 +74,10 @@ func installFakeTools(t *testing.T) fakeTools {
 	args := filepath.Join(bin, "args")
 	t.Setenv("FAKE_ARGS", args)
 	t.Setenv("FAKE_SWAP", "")
-	t.Setenv("FAKE_SWAP_CONCAT", "")
+	t.Setenv("FAKE_FAIL_ONCE", "")
+	t.Setenv("FAKE_FAIL", "")
+	t.Setenv("FAKE_CONCAT_FAIL", "")
+	t.Setenv("FAKE_PART_DURATION", "")
 	t.Setenv("FAKE_VICTIM", "")
 	t.Setenv("FAKE_KEEP", "")
 	t.Setenv("FAKE_DURATION", "")
@@ -110,6 +126,109 @@ func testStream() *media.Stream {
 	return &media.Stream{URL: "http://127.0.0.1:9/stream.m3u8"}
 }
 
+func outputArg(call []string) string { return call[len(call)-1] }
+
+func argAfter(call []string, flag string) string {
+	for i, a := range call {
+		if a == flag && i+1 < len(call) {
+			return call[i+1]
+		}
+	}
+	return ""
+}
+
+func assertContent(t *testing.T, path, want string) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file: %v", filepath.Base(path), fi.Mode())
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("%s = %q, want %q", filepath.Base(path), got, want)
+	}
+}
+
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != want {
+		t.Fatalf("%s mode = %o, want %o", filepath.Base(path), got, want)
+	}
+}
+
+func assertGone(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s left behind: %v", filepath.Base(path), err)
+	}
+}
+
+func assertOnly(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("directory holds %v, want %v", got, want)
+	}
+}
+
+func withUmask(t *testing.T, mask int) {
+	t.Helper()
+	old := syscall.Umask(mask)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+func writePartial(t *testing.T, dir string) string {
+	t.Helper()
+	partial := filepath.Join(dir, "Film.mkv")
+	if err := os.WriteFile(partial, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return partial
+}
+
+func writePrivatePartial(t *testing.T, dir string) string {
+	t.Helper()
+	withUmask(t, 0o022)
+	partial := writePartial(t, dir)
+	if err := os.Chmod(partial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return partial
+}
+
+func mustLookPath(t *testing.T, name string) string {
+	t.Helper()
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func replaceFFmpeg(t *testing.T, script string) {
+	t.Helper()
+	if err := os.WriteFile(mustLookPath(t, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDownloadHandsFFmpegTheFileItCreated(t *testing.T) {
 	devfdtest.Require(t)
 	tools := installFakeTools(t)
@@ -119,31 +238,50 @@ func TestDownloadHandsFFmpegTheFileItCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(out); string(got) != "video" {
-		t.Fatalf("output = %q", got)
-	}
+	assertContent(t, out, "video")
 	calls := tools.calls(t)
 	if len(calls) != 1 {
 		t.Fatalf("ffmpeg ran %d times, want 1", len(calls))
 	}
-	if last := calls[0][len(calls[0])-1]; !strings.HasPrefix(last, "/dev/fd/") {
+	if last := outputArg(calls[0]); !strings.HasPrefix(last, "/dev/fd/") {
 		t.Fatalf("ffmpeg output argument = %q, want a /dev/fd path", last)
 	}
+	assertOnly(t, dir, "Film.mkv")
 }
 
-func TestDownloadSurvivesSymlinkSwappedInBeforeFFmpegOpens(t *testing.T) {
-	devfdtest.Require(t)
+func TestDownloadReplacesASymlinkSwappedInAtTheOutputWhileFFmpegRan(t *testing.T) {
 	installFakeTools(t)
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
 	t.Setenv("FAKE_SWAP", filepath.Join(dir, "Film.mkv"))
 	t.Setenv("FAKE_VICTIM", victim)
 
-	_, err := Download(testStream(), "Film", dir, "")
-	if !errors.Is(err, safefile.ErrChanged) {
-		t.Fatalf("Download = %v, want ErrChanged: the video went to a file no longer at the output path", err)
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
 	}
 	assertIntact(t, victim)
+	assertContent(t, out, "video")
+}
+
+func TestDownloadFailsWhenItsPartIsSwappedWhileFFmpegRan(t *testing.T) {
+	devfdtest.Require(t)
+	tools := installFakeTools(t)
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	previous := writePartial(t, dir)
+	t.Setenv("FAKE_SWAP", previous+".part")
+	t.Setenv("FAKE_VICTIM", victim)
+
+	_, err := Download(testStream(), "Film", dir, "")
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged", err)
+	}
+	assertIntact(t, victim)
+	assertPartialKept(t, previous)
+	if n := len(tools.calls(t)); n != 1 {
+		t.Fatalf("ffmpeg ran %d times, want 1: a refusal was retried", n)
+	}
 }
 
 func TestDownloadRefusesSymlinkAtOutput(t *testing.T) {
@@ -164,6 +302,25 @@ func TestDownloadRefusesSymlinkAtOutput(t *testing.T) {
 	}
 }
 
+func TestRunFFmpegDownloadRefusesSymlinkAtOutput(t *testing.T) {
+	tools := installFakeTools(t)
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	output := filepath.Join(dir, "Film.mkv")
+	if err := os.Symlink(victim, output); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output)
+	if !errors.Is(err, safefile.ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertIntact(t, victim)
+	if n := len(tools.calls(t)); n != 0 {
+		t.Fatalf("ffmpeg ran %d times on a symlinked output", n)
+	}
+}
+
 func TestDownloadKeepsHardLinkedOutputIntact(t *testing.T) {
 	installFakeTools(t)
 	dir := t.TempDir()
@@ -172,33 +329,26 @@ func TestDownloadKeepsHardLinkedOutputIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Download(testStream(), "Film", dir, ""); err != nil {
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	assertIntact(t, victim)
+	assertContent(t, out, "video")
 }
 
 func assertPartialKept(t *testing.T, partial string) {
 	t.Helper()
 	got, err := os.ReadFile(partial)
 	if err != nil {
-		t.Fatalf("the existing partial is gone: %v", err)
+		t.Fatalf("the existing file is gone: %v", err)
 	}
 	if string(got) != "partial" {
-		t.Fatalf("partial = %q, want the earlier run's bytes", got)
+		t.Fatalf("existing file = %q, want the earlier run's bytes", got)
 	}
 }
 
-func writePartial(t *testing.T, dir string) string {
-	t.Helper()
-	partial := filepath.Join(dir, "Film.mkv")
-	if err := os.WriteFile(partial, []byte("partial"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return partial
-}
-
-func TestDownloadResumeRefusesSymlinkAtPart(t *testing.T) {
+func TestDownloadResumeDiscardsASymlinkedPartAndLeavesItsTarget(t *testing.T) {
 	installFakeTools(t)
 	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
@@ -208,26 +358,13 @@ func TestDownloadResumeRefusesSymlinkAtPart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
-		t.Fatal("resume succeeded through a symlinked .part")
-	}
-	assertIntact(t, victim)
-	assertPartialKept(t, partial)
-}
-
-func TestDownloadResumeRefusesSymlinkAtMerged(t *testing.T) {
-	installFakeTools(t)
-	t.Setenv("FAKE_DURATION", "30")
-	dir := t.TempDir()
-	victim := plantVictim(t, dir)
-	partial := writePartial(t, dir)
-	if err := os.Symlink(victim, partial+".merged.mkv"); err != nil {
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	_, _ = Download(testStream(), "Film", dir, "")
 	assertIntact(t, victim)
-	assertPartialKept(t, partial)
+	assertContent(t, out, "merged")
+	assertOnly(t, dir, "Film.mkv", "victim")
 }
 
 func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
@@ -240,56 +377,59 @@ func TestDownloadResumeRefusesSymlinkAtConcatList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _ = Download(testStream(), "Film", dir, "")
+	if _, err := Download(testStream(), "Film", dir, ""); !errors.Is(err, safefile.ErrNotRegular) {
+		t.Fatalf("Download = %v, want ErrNotRegular", err)
+	}
 	assertIntact(t, victim)
 	assertPartialKept(t, partial)
 }
 
-func TestDownloadResumeConcatenatesThroughHandles(t *testing.T) {
+func TestDownloadResumeJoinsTheOutputAnOlderVersionLeftPartial(t *testing.T) {
 	devfdtest.Require(t)
 	tools := installFakeTools(t)
 	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
+	list := filepath.Join(t.TempDir(), "concat-copy")
+	t.Setenv("FAKE_KEEP", list)
 	partial := writePartial(t, dir)
 
 	out, err := Download(testStream(), "Film", dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(out); string(got) != "merged" {
-		t.Fatalf("output = %q, want the concat result", got)
+	assertContent(t, out, "merged")
+	calls := tools.calls(t)
+	if len(calls) != 2 {
+		t.Fatalf("ffmpeg ran %d times, want the remainder and the join", len(calls))
 	}
-	for _, call := range tools.calls(t) {
-		for _, a := range call {
-			if a == partial+".part" || a == partial+".merged.mkv" {
-				t.Fatalf("ffmpeg was given %q by name: %q", a, call)
-			}
+	if got := argAfter(calls[0], "-ss"); got != "28.000" {
+		t.Fatalf("-ss = %q, want 28.000", got)
+	}
+	for _, call := range calls {
+		if last := outputArg(call); !strings.HasPrefix(last, "/dev/fd/") {
+			t.Fatalf("ffmpeg output argument = %q, want a /dev/fd path", last)
 		}
 	}
-	for _, leftover := range []string{".part", ".merged.mkv", ".concat.txt"} {
-		if _, err := os.Lstat(partial + leftover); !os.IsNotExist(err) {
-			t.Errorf("%s left behind: %v", leftover, err)
-		}
+	listed, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !strings.HasPrefix(string(listed), "file '"+partial+"'\n") {
+		t.Fatalf("concat list = %q, want the earlier partial first", listed)
+	}
+	assertOnly(t, dir, "Film.mkv")
 }
 
 func TestDownloadWritesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	installFakeTools(t)
 	dir := t.TempDir()
-	old := syscall.Umask(0o277)
-	t.Cleanup(func() { syscall.Umask(old) })
+	withUmask(t, 0o277)
 
 	out, err := Download(testStream(), "Film", dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Lstat(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode().Perm(); got != 0o400 {
-		t.Fatalf("mode = %o, want the umask's 0400", got)
-	}
+	assertMode(t, out, 0o400)
 }
 
 func TestDownloadResumesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
@@ -297,33 +437,36 @@ func TestDownloadResumesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
 	writePartial(t, dir)
-	old := syscall.Umask(0o277)
-	t.Cleanup(func() { syscall.Umask(old) })
+	withUmask(t, 0o277)
 
 	out, err := Download(testStream(), "Film", dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(out); string(got) != "merged" {
-		t.Fatalf("output = %q, want the concat result", got)
-	}
-	fi, err := os.Lstat(out)
-	if err != nil {
+	assertMode(t, out, 0o400)
+	if err := os.Chmod(out, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := fi.Mode().Perm(); got != 0o400 {
-		t.Fatalf("mode = %o, want the umask's 0400", got)
-	}
+	assertContent(t, out, "merged")
 }
 
-func TestDownloadResumeRefusesMergedOutputSwappedWhileFFmpegRan(t *testing.T) {
+func TestDownloadResumeRefusesAJoinedStageSwappedBeforeItsRename(t *testing.T) {
 	installFakeTools(t)
 	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
 	partial := writePartial(t, dir)
-	t.Setenv("FAKE_VICTIM", victim)
-	t.Setenv("FAKE_SWAP_CONCAT", partial+".merged.mkv")
+	prev := safefile.BeforeCommit
+	safefile.BeforeCommit = func(stage, dest string) {
+		if dest != partial {
+			return
+		}
+		_ = os.Remove(stage)
+		if err := os.Symlink(victim, stage); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { safefile.BeforeCommit = prev })
 
 	_, err := Download(testStream(), "Film", dir, "")
 	if !errors.Is(err, safefile.ErrChanged) {
@@ -331,95 +474,61 @@ func TestDownloadResumeRefusesMergedOutputSwappedWhileFFmpegRan(t *testing.T) {
 	}
 	assertIntact(t, victim)
 	assertPartialKept(t, partial)
-	if _, err := os.Lstat(partial + ".merged.mkv"); !os.IsNotExist(err) {
-		t.Fatalf("the swapped-in .merged.mkv was left behind: %v", err)
-	}
+	assertOnly(t, dir, "Film.mkv", "victim")
 }
 
-func TestDownloadResumeRefusesMergedOutputSwappedBeforeItsRename(t *testing.T) {
-	installFakeTools(t)
-	t.Setenv("FAKE_DURATION", "30")
-	dir := t.TempDir()
-	victim := plantVictim(t, dir)
-	writePartial(t, dir)
-	prev := beforePublish
-	beforePublish = func(name string) {
-		_ = os.Remove(name)
-		if err := os.Symlink(victim, name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() { beforePublish = prev })
-
-	_, err := Download(testStream(), "Film", dir, "")
-	if !errors.Is(err, safefile.ErrChanged) {
-		t.Fatalf("Download = %v, want ErrChanged", err)
-	}
-	assertIntact(t, victim)
-}
-
-func failChildPathFor(t *testing.T, suffix string) {
+func failChildPathOnCall(t *testing.T, n int) {
 	t.Helper()
 	prev := childPath
-	childPath = func(cmd *exec.Cmd, f *os.File) (string, func() error, error) {
-		if strings.HasSuffix(f.Name(), suffix) {
-			return "", nil, errors.New("injected ChildPath failure")
+	calls := 0
+	childPath = func(s *safefile.Stage, cmd *exec.Cmd) (string, error) {
+		if calls++; calls == n {
+			return "", errors.New("injected ChildPath failure")
 		}
-		return prev(cmd, f)
+		return prev(s, cmd)
 	}
 	t.Cleanup(func() { childPath = prev })
 }
 
 func TestDownloadRemovesThePartWhenChildPathFails(t *testing.T) {
 	installFakeTools(t)
-	t.Setenv("FAKE_DURATION", "30")
 	dir := t.TempDir()
 	partial := writePartial(t, dir)
-	failChildPathFor(t, ".part")
+	failChildPathOnCall(t, 1)
 
-	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
-		t.Fatal("Download succeeded with a failing ChildPath")
-	}
-	if _, err := os.Lstat(partial + ".part"); !os.IsNotExist(err) {
-		t.Fatalf(".part left behind: %v", err)
-	}
-}
-
-func TestDownloadRemovesTheMergedFileWhenChildPathFails(t *testing.T) {
-	installFakeTools(t)
-	t.Setenv("FAKE_DURATION", "30")
-	dir := t.TempDir()
-	partial := writePartial(t, dir)
-	failChildPathFor(t, ".merged.mkv")
-
-	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
-		t.Fatal("Download succeeded with a failing ChildPath")
-	}
-	if _, err := os.Lstat(partial + ".merged.mkv"); !os.IsNotExist(err) {
-		t.Fatalf(".merged.mkv left behind: %v", err)
-	}
-}
-
-func TestDownloadResumeKeepsPartialWhenMergedIsCreatedDuringItsOpen(t *testing.T) {
-	installFakeTools(t)
-	t.Setenv("FAKE_DURATION", "30")
-	dir := t.TempDir()
-	partial := writePartial(t, dir)
-	merged := partial + ".merged.mkv"
-	prev := safefile.BeforeOpen
-	safefile.BeforeOpen = func(name string) {
-		if name == merged {
-			if err := os.WriteFile(name, []byte("planted"), 0o644); err != nil {
-				t.Error(err)
-			}
-		}
-	}
-	t.Cleanup(func() { safefile.BeforeOpen = prev })
-
-	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
-		t.Fatal("resume succeeded although .merged.mkv appeared during its exclusive create")
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", partial); err == nil {
+		t.Fatal("download succeeded with a failing ChildPath")
 	}
 	assertPartialKept(t, partial)
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestDownloadResumeRemovesTheRemainderWhenChildPathFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	partial := writePartial(t, dir)
+	failChildPathOnCall(t, 1)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", partial); err == nil {
+		t.Fatal("download succeeded with a failing ChildPath")
+	}
+	assertPartialKept(t, partial)
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestDownloadResumeRemovesTheJoinedStageWhenChildPathFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	partial := writePartial(t, dir)
+	failChildPathOnCall(t, 2)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", partial); err == nil {
+		t.Fatal("download succeeded with a failing ChildPath")
+	}
+	assertPartialKept(t, partial)
+	assertOnly(t, dir, "Film.mkv")
 }
 
 func TestDownloadResumeKeepsConcatListPermissionsUnderAGroupWritableUmask(t *testing.T) {
@@ -429,73 +538,252 @@ func TestDownloadResumeKeepsConcatListPermissionsUnderAGroupWritableUmask(t *tes
 	kept := filepath.Join(t.TempDir(), "concat-copy")
 	t.Setenv("FAKE_KEEP", kept)
 	writePartial(t, dir)
-	old := syscall.Umask(0o002)
-	t.Cleanup(func() { syscall.Umask(old) })
+	withUmask(t, 0o002)
 
 	if _, err := Download(testStream(), "Film", dir, ""); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Lstat(kept)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode().Perm(); got != 0o644 {
-		t.Fatalf(".concat.txt mode = %o, want 644", got)
-	}
+	assertMode(t, kept, 0o644)
 }
 
-func TestDownloadRemovesThePartWhenFFmpegCannotStart(t *testing.T) {
+func TestDownloadResumeRemovesTheRemainderWhenFFmpegCannotStart(t *testing.T) {
 	installFakeTools(t)
 	t.Setenv("FAKE_DURATION", "30")
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ffmpeg, []byte("#!/nonexistent/interp\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	replaceFFmpeg(t, "#!/nonexistent/interp\n")
 	dir := t.TempDir()
 	partial := writePartial(t, dir)
 
 	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
 		t.Fatal("download succeeded with an ffmpeg that cannot start")
 	}
-	if _, err := os.Lstat(partial + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf(".part left behind after ffmpeg failed to start: %v", err)
-	}
+	assertPartialKept(t, partial)
+	assertOnly(t, dir, "Film.mkv")
 }
 
-func TestRunFFmpegDownloadKeepsTheOldOutputWhenFFmpegCannotStart(t *testing.T) {
+func TestRunFFmpegDownloadKeepsAPrivateOutputWhenFFmpegCannotStart(t *testing.T) {
 	installFakeTools(t)
 	dir := t.TempDir()
-	output := writePartial(t, dir)
+	output := writePrivatePartial(t, dir)
 
 	err := runFFmpegDownload("/nonexistent/ffmpeg", testStream(), "Film", "", output)
 	if err == nil {
 		t.Fatal("download succeeded with an ffmpeg that cannot start")
 	}
 	assertPartialKept(t, output)
-	if _, err := os.Lstat(output + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf(".part left behind: %v", err)
-	}
+	assertMode(t, output, 0o600)
+	assertOnly(t, dir, "Film.mkv")
 }
 
-func TestRunFFmpegDownloadKeepsTheOldOutputWhenFFmpegFailsMidRun(t *testing.T) {
+func TestRunFFmpegDownloadKeepsAPrivateOutputWhenFFmpegFailsMidRun(t *testing.T) {
 	installFakeTools(t)
-	failing := "#!/bin/sh\nfor a; do last=$a; done\nprintf half > \"$last\"\nexit 1\n"
-	if err := os.WriteFile(mustLookPath(t, "ffmpeg"), []byte(failing), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("FAKE_FAIL", "1")
 	dir := t.TempDir()
-	output := writePartial(t, dir)
+	output := writePrivatePartial(t, dir)
 
 	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err == nil {
 		t.Fatal("download succeeded though ffmpeg exited non-zero")
 	}
 	assertPartialKept(t, output)
-	if _, err := os.Lstat(output + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf(".part left behind: %v", err)
+	assertMode(t, output, 0o600)
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadKeepsAPrivateOutputPrivateWhenItHasNoDuration(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	output := writePrivatePartial(t, dir)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
 	}
+	assertContent(t, output, "video")
+	assertMode(t, output, 0o600)
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadKeepsAPrivateOutputPrivateWhenItResumes(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	output := writePrivatePartial(t, dir)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, output, "merged")
+	assertMode(t, output, 0o600)
+}
+
+func TestRunFFmpegDownloadKeepsAPlayablePartPrivateWhenFFmpegFailsMidRun(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_FAIL", "1")
+	t.Setenv("FAKE_PART_DURATION", "12")
+	dir := t.TempDir()
+	output := writePrivatePartial(t, dir)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err == nil {
+		t.Fatal("download succeeded though ffmpeg exited non-zero")
+	}
+	assertPartialKept(t, output)
+	assertContent(t, output+".part", "half")
+	assertMode(t, output+".part", 0o600)
+}
+
+func TestDownloadLeavesThePreviousOutputWhenEveryAttemptFails(t *testing.T) {
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_FAIL", "1")
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("Download succeeded though every ffmpeg run failed")
+	}
+	assertPartialKept(t, output)
+	assertOnly(t, dir, "Film.mkv")
+	if n := len(tools.calls(t)); n != maxDownloadRetries {
+		t.Fatalf("ffmpeg ran %d times, want %d", n, maxDownloadRetries)
+	}
+}
+
+func TestDownloadKeepsAPlayablePartWhenEveryAttemptFails(t *testing.T) {
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_FAIL", "1")
+	t.Setenv("FAKE_PART_DURATION", "12")
+	dir := t.TempDir()
+
+	if _, err := Download(testStream(), "Film", dir, ""); err == nil {
+		t.Fatal("Download succeeded though every ffmpeg run failed")
+	}
+	assertContent(t, filepath.Join(dir, "Film.mkv.part"), "half")
+	assertOnly(t, dir, "Film.mkv.part")
+	calls := tools.calls(t)
+	if len(calls) != maxDownloadRetries {
+		t.Fatalf("ffmpeg ran %d times, want %d", len(calls), maxDownloadRetries)
+	}
+	if got := argAfter(calls[1], "-ss"); got != "10.000" {
+		t.Fatalf("second attempt -ss = %q, want 10.000 from the kept .part", got)
+	}
+}
+
+func TestDownloadResumesFromThePartAFailedAttemptKept(t *testing.T) {
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_FAIL_ONCE", filepath.Join(t.TempDir(), "failed"))
+	t.Setenv("FAKE_PART_DURATION", "12")
+	list := filepath.Join(t.TempDir(), "concat-copy")
+	t.Setenv("FAKE_KEEP", list)
+	dir := t.TempDir()
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, out, "merged")
+	calls := tools.calls(t)
+	if len(calls) != 3 {
+		t.Fatalf("ffmpeg ran %d times, want the failed run, the remainder and the join", len(calls))
+	}
+	if got := argAfter(calls[0], "-ss"); got != "" {
+		t.Fatalf("first attempt -ss = %q, want none", got)
+	}
+	if got := argAfter(calls[1], "-ss"); got != "10.000" {
+		t.Fatalf("second attempt -ss = %q, want 10.000", got)
+	}
+	listed, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(listed), "file '"+out+".part'\n") {
+		t.Fatalf("concat list = %q, want the kept .part first", listed)
+	}
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadPrefersAPlayablePartOverTheOutput(t *testing.T) {
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	t.Setenv("FAKE_PART_DURATION", "12")
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+	if err := os.WriteFile(output+".part", []byte("newer partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
+	}
+	if got := argAfter(tools.calls(t)[0], "-ss"); got != "10.000" {
+		t.Fatalf("-ss = %q, want 10.000 from the .part", got)
+	}
+	assertContent(t, output, "merged")
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadDiscardsAPartWithNoDurationAndResumesFromTheOutput(t *testing.T) {
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+	if err := os.WriteFile(output+".part", []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
+	}
+	if got := argAfter(tools.calls(t)[0], "-ss"); got != "28.000" {
+		t.Fatalf("-ss = %q, want 28.000 from the output", got)
+	}
+	assertContent(t, output, "merged")
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadStartsOverAPartWithNoDuration(t *testing.T) {
+	tools := installFakeTools(t)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "Film.mkv")
+	if err := os.WriteFile(output+".part", []byte("garbage longer than the video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
+		t.Fatal(err)
+	}
+	if got := argAfter(tools.calls(t)[0], "-ss"); got != "" {
+		t.Fatalf("-ss = %q, want none", got)
+	}
+	assertContent(t, output, "video")
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadKeepsBothPartsWhenTheJoinFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	t.Setenv("FAKE_CONCAT_FAIL", "1")
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err == nil {
+		t.Fatal("download succeeded though the join failed")
+	}
+	assertPartialKept(t, output)
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestRunFFmpegDownloadKeepsThePartWhenTheJoinFails(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_PART_DURATION", "12")
+	t.Setenv("FAKE_CONCAT_FAIL", "1")
+	dir := t.TempDir()
+	output := filepath.Join(dir, "Film.mkv")
+	if err := os.WriteFile(output+".part", []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err == nil {
+		t.Fatal("download succeeded though the join failed")
+	}
+	assertContent(t, output+".part", "kept")
+	assertOnly(t, dir, "Film.mkv.part")
 }
 
 func TestRunFFmpegDownloadReplacesAnUnreadableOutputOnceFFmpegSucceeds(t *testing.T) {
@@ -506,19 +794,32 @@ func TestRunFFmpegDownloadReplacesAnUnreadableOutputOnceFFmpegSucceeds(t *testin
 	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(output); string(got) != "video" {
-		t.Fatalf("output = %q, want the new download", got)
-	}
-	if _, err := os.Lstat(output + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf(".part left behind: %v", err)
-	}
+	assertContent(t, output, "video")
+	assertOnly(t, dir, "Film.mkv")
 }
 
-func mustLookPath(t *testing.T, name string) string {
-	t.Helper()
-	p, err := exec.LookPath(name)
-	if err != nil {
+func TestRunFFmpegDownloadKeepsTheRemainderOfAPrivateOutputPrivate(t *testing.T) {
+	installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	output := writePrivatePartial(t, dir)
+	prev := childPath
+	var modes []os.FileMode
+	childPath = func(s *safefile.Stage, cmd *exec.Cmd) (string, error) {
+		fi, err := s.File().Stat()
+		if err != nil {
+			t.Error(err)
+			return prev(s, cmd)
+		}
+		modes = append(modes, fi.Mode().Perm())
+		return prev(s, cmd)
+	}
+	t.Cleanup(func() { childPath = prev })
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err != nil {
 		t.Fatal(err)
 	}
-	return p
+	if len(modes) != 2 || modes[0] != 0o600 || modes[1] != 0o600 {
+		t.Fatalf("stage modes = %o, want the remainder and the join both 600", modes)
+	}
 }
