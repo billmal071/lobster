@@ -480,6 +480,24 @@ func TestRunFFmpegDownloadKeepsTheOldOutputWhenFFmpegCannotStart(t *testing.T) {
 	}
 }
 
+func TestRunFFmpegDownloadKeepsTheOldOutputWhenFFmpegFailsMidRun(t *testing.T) {
+	installFakeTools(t)
+	failing := "#!/bin/sh\nfor a; do last=$a; done\nprintf half > \"$last\"\nexit 1\n"
+	if err := os.WriteFile(mustLookPath(t, "ffmpeg"), []byte(failing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	output := writePartial(t, dir)
+
+	if err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output); err == nil {
+		t.Fatal("download succeeded though ffmpeg exited non-zero")
+	}
+	assertPartialKept(t, output)
+	if _, err := os.Lstat(output + ".part"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".part left behind: %v", err)
+	}
+}
+
 func TestRunFFmpegDownloadReplacesAnUnreadableOutputOnceFFmpegSucceeds(t *testing.T) {
 	installFakeTools(t)
 	dir := t.TempDir()

@@ -25,16 +25,20 @@ var BeforeOpen = func(name string) {}
 // O_EXCL and perm, before the umask and no wider than the file it replaces, so
 // a symlink or hard link at name is never written through. Where the
 // replacement's group differs from the old file's, Create restores the old
-// group, or drops the group permission bits if it cannot. A symlink,
+// group, or drops the group permission bits if it cannot. A replacement is
+// created without group bits and gets them back only once its group is the
+// old file's, so no member of a stray group can open it first. A symlink,
 // directory or other non-regular file at name is refused.
 func Create(name string, perm os.FileMode) (*os.File, error) {
 	fi, err := os.Lstat(name)
 	var replaced os.FileInfo
+	createPerm := perm
 	switch {
 	case err == nil && !fi.Mode().IsRegular():
 		return nil, &os.PathError{Op: "create", Path: name, Err: ErrNotRegular}
 	case err == nil:
 		perm &= fi.Mode().Perm()
+		createPerm = perm &^ 0o070
 		replaced = fi
 		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -43,12 +47,12 @@ func Create(name string, perm os.FileMode) (*os.File, error) {
 		return nil, err
 	}
 	BeforeOpen(name)
-	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, createPerm)
 	if errors.Is(err, fs.ErrExist) {
 		return nil, &os.PathError{Op: "create", Path: name, Err: ErrChanged}
 	}
 	if err == nil && replaced != nil {
-		if err := keepReaders(f, replaced); err != nil {
+		if err := keepReaders(f, replaced, perm); err != nil {
 			f.Close()
 			os.Remove(name)
 			return nil, err

@@ -314,16 +314,59 @@ func replaceWithGroupBits(t *testing.T) (string, os.FileInfo) {
 	return path, fi
 }
 
-func TestCreateKeepsTheModeWhenTheReplacementHasTheSameGroup(t *testing.T) {
+func TestCreateSkipsTheChownWhenTheReplacementHasTheSameGroup(t *testing.T) {
 	path, _ := replaceWithGroupBits(t)
+	realChown := chownGroup
+	chowns := 0
+	chownGroup = func(f *os.File, gid uint32) error { chowns++; return realChown(f, gid) }
+	t.Cleanup(func() { chownGroup = realChown })
+	f, err := Create(path, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if chowns != 0 {
+		t.Fatalf("chown called %d times, want 0 when the group matches", chowns)
+	}
+	fi, _ := os.Stat(path)
+	if got := fi.Mode().Perm(); got != 0o640 {
+		t.Fatalf("mode = %o, want 640", got)
+	}
+}
+
+func TestCreateHasNoGroupBitsWhenTheChownRuns(t *testing.T) {
+	path, old := replaceWithGroupBits(t)
+	want, _ := groupOf(old)
+	var seen os.FileMode
+	stubGroups(t, old.Size(), want+1, func(f *os.File, gid uint32) error {
+		fi, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen = fi.Mode().Perm()
+		return nil
+	})
+	f, err := Create(path, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if seen&0o070 != 0 {
+		t.Fatalf("mode at chown = %o, want no group bits", seen)
+	}
+}
+
+func TestCreateKeepsNoGroupBitsTheUmaskStrips(t *testing.T) {
+	path, _ := replaceWithGroupBits(t)
+	withUmask(t, 0o077)
 	f, err := Create(path, 0o666)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
 	fi, _ := os.Stat(path)
-	if got := fi.Mode().Perm(); got != 0o640 {
-		t.Fatalf("mode = %o, want 640", got)
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode = %o, want 600 under umask 077", got)
 	}
 }
 
