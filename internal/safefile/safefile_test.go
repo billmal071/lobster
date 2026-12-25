@@ -983,9 +983,16 @@ func TestDiscardRemovesEveryNameGiven(t *testing.T) {
 	assertOnly(t, dir)
 }
 
-// infoAt describes what is at the working name of dest, nil when nothing is.
+// infoAt describes the file at the working name of dest, nil when nothing
+// is. It reads it from a handle, which fixes the file's identity at once on
+// every system.
 func infoAt(dest, suffix string) os.FileInfo {
-	fi, _ := os.Lstat(WorkName(dest, suffix))
+	f, err := os.Open(WorkName(dest, suffix))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
 	return fi
 }
 
