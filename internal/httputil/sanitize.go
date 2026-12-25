@@ -1,11 +1,15 @@
 package httputil
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -80,17 +84,38 @@ func ValidateNumericID(id string) error {
 }
 
 // SanitizeFilename removes path traversal and dangerous characters from a filename.
-// Returns just the base name, stripped of any directory components.
+// Returns just the base name, stripped of any directory components, capped at
+// maxFilenameBytes. On Windows it also drops control characters, trailing dots
+// and spaces, and prefixes reserved device names such as CON with "_".
+// A name over the cap is cut on a rune boundary and given "~" and a hash of the
+// whole sanitised name, so names that differ only past the cut stay distinct.
 func SanitizeFilename(name string) string {
-	// Take only the base name to strip directory components
-	name = filepath.Base(name)
+	return sanitizeFilename(name, runtime.GOOS, maxFilenameBytes)
+}
 
-	// Replace characters that are problematic on various OSes
+// SanitizeFilenameWithin is SanitizeFilename with a cap of maxBytes instead of
+// maxFilenameBytes. The cap also holds for the "untitled" fallback. A name over a
+// cap of 9 bytes or less becomes the first maxBytes bytes of the "~" marker.
+func SanitizeFilenameWithin(name string, maxBytes int) string {
+	return sanitizeFilename(name, runtime.GOOS, maxBytes)
+}
+
+const (
+	maxFilenameBytes  = 240
+	maxExtensionBytes = 16
+)
+
+var windowsReservedNames = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(\.|$)`)
+
+func sanitizeFilename(name, goos string, maxBytes int) string {
+	name = filepath.Base(name)
+	// NUL goes before the ".." pass: dropped after it, the dots on either side would join into a new "..", which dlmanager relies on never being in a name.
+	name = strings.ReplaceAll(name, "\x00", "")
+
 	replacer := strings.NewReplacer(
 		"..", "_",
 		"/", "_",
 		"\\", "_",
-		"\x00", "",
 		":", "_",
 		"*", "_",
 		"?", "_",
@@ -101,11 +126,50 @@ func SanitizeFilename(name string) string {
 	)
 	name = replacer.Replace(name)
 
+	if goos == "windows" {
+		name = strings.Map(func(r rune) rune {
+			if r < 0x20 {
+				return '_'
+			}
+			return r
+		}, name)
+		name = strings.TrimRight(name, ". ")
+		if windowsReservedNames.MatchString(name) {
+			name = "_" + name
+		}
+	}
 	if name == "" || name == "." || name == ".." {
-		return "untitled"
+		name = "untitled"
 	}
 
-	return name
+	return capLength(name, maxBytes)
+}
+
+func capLength(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	marker := "~" + hex.EncodeToString(sum[:4])
+	if maxBytes <= len(marker) {
+		return marker[:max(maxBytes, 0)]
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > maxExtensionBytes || ext == name || len(marker)+len(ext) >= maxBytes {
+		ext = ""
+	}
+	return truncateUTF8(name[:len(name)-len(ext)], maxBytes-len(marker)-len(ext)) + marker + ext
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // SafeDownloadPath resolves and validates a download path ensuring it stays within the target directory.
