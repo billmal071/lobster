@@ -115,8 +115,9 @@ func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 }
 
 // LoadMerged loads the global catalog and, if region is non-empty, overlays the
-// region file (union by URL; a URL either list disables stays disabled).
-// Always returns a non-nil catalog.
+// region file (union by exact URL). A site either list disables stays disabled
+// under every spelling siteKey treats as the same site. Always returns a
+// non-nil catalog.
 func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 	global := cl.Load(ctx, "")
 	if region == "" {
@@ -134,7 +135,7 @@ func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 	disabled := map[string]bool{}
 	for _, s := range regionCat.Sites {
 		if !s.Enabled {
-			disabled[s.URL] = true
+			disabled[siteKey(s.URL)] = true
 		}
 	}
 	seen := make(map[string]bool, len(global.Sites))
@@ -142,14 +143,19 @@ func (cl *Client) LoadMerged(ctx context.Context, region string) *Catalog {
 		Sites:        make([]Site, 0, len(global.Sites)+len(regionCat.Sites)),
 		DroppedCache: global.DroppedCache,
 	}
+	globalDisabled := map[string]bool{}
 	for _, s := range global.Sites {
 		seen[s.URL] = true
-		s.Enabled = s.Enabled && !disabled[s.URL]
+		if !s.Enabled {
+			globalDisabled[siteKey(s.URL)] = true
+		}
+		s.Enabled = s.Enabled && !disabled[siteKey(s.URL)]
 		merged.Sites = append(merged.Sites, s)
 	}
 	for _, s := range regionCat.Sites {
 		if !seen[s.URL] {
-			s.Enabled = s.Enabled && !disabled[s.URL]
+			key := siteKey(s.URL)
+			s.Enabled = s.Enabled && !disabled[key] && !globalDisabled[key]
 			merged.Sites = append(merged.Sites, s)
 			seen[s.URL] = true
 		}

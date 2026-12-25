@@ -2,6 +2,7 @@ package tbcpl
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -136,5 +137,102 @@ func TestLoadMergedKeepsAnEnabledRegionOnlySiteEligible(t *testing.T) {
 	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
 	if !eligible(cat, "https://alt.example/") {
 		t.Fatal("an enabled region-only site is not eligible")
+	}
+}
+
+func oneSiteList(url string, enabled bool) string {
+	b, err := json.Marshal(map[string]any{"categories": []any{map[string]any{"id": "movies", "name": "M", "sites": []any{
+		map[string]any{"name": "S", "url": url, "enabled": enabled, "status": "trusted"},
+		map[string]any{"name": "Other", "url": "https://other.example/", "enabled": true, "status": "trusted"},
+	}}}})
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func TestLoadMergedRegionDisableMatchesOtherSpellingsOfTheSite(t *testing.T) {
+	spellings := map[string]string{
+		"no trailing slash":    "https://www.1shows.org",
+		"http":                 "http://www.1shows.org/",
+		"upper-case host":      "https://WWW.1shows.org/",
+		"explicit :443":        "https://www.1shows.org:443/",
+		"http on explicit :80": "http://www.1shows.org:80",
+		"upper-case scheme":    "HTTPS://www.1shows.org/",
+		"user info":            "https://user@www.1shows.org/",
+		"fragment":             "https://www.1shows.org/#top",
+	}
+	for name, regionURL := range spellings {
+		t.Run(name, func(t *testing.T) {
+			serveLists(t, "", oneSiteList(regionURL, false))
+			cache := filepath.Join(t.TempDir(), "none.json")
+			cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+			if eligible(cat, oneShows) {
+				t.Fatalf("%s stays eligible though the region list disables %s", oneShows, regionURL)
+			}
+		})
+	}
+}
+
+func TestLoadMergedRegionDisableLeavesADifferentSiteAlone(t *testing.T) {
+	cases := map[string][2]string{
+		"other host":          {"https://www.1shows.org/", "https://1shows.org/"},
+		"host suffix":         {"https://www.1shows.org/", "https://www.1shows.org.example/"},
+		"deeper path":         {"https://www.1shows.org/", "https://www.1shows.org/home"},
+		"path case":           {"https://site.example/Live", "https://site.example/live"},
+		"other port":          {"https://www.1shows.org/", "https://www.1shows.org:8443/"},
+		"other query":         {"https://host.example/get.php?username=a", "https://host.example/get.php?username=b"},
+		"empty URL":           {"https://www.1shows.org/", ""},
+		"unparseable URL":     {"https://www.1shows.org/", "https://[::1/"},
+		"no host":             {"https://www.1shows.org/", "/"},
+		"schemeless":          {"https://www.1shows.org/", "www.1shows.org"},
+		"empty vs schemeless": {"www.1shows.org", ""},
+		"unparseable vs host": {"https://%zz/", "https://www.1shows.org/"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			serveLists(t, oneSiteList(tc[0], true), oneSiteList(tc[1], false))
+			cache := filepath.Join(t.TempDir(), "c.json")
+			cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+			if !eligible(cat, tc[0]) {
+				t.Fatalf("%q lost its eligibility to a region disable of %q", tc[0], tc[1])
+			}
+			if !eligible(cat, "https://other.example/") {
+				t.Fatalf("a region disable of %q disabled an unrelated site", tc[1])
+			}
+		})
+	}
+}
+
+func TestLoadMergedRegionDisableMatchesAnUnparseableURLExactly(t *testing.T) {
+	for _, url := range []string{"", "https://[::1/", "www.1shows.org"} {
+		t.Run(url, func(t *testing.T) {
+			serveLists(t, oneSiteList(url, true), oneSiteList(url, false))
+			cache := filepath.Join(t.TempDir(), "c.json")
+			cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+			if eligible(cat, url) {
+				t.Fatalf("%q stays eligible though the region list disables the same string", url)
+			}
+		})
+	}
+}
+
+func TestLoadMergedGlobalDisableBeatsARegionEnableInAnotherSpelling(t *testing.T) {
+	const respelled = "http://WWW.1shows.org"
+	serveLists(t, oneSiteList(oneShows, false), oneSiteList(respelled, true))
+	cache := filepath.Join(t.TempDir(), "c.json")
+	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+	if eligible(cat, respelled) || eligible(cat, oneShows) {
+		t.Fatalf("a respelled region record re-enabled a site the global list disables: %+v", cat.Sites)
+	}
+}
+
+func TestLoadMergedKeepsARespelledRegionSiteAsItsOwnEntry(t *testing.T) {
+	const respelled = "http://www.1shows.org/"
+	serveLists(t, oneSiteList(oneShows, true), oneSiteList(respelled, true))
+	cache := filepath.Join(t.TempDir(), "c.json")
+	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+	if !eligible(cat, respelled) || !eligible(cat, oneShows) {
+		t.Fatalf("an enabled respelling was dropped from the merge: %+v", cat.Sites)
 	}
 }
