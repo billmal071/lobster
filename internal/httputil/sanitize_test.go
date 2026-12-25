@@ -353,3 +353,65 @@ func TestSanitizeFilenameMarkerIsTheStartOfTheNamesSHA256(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizedNamesNeverContainTwoDotsInARow(t *testing.T) {
+	inputs := []string{
+		".\x00.",
+		"a.\x00.b",
+		".\x00\x00.",
+		".\x00.\x00.",
+		"\x00..",
+		"..\x00",
+		".\x00..\x00.",
+		"Heat.mkv.\x00.parts",
+		"./.",
+		".\\.",
+		".:.",
+		".*.",
+		".?.",
+		".\".",
+		".<.",
+		".>.",
+		".|.",
+		". .",
+		".\x01.",
+		".\x1f.",
+		"..",
+		"...",
+		"....",
+		".....",
+		"a..b",
+		"a. .",
+		"a.. ",
+		"CON..",
+		"CON.\x00.txt",
+		strings.Repeat(".", 5000),
+		strings.Repeat(".\x00", 5000),
+		strings.Repeat(".x", 5000),
+		strings.Repeat("a", 239) + ".\x00.mkv",
+		strings.Repeat("a", 230) + ".\x00." + strings.Repeat("b", 30),
+	}
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, in := range inputs {
+			for _, maxBytes := range []int{1, 9, 10, 12, 40, 240, 249} {
+				if got := sanitizeFilename(in, goos, maxBytes); strings.Contains(got, "..") {
+					t.Errorf("sanitizeFilename(%.40q, %s, %d) = %.60q, which contains \"..\"", in, goos, maxBytes, got)
+				}
+			}
+		}
+	}
+}
+
+func TestSanitizeFilenameDropsNULBeforeReplacingTwoDots(t *testing.T) {
+	for in, want := range map[string]string{
+		".\x00.":               "_",
+		"a.\x00.b":             "a_b",
+		"Heat.mkv.\x00.parts": "Heat.mkv_parts",
+		"a\x00b":               "ab",
+		"a.\x00b":              "a.b",
+	} {
+		if got := sanitizeFilename(in, "linux", 240); got != want {
+			t.Errorf("sanitizeFilename(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -16,6 +16,22 @@ func TestNoLibraryPathIsOrLiesInsideAStagingDirectory(t *testing.T) {
 		"Heat (1995).mkv",
 		"Heat (1995).mkv.parts",
 		"Heat.mkv..parts",
+		"Heat.mkv.\x00.parts",
+		"Heat (1995).mkv.\x00.parts",
+		"Heat\x00.mkv.\x00\x00.parts\x00",
+		".\x00.",
+		".\x00.parts",
+		"./.parts",
+		".\\.parts",
+		".:.parts",
+		".*.parts",
+		".?.parts",
+		".\".parts",
+		".<.parts",
+		".>.parts",
+		".|.parts",
+		". .parts",
+		".\x01.parts",
 		"S01E01.mkv",
 		"Season 01",
 		"..parts",
@@ -38,6 +54,9 @@ func TestNoLibraryPathIsOrLiesInsideAStagingDirectory(t *testing.T) {
 			movie := filepath.Base(MovieOutputPath(root, seed, year))
 			episode := filepath.Base(EpisodeOutputPath(root, "Show", year, 1, 1, seed))
 			titles = append(titles, movie+engine.StagingSuffix, episode+engine.StagingSuffix, seed+engine.StagingSuffix)
+			for _, between := range []string{"\x00", "/", `\`, ":", "*", "?", `"`, "<", ">", "|", " ", "\x01"} {
+				titles = append(titles, movie+"."+between+".parts", episode+"."+between+".parts")
+			}
 		}
 	}
 

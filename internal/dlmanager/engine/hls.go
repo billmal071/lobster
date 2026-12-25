@@ -24,7 +24,7 @@ import (
 
 const defaultSegmentWorkers = 3
 
-// StagingSuffix has ".." because httputil.SanitizeFilename replaces it, so no directory dlmanager's path builders name can end in this suffix.
+// StagingSuffix has ".." because no name httputil.SanitizeFilename returns contains it, so no directory dlmanager's path builders name can end in this suffix.
 const StagingSuffix = "..parts"
 
 // StagingDir returns the directory an HLS download of outputPath keeps its segments in until they are muxed.

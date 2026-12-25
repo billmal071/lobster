@@ -109,12 +109,13 @@ var windowsReservedNames = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²
 
 func sanitizeFilename(name, goos string, maxBytes int) string {
 	name = filepath.Base(name)
+	// NUL goes before the ".." pass: dropped after it, the dots on either side would join into a new "..", which dlmanager relies on never being in a name.
+	name = strings.ReplaceAll(name, "\x00", "")
 
 	replacer := strings.NewReplacer(
 		"..", "_",
 		"/", "_",
 		"\\", "_",
-		"\x00", "",
 		":", "_",
 		"*", "_",
 		"?", "_",
