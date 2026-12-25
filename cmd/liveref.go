@@ -44,6 +44,8 @@ func signalDetachPlaybackMode(browser bool) error {
 	return os.WriteFile(path, []byte(mode), 0o600)
 }
 
+const staleLiveRefFormat = "%q is an outdated live ref that does not identify its playlist; run 'lobster channels --search <name>' (or --category <name>) to get a fresh ref"
+
 // playLiveRef plays a live channel ref.
 //
 // It never enters resolveAndPlay. That path re-searches by title on every
@@ -77,8 +79,11 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 			"--download is not supported for live channels")
 	}
 	if r.SrcKey == "" && sourceKey("") != "" {
-		return emitErr("bad_ref", exitUsage,
-			"%q is an outdated live ref that does not identify its playlist; run 'lobster channels --search <name>' (or --category <name>) to get a fresh ref", r.Title)
+		exit := exitUsage
+		if flagSupervised {
+			exit = exitStaleLiveRef
+		}
+		return emitErr("bad_ref", exit, staleLiveRefFormat, r.Title)
 	}
 	// The sources are discovered before the --detach fork. Discovering them
 	// is cheap beside loading them (config, plus a TBCPL catalog fetch that

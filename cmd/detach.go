@@ -340,6 +340,9 @@ func playDetached(cmd *cobra.Command, r playRef, warnings map[string]any) error 
 		return emitJSON(browserHandoffPayload(r.Title, lf.Name()))
 	}
 	if !alive {
+		if detachedExitCode(exitErr) == exitStaleLiveRef {
+			return emitErr("bad_ref", exitUsage, staleLiveRefFormat, r.Title)
+		}
 		if detachedExitCode(exitErr) == exitPlayerUnavailable {
 			return emitErrDetail("player_unavailable", exitPlayerUnavailable, warnings,
 				"the configured player is unavailable; see %s", lf.Name())

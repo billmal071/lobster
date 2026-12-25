@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -109,4 +110,53 @@ func TestPlayLiveRefSourceOnlyRefStillPlaysWhenNoRefKeyCanBePersisted(t *testing
 	if played != "http://example.invalid/news.m3u8" {
 		t.Fatalf("played %q, want the channel's own stream", played)
 	}
+}
+
+func blockRefKey(t *testing.T) {
+	t.Helper()
+	blocked := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing blocker: %v", err)
+	}
+	t.Setenv("XDG_DATA_HOME", filepath.Join(blocked, "lobster"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(blocked, "lobster"))
+	resetRefKey(t)
+	if sourceKey("") != "" {
+		t.Fatal("fixture is broken: a ref key was persisted")
+	}
+}
+
+func TestSupervisedPlayRefusesSourceOnlyRefWithTheStaleRefExit(t *testing.T) {
+	usePlaylist(t, "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n")
+	var played string
+	stubLivePlayer(t, &played)
+
+	ref := unkeyedLiveRef(t, playRef{Title: "News HD", TVGID: "news.hd", Source: displaySource(liveTestFile(t))})
+	err := runAgentCmdErr(t, playCmd, "--ref", ref, "--supervised")
+	assertExit(t, err, exitStaleLiveRef)
+	assertErrCode(t, "bad_ref")
+	if played != "" {
+		t.Fatalf("supervised child played %q for a ref it must refuse", played)
+	}
+}
+
+func TestPlayLiveRefDetachedReportsTheChildsStaleRefRefusalAsBadRef(t *testing.T) {
+	blockRefKey(t)
+	hermeticCacheDir(t)
+	usePlaylist(t, "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n")
+	exitingSupervisor(t, strconv.Itoa(exitStaleLiveRef))
+
+	ref := unkeyedLiveRef(t, playRef{Title: "News HD", TVGID: "news.hd", Source: displaySource(liveTestFile(t))})
+	assertStaleRefRefusal(t, runAgentCmdErr(t, playCmd, "--ref", ref, "--detach"))
+}
+
+func TestPlayLiveRefDetachedKeepsOtherChildUsageExitsAsProvidersFailed(t *testing.T) {
+	blockRefKey(t)
+	hermeticCacheDir(t)
+	usePlaylist(t, "#EXTM3U\n#EXTINF:-1 tvg-id=\"news.hd\",News HD\nhttp://example.invalid/news.m3u8\n")
+	exitingSupervisor(t, strconv.Itoa(exitUsage))
+
+	ref := unkeyedLiveRef(t, playRef{Title: "News HD", TVGID: "news.hd", Source: displaySource(liveTestFile(t))})
+	assertExit(t, runAgentCmdErr(t, playCmd, "--ref", ref, "--detach"), exitProvidersFailed)
+	assertErrCode(t, "providers_failed")
 }
