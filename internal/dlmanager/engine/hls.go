@@ -194,15 +194,22 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 
 var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts$`)
 
-// removeStagedFiles deletes every regular file named like a segment and concat.txt from partsDir, then partsDir itself when that leaves it empty.
+// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named concat.txt or like a segment that are regular files or symlinks, never directories, and then partsDir when that leaves it empty.
 func removeStagedFiles(partsDir string) {
+	if info, err := os.Lstat(partsDir); err != nil || !info.IsDir() {
+		_ = os.Remove(partsDir)
+		return
+	}
 	entries, _ := os.ReadDir(partsDir)
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && segmentFileName.MatchString(entry.Name()) {
-			_ = os.Remove(filepath.Join(partsDir, entry.Name()))
+		name := entry.Name()
+		if name != "concat.txt" && !segmentFileName.MatchString(name) {
+			continue
+		}
+		if entry.Type().IsRegular() || entry.Type()&os.ModeSymlink != 0 {
+			_ = os.Remove(filepath.Join(partsDir, name))
 		}
 	}
-	_ = os.Remove(filepath.Join(partsDir, "concat.txt"))
 	_ = os.Remove(partsDir)
 }
 

@@ -248,6 +248,26 @@ func TestHLSDownloadKeepsForeignFilesInStagingDirectory(t *testing.T) {
 	}
 }
 
+func TestHLSDownloadKeepsForeignDirectoryNamedConcatTxt(t *testing.T) {
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	foreignDir := filepath.Join(out+".parts", "concat.txt")
+	if err := os.MkdirAll(foreignDir, 0o755); err != nil {
+		t.Fatalf("creating foreign directory: %v", err)
+	}
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	if info, err := os.Stat(foreignDir); err != nil || !info.IsDir() {
+		t.Errorf("foreign directory named concat.txt not preserved: err = %v", err)
+	}
+}
+
 func TestHLSDownloadRemovesSegmentsLeftByALongerPlaylist(t *testing.T) {
 	srv := makeHLSServer(t, 3)
 	defer srv.Close()
