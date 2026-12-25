@@ -1254,15 +1254,21 @@ func TestConcatReplacesAJoinedStageLeftAtItsName(t *testing.T) {
 	assertOnly(t, dir, "Film.mkv")
 }
 
-func TestDownloadKeepsAFinishedDownloadItCouldNotPublishInADirectoryItCanStillRemoveFrom(t *testing.T) {
-	tools := installFakeTools(t)
-	dir := t.TempDir()
+// allowNoNewDescriptorAtCommit makes every Commit of a stage whose name ends
+// in stageSuffix, and every later open, fail for want of a descriptor, in a
+// directory that still allows removing files. It returns the function that
+// lifts the limit.
+func allowNoNewDescriptorAtCommit(t *testing.T, stageSuffix string) func() {
+	t.Helper()
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
 	}
 	prev := safefile.BeforeCommit
-	safefile.BeforeCommit = func(_, _ string) {
+	safefile.BeforeCommit = func(stage, _ string) {
+		if !strings.HasSuffix(stage, stageSuffix) {
+			return
+		}
 		none := limit
 		none.Cur = 0
 		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &none); err != nil {
@@ -1276,6 +1282,13 @@ func TestDownloadKeepsAFinishedDownloadItCouldNotPublishInADirectoryItCanStillRe
 		}
 	}
 	t.Cleanup(restore)
+	return restore
+}
+
+func TestDownloadKeepsAFinishedDownloadItCouldNotPublishInADirectoryItCanStillRemoveFrom(t *testing.T) {
+	tools := installFakeTools(t)
+	dir := t.TempDir()
+	restore := allowNoNewDescriptorAtCommit(t, "Film.mkv.dpart")
 
 	_, err := Download(testStream(), "Film", dir, "")
 	restore()
@@ -1287,6 +1300,45 @@ func TestDownloadKeepsAFinishedDownloadItCouldNotPublishInADirectoryItCanStillRe
 	}
 	assertContent(t, filepath.Join(dir, "Film.mkv.dpart"), "video")
 	assertOnly(t, dir, "Film.mkv.dpart")
+}
+
+func TestDownloadKeepsAFinishedJoinItCouldNotPublishInADirectoryItCanStillRemoveFrom(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	restore := allowNoNewDescriptorAtCommit(t, ".join.dpart")
+
+	_, err := Download(testStream(), "Film", dir, "")
+	restore()
+	if err == nil {
+		t.Fatal("Download succeeded though no descriptor could be opened to publish")
+	}
+	if n := len(tools.calls(t)); n != 3 {
+		t.Fatalf("ffmpeg ran %d times, want 3: the failed attempt, the remainder and one join", n)
+	}
+	assertContent(t, filepath.Join(dir, "Film.mkv.join.dpart"), "merged")
+	assertOnly(t, dir, "Film.mkv.dpart", "Film.mkv.join.dpart")
+}
+
+func TestDownloadLeavesWorkFilesAloneWhenTheVideoIsAlreadyComplete(t *testing.T) {
+	tools := installFakeTools(t)
+	t.Setenv("FAKE_DURATION", "30")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Film.mkv"), make([]byte, 2<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Film.mkv.dpart"), []byte("left by an earlier run"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Download(testStream(), "Film", dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(tools.calls(t)); n != 0 {
+		t.Fatalf("ffmpeg ran %d times", n)
+	}
+	assertContent(t, filepath.Join(dir, "Film.mkv.dpart"), "left by an earlier run")
+	assertOnly(t, dir, "Film.mkv", "Film.mkv.dpart")
 }
 
 func TestConcatUnlinksASymlinkAtItsListNameAndLeavesItsTarget(t *testing.T) {
@@ -1304,4 +1356,68 @@ func TestConcatUnlinksASymlinkAtItsListNameAndLeavesItsTarget(t *testing.T) {
 	assertIntact(t, victim)
 	assertContent(t, output, "merged")
 	assertOnly(t, dir, "Film.mkv", "victim")
+}
+
+func TestRunFFmpegDownloadReportsTheFinishedFileItCouldNotRename(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "Film.mkv")
+	failRenamesUntil(t, dir, ".dpart", 0)
+
+	finished, err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output)
+	if err == nil || finished == nil {
+		t.Fatalf("runFFmpegDownload = %v, %v, want the finished file and an error", finished, err)
+	}
+	at, err := os.Lstat(output + finished.suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished.suffix != ".dpart" || !os.SameFile(finished.file, at) {
+		t.Fatalf("finished = %+v, want the file at Film.mkv.dpart", finished)
+	}
+}
+
+func TestRunFFmpegDownloadReportsTheFinishedJoinItCouldNotRename(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	output := writeKeptPart(t, dir)
+	failRenamesUntil(t, dir, ".join.dpart", 0)
+
+	finished, err := runFFmpegDownload(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output)
+	if err == nil || finished == nil {
+		t.Fatalf("runFFmpegDownload = %v, %v, want the finished join and an error", finished, err)
+	}
+	at, err := os.Lstat(output + finished.suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished.suffix != ".join.dpart" || !os.SameFile(finished.file, at) {
+		t.Fatalf("finished = %+v, want the file at Film.mkv.join.dpart", finished)
+	}
+}
+
+func TestPublishFinishedRefusesAnotherFileAtTheWorkingName(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "Film.mkv")
+	if err := os.WriteFile(output+".dpart", []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := os.Lstat(output + ".dpart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, []byte("not the download"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, output+".dpart"); err != nil {
+		t.Fatal(err)
+	}
+
+	err = publishFinished(output, &unpublished{suffix: ".dpart", file: kept})
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("publishFinished = %v, want ErrChanged", err)
+	}
+	assertContent(t, output+".dpart", "not the download")
+	assertOnly(t, dir, "Film.mkv.dpart")
 }

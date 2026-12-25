@@ -174,7 +174,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 	}
 
 	if written < declaredTotal {
-		return false, fmt.Errorf("received %d of the %d bytes the server declared", written, declaredTotal)
+		return true, fmt.Errorf("received %d of the %d bytes the server declared", written, declaredTotal)
 	}
 	return true, nil
 }

@@ -187,16 +187,19 @@ func keptStage(f *os.File, name, dest string, perm os.FileMode, readers []os.Fil
 	s.limits = limits
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
-		s.Abort()
+		s.giveUp()
 		return nil, 0, err
 	}
 	return s, size, nil
 }
 
+// Info describes the stage's file as it was when the stage was opened.
+func (s *Stage) Info() os.FileInfo { return s.id }
+
 // Publish commits the file kept at WorkName(dest, suffix) as ResumeAs would
 // open it, and fails without creating anything when there is none. It is
-// for a finished file whose Commit failed.
-func Publish(dest, suffix string, perm os.FileMode, noWiderThan ...string) error {
+// for a finished file whose Commit failed: kept is that stage's Info.
+func Publish(dest, suffix string, perm os.FileMode, kept os.FileInfo, noWiderThan ...string) error {
 	readers, err := readersOf(dest, noWiderThan)
 	if err != nil {
 		return err
@@ -205,6 +208,10 @@ func Publish(dest, suffix string, perm os.FileMode, noWiderThan ...string) error
 	f, err := openChecked(name, os.O_RDWR, true)
 	if err != nil {
 		return err
+	}
+	if fi, err := f.Stat(); err != nil || !os.SameFile(kept, fi) {
+		f.Close()
+		return &os.PathError{Op: "publish", Path: name, Err: ErrChanged}
 	}
 	s, _, err := keptStage(f, name, dest, perm, readers, noWiderThan)
 	if err != nil {
@@ -310,16 +317,28 @@ func newStage(f *os.File, name, dest string, perm os.FileMode, readers []os.File
 	id, err := f.Stat()
 	if err != nil {
 		f.Close()
-		os.Remove(name)
+		if !kept {
+			os.Remove(name)
+		}
 		return nil, err
 	}
 	s := &Stage{f: f, name: name, dest: dest, id: id, current: id.Mode().Perm(), kept: kept}
 	s.mode = publishMode(s.current&createMode(perm, readers), id, readers)
 	if err := s.chmod(s.working()); err != nil {
-		s.Abort()
+		s.giveUp()
 		return nil, err
 	}
 	return s, nil
+}
+
+// giveUp ends a stage that could not be set up. A stage from ResumeAs or
+// Publish leaves its file, which may hold an earlier run's work.
+func (s *Stage) giveUp() {
+	if s.kept {
+		s.Keep()
+		return
+	}
+	s.Abort()
 }
 
 func (s *Stage) working() os.FileMode {
@@ -417,10 +436,11 @@ func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
 // ErrChanged when the stage's name no longer names the stage, and
 // ErrNotRegular when a directory or other non-regular file is at the
 // destination; a symlink there is replaced, not followed. The mode is
-// A stage from ResumeAs keeps owner read until the rename has happened. The
-// mode is narrowed again to the regular file now at the destination and to the files
-// now at the names given to BeginAt; one of those that is gone is skipped,
-// and one that cannot be read fails the Commit.
+// narrowed again to the regular file now at the destination and to the files
+// now at the names given to BeginAt or ResumeAs; one of those that is gone is
+// skipped, and one that cannot be read fails the Commit. A stage from
+// ResumeAs keeps owner read until the rename has happened and gets its exact
+// mode after it.
 func (s *Stage) Commit() error {
 	if s.done {
 		return errors.New("safefile: stage already finished")

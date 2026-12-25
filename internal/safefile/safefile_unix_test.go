@@ -1353,7 +1353,7 @@ func TestPublishNarrowsToTheDestinationAndTheFilesNamed(t *testing.T) {
 	chmod(t, base, 0o640)
 	dest := filepath.Join(dir, "out.mkv")
 	writeFile(t, dest+".join.dpart", "finished")
-	if err := Publish(dest, ".join.dpart", 0o666, base); err != nil {
+	if err := Publish(dest, ".join.dpart", 0o666, infoAt(dest, ".join.dpart"), base); err != nil {
 		t.Fatal(err)
 	}
 	assertMode(t, dest, 0o640)
@@ -1363,7 +1363,7 @@ func TestPublishFailsForAMissingFileItMustBeNoWiderThan(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "out.mkv")
 	writeFile(t, dest+".join.dpart", "finished")
-	if err := Publish(dest, ".join.dpart", 0o666, filepath.Join(dir, "nope")); !errors.Is(err, os.ErrNotExist) {
+	if err := Publish(dest, ".join.dpart", 0o666, infoAt(dest, ".join.dpart"), filepath.Join(dir, "nope")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
 	assertOnly(t, dir, "out.mkv.join.dpart")
@@ -1374,7 +1374,7 @@ func TestPublishRefusesAFileOfAnotherUser(t *testing.T) {
 	dest := filepath.Join(dir, "out.mkv")
 	writeFile(t, dest+".dpart", "someone else's")
 	stubOwner(t, func(_ os.FileInfo, o *owner) { o.uid++ })
-	if err := Publish(dest, ".dpart", 0o666); !errors.Is(err, ErrNotOwned) {
+	if err := Publish(dest, ".dpart", 0o666, infoAt(dest, ".dpart")); !errors.Is(err, ErrNotOwned) {
 		t.Fatalf("err = %v, want ErrNotOwned", err)
 	}
 	assertOnly(t, dir, "out.mkv.dpart")

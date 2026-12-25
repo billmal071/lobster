@@ -38,9 +38,11 @@ const (
 var workSuffixes = []string{partSuffix, restSuffix, joinSuffix, listSuffix}
 
 // unpublished is a finished video in a working file whose rename over the
-// output failed. Later attempts of the same run only retry that rename.
+// output failed. Later attempts of the same run only retry that rename, and
+// only of that file.
 type unpublished struct {
 	suffix      string
+	file        os.FileInfo
 	noWiderThan []string
 }
 
@@ -132,7 +134,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 // publishFinished renames a finished working file over outputPath and then
 // removes the run's other working files.
 func publishFinished(outputPath string, finished *unpublished) error {
-	if err := safefile.Publish(outputPath, finished.suffix, 0o666, finished.noWiderThan...); err != nil {
+	if err := safefile.Publish(outputPath, finished.suffix, 0o666, finished.file, finished.noWiderThan...); err != nil {
 		return fmt.Errorf("publishing the download: %w", err)
 	}
 	for _, suffix := range workSuffixes {
@@ -308,7 +310,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return nil, err
 	}
 	if err := part.Commit(); err != nil {
-		return &unpublished{suffix: partSuffix}, fmt.Errorf("publishing the download: %w", err)
+		return &unpublished{suffix: partSuffix, file: part.Info()}, fmt.Errorf("publishing the download: %w", err)
 	}
 	return nil, nil
 }
@@ -450,7 +452,7 @@ func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error
 		return nil, fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
 	}
 	if err := merged.Commit(); err != nil {
-		return &unpublished{suffix: joinSuffix, noWiderThan: []string{first}}, fmt.Errorf("publishing concat output: %w", err)
+		return &unpublished{suffix: joinSuffix, file: merged.Info(), noWiderThan: []string{first}}, fmt.Errorf("publishing concat output: %w", err)
 	}
 	return nil, nil
 }
