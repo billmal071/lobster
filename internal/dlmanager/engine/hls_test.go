@@ -611,3 +611,28 @@ func TestHLSResumeFetchesAgainSegmentsRecordedDoneButMissingFromStaging(t *testi
 		}
 	}
 }
+
+func TestStagedEntriesAreKeptWhenTheDirectoryIsNotTheOneChecked(t *testing.T) {
+	checkedDir, swappedIn := t.TempDir(), t.TempDir()
+	checked, err := os.Lstat(checkedDir)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	segment := filepath.Join(swappedIn, "seg_00000.ts")
+	if err := os.WriteFile(segment, []byte("other"), 0o644); err != nil {
+		t.Fatalf("writing segment: %v", err)
+	}
+
+	var logged []string
+	e := &HLSEngine{Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }}
+	if e.removeStagedEntries(swappedIn, checked) {
+		t.Error("reported the directory as cleaned")
+	}
+
+	if got, err := os.ReadFile(segment); err != nil || string(got) != "other" {
+		t.Errorf("segment in the other directory: content = %q, err = %v", got, err)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "replaced during cleanup") {
+		t.Errorf("logged %q, want one line saying the directory was replaced", logged)
+	}
+}

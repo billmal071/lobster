@@ -1336,7 +1336,7 @@ func initDownloadManager(c *config.Config) (*dlmanager.Manager, func(), error) {
 
 	client := httputil.NewClient()
 	httpEng := &engine.HTTPEngine{Client: client, MaxRetries: c.MaxRetries}
-	hlsEng := &engine.HLSEngine{Client: client, Store: s, MaxRetries: c.MaxRetries}
+	hlsEng := &engine.HLSEngine{Client: client, Store: s, MaxRetries: c.MaxRetries, Logf: debugf}
 
 	workers := c.MaxConcurrentDownloads
 	if workers < 1 {

@@ -3,8 +3,10 @@ package engine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,6 +40,8 @@ type HLSEngine struct {
 	MaxRetries     int           // max download attempts per segment; 0 defaults to 3
 	SubtitleURL    string        // if set, embed subtitle during mux (requires ffmpeg)
 	SegmentWorkers int           // number of parallel segment download workers; 0 defaults to 3
+
+	Logf func(format string, args ...any) // receives staging cleanup failures; nil discards them
 }
 
 func (e *HLSEngine) Type() string { return "hls" }
@@ -195,7 +199,7 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 		return fmt.Errorf("muxing segments: %w", err)
 	}
 
-	removeStagedFiles(partsDir)
+	e.removeStagedFiles(partsDir)
 
 	return nil
 }
@@ -211,23 +215,59 @@ func isStagedSegment(partsDir string, idx int) bool {
 
 var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts$`)
 
-// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named concat.txt or like a segment that are regular files or symlinks, never directories, and then partsDir when that leaves it empty.
-func removeStagedFiles(partsDir string) {
-	if info, err := os.Lstat(partsDir); err != nil || !info.IsDir() {
-		_ = os.Remove(partsDir)
+// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named concat.txt or like a segment that are regular files or symlinks, never directories, and then partsDir when that leaves it empty. It finds and removes the entries through one opened handle and touches nothing when that handle is not the directory it checked. Failures go to Logf, apart from a path that is already gone and a directory that is not empty.
+func (e *HLSEngine) removeStagedFiles(partsDir string) {
+	info, err := os.Lstat(partsDir)
+	if err != nil {
+		e.logCleanupFailure(err)
 		return
 	}
-	entries, _ := os.ReadDir(partsDir)
+	if !info.IsDir() {
+		e.logCleanupFailure(os.Remove(partsDir))
+		return
+	}
+	if e.removeStagedEntries(partsDir, info) {
+		e.logCleanupFailure(os.Remove(partsDir))
+	}
+}
+
+func (e *HLSEngine) removeStagedEntries(partsDir string, checked os.FileInfo) bool {
+	root, err := os.OpenRoot(partsDir)
+	if err != nil {
+		e.logCleanupFailure(err)
+		return false
+	}
+	defer root.Close()
+
+	opened, err := root.Stat(".")
+	if err != nil {
+		e.logCleanupFailure(err)
+		return false
+	}
+	if !os.SameFile(checked, opened) {
+		e.logCleanupFailure(fmt.Errorf("%s was replaced during cleanup", partsDir))
+		return false
+	}
+
+	entries, err := fs.ReadDir(root.FS(), ".")
+	e.logCleanupFailure(err)
 	for _, entry := range entries {
 		name := entry.Name()
 		if name != "concat.txt" && !segmentFileName.MatchString(name) {
 			continue
 		}
 		if entry.Type().IsRegular() || entry.Type()&os.ModeSymlink != 0 {
-			_ = os.Remove(filepath.Join(partsDir, name))
+			e.logCleanupFailure(root.Remove(name))
 		}
 	}
-	_ = os.Remove(partsDir)
+	return true
+}
+
+func (e *HLSEngine) logCleanupFailure(err error) {
+	if err == nil || e.Logf == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) {
+		return
+	}
+	e.Logf("hls: cleaning up staging directory: %v", err)
 }
 
 // downloadSegment downloads one segment, retrying with exponential backoff up to MaxRetries attempts (three when unset) and stopping early when ctx is cancelled.

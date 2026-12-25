@@ -4,8 +4,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -95,4 +98,72 @@ func TestHLSDownloadRemovesConcatSymlinkButNotItsTarget(t *testing.T) {
 
 	assertGone(t, partsDir)
 	assertContent(t, target, "list")
+}
+
+type cleanupLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *cleanupLog) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func TestHLSDownloadSucceedsAndLogsWhenStagedFilesCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	partsDir := StagingDir(out)
+	t.Cleanup(func() { _ = os.Chmod(partsDir, 0o755) })
+
+	var log cleanupLog
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond, Logf: log.logf}
+	err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, func(done, total int64) {
+		if done == total {
+			if err := os.Chmod(partsDir, 0o555); err != nil {
+				t.Errorf("making staging directory read-only: %v", err)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("download failed because cleanup failed: %v", err)
+	}
+
+	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
+		t.Errorf("output not written: info = %v, err = %v", info, err)
+	}
+	if len(log.lines) == 0 || !strings.Contains(strings.Join(log.lines, "\n"), "seg_00000.ts") {
+		t.Errorf("cleanup failure not logged: %q", log.lines)
+	}
+}
+
+func TestHLSDownloadLogsNothingWhenForeignEntriesKeepTheStagingDirectory(t *testing.T) {
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	foreign := filepath.Join(StagingDir(out), "notes.txt")
+	if err := os.MkdirAll(filepath.Dir(foreign), 0o755); err != nil {
+		t.Fatalf("creating staging directory: %v", err)
+	}
+	if err := os.WriteFile(foreign, []byte("notes"), 0o644); err != nil {
+		t.Fatalf("writing foreign file: %v", err)
+	}
+
+	var log cleanupLog
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond, Logf: log.logf}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	assertContent(t, foreign, "notes")
+	if len(log.lines) != 0 {
+		t.Errorf("expected leftover logged as a failure: %q", log.lines)
+	}
 }
