@@ -169,3 +169,10 @@ func giveOwnerReadWrite(name string) bool {
 func regularSingle(fi os.FileInfo) bool {
 	return fi.Mode().IsRegular() && ownerOf(fi).links == 1
 }
+
+func ownSingleLink(name string, fi os.FileInfo) error {
+	if !ownedByCaller(fi) || ownerOf(fi).links != 1 {
+		return &os.PathError{Op: "discard", Path: name, Err: ErrNotOwned}
+	}
+	return nil
+}

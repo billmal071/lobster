@@ -83,6 +83,28 @@ func BeginAt(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*Sta
 }
 
 func beginNamed(dest, name string, perm os.FileMode, replace bool, limits []string) (*Stage, error) {
+	readers, err := readersOf(dest, limits)
+	if err != nil {
+		return nil, err
+	}
+	if replace {
+		os.Remove(name)
+	}
+	f, err := createNarrow(name, perm, readers)
+	if err != nil {
+		return nil, err
+	}
+	s, err := newStage(f, name, dest, perm, readers, false)
+	if err != nil {
+		return nil, err
+	}
+	s.limits = limits
+	return s, nil
+}
+
+// readersOf returns the file at dest, nil when there is none, and the files
+// at limits. It refuses a dest or limit that is not a regular file.
+func readersOf(dest string, limits []string) ([]os.FileInfo, error) {
 	old, err := regularOrAbsent(dest)
 	if err != nil {
 		return nil, err
@@ -98,19 +120,7 @@ func beginNamed(dest, name string, perm os.FileMode, replace bool, limits []stri
 		}
 		readers = append(readers, fi)
 	}
-	if replace {
-		os.Remove(name)
-	}
-	f, err := createNarrow(name, perm, readers)
-	if err != nil {
-		return nil, err
-	}
-	s, err := newStage(f, name, dest, perm, readers, false)
-	if err != nil {
-		return nil, err
-	}
-	s.limits = limits
-	return s, nil
+	return readers, nil
 }
 
 // WorkName returns dest+suffix, the name of a working file beside dest.
@@ -146,17 +156,17 @@ func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
 // positioned at its end. A file there that is a symlink, not a regular file,
 // hard-linked or not the caller's is unlinked by name and replaced with an
 // empty one. The caller's own file that lacks owner read or write bits is
-// given them and resumed. Its mode is narrowed as Begin's is, except
+// given them and resumed. Its mode is narrowed as BeginAt's is, to dest and
+// to the files named in noWiderThan, except
 // that it stays readable and writable by its owner until Commit, so a kept
 // one can be resumed. A failed Commit keeps the file unless its name no
 // longer names it.
-func ResumeAs(dest, suffix string, perm os.FileMode) (*Stage, int64, error) {
-	old, err := regularOrAbsent(dest)
+func ResumeAs(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*Stage, int64, error) {
+	readers, err := readersOf(dest, noWiderThan)
 	if err != nil {
 		return nil, 0, err
 	}
 	name := WorkName(dest, suffix)
-	readers := []os.FileInfo{old}
 	f, err := openOwnOrDiscard(name)
 	if err != nil {
 		return nil, 0, err
@@ -166,16 +176,62 @@ func ResumeAs(dest, suffix string, perm os.FileMode) (*Stage, int64, error) {
 			return nil, 0, err
 		}
 	}
+	return keptStage(f, name, dest, perm, readers, noWiderThan)
+}
+
+func keptStage(f *os.File, name, dest string, perm os.FileMode, readers []os.FileInfo, limits []string) (*Stage, int64, error) {
 	s, err := newStage(f, name, dest, perm, readers, true)
 	if err != nil {
 		return nil, 0, err
 	}
+	s.limits = limits
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		s.Abort()
 		return nil, 0, err
 	}
 	return s, size, nil
+}
+
+// Publish commits the file kept at WorkName(dest, suffix) as ResumeAs would
+// open it, and fails without creating anything when there is none. It is
+// for a finished file whose Commit failed.
+func Publish(dest, suffix string, perm os.FileMode, noWiderThan ...string) error {
+	readers, err := readersOf(dest, noWiderThan)
+	if err != nil {
+		return err
+	}
+	name := WorkName(dest, suffix)
+	f, err := openChecked(name, os.O_RDWR, true)
+	if err != nil {
+		return err
+	}
+	s, _, err := keptStage(f, name, dest, perm, readers, noWiderThan)
+	if err != nil {
+		return err
+	}
+	return s.Commit()
+}
+
+// Discard removes the file at WorkName(dest, suffix), a working file an
+// earlier run left. It refuses, removing nothing, a symlink or other
+// non-regular file and a file that is hard-linked or not the caller's.
+func Discard(dest, suffix string) error {
+	name := WorkName(dest, suffix)
+	fi, err := os.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return &os.PathError{Op: "discard", Path: name, Err: ErrNotRegular}
+	}
+	if err := ownSingleLink(name, fi); err != nil {
+		return err
+	}
+	return os.Remove(name)
 }
 
 func regularOrAbsent(dest string) (os.FileInfo, error) {

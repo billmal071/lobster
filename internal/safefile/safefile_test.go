@@ -813,3 +813,147 @@ func TestOnlyALinkCountAboveOneIsAHardLink(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishCommitsAKeptFile(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	writeFile(t, dest+".dpart", "finished")
+	if err := Publish(dest, ".dpart", 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, dest); got != "finished" {
+		t.Fatalf("content = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestPublishFailsAndCreatesNothingWhenThereIsNoKeptFile(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	if err := Publish(dest, ".dpart", 0o666); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+	if got := readFile(t, dest); got != "old" {
+		t.Fatalf("destination = %q, want it untouched", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestPublishRefusesASymlinkAndLeavesIt(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest+".dpart")
+	if err := Publish(dest, ".dpart", 0o666); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	assertOnly(t, dir, "out.mkv.dpart", "victim")
+}
+
+func TestPublishRefusesASymlinkAtTheDestination(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest)
+	writeFile(t, dest+".dpart", "finished")
+	if err := Publish(dest, ".dpart", 0o666); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+	if got := readFile(t, dest+".dpart"); got != "finished" {
+		t.Fatalf("kept file = %q", got)
+	}
+}
+
+func TestPublishKeepsTheFileWhenItsCommitFails(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".dpart", "finished")
+	prev := BeforeCommit
+	BeforeCommit = func(_, to string) {
+		if err := os.Mkdir(to, 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { BeforeCommit = prev })
+	if err := Publish(dest, ".dpart", 0o666); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err = %v, want ErrNotRegular", err)
+	}
+	if got := readFile(t, dest+".dpart"); got != "finished" {
+		t.Fatalf("kept file = %q", got)
+	}
+}
+
+func TestDiscardRemovesAWorkingFileAnEarlierRunLeft(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".dpart", "left by an earlier run")
+	if err := Discard(dest, ".dpart"); err != nil {
+		t.Fatal(err)
+	}
+	assertOnly(t, dir)
+	if err := Discard(dest, ".dpart"); err != nil {
+		t.Fatalf("Discard with nothing there = %v", err)
+	}
+}
+
+func TestDiscardRefusesWhatIsNotARegularFileAndLeavesIt(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	symlinkOrSkip(t, victim, dest+".dpart")
+	if err := os.Mkdir(dest+".rest.dpart", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".dpart", ".rest.dpart"} {
+		if err := Discard(dest, suffix); !errors.Is(err, ErrNotRegular) {
+			t.Fatalf("Discard(%s) = %v, want ErrNotRegular", suffix, err)
+		}
+	}
+	if got := readFile(t, victim); got != "keep me" {
+		t.Fatalf("victim = %q", got)
+	}
+	assertOnly(t, dir, "out.mkv.dpart", "out.mkv.rest.dpart", "victim")
+}
+
+func TestDiscardRefusesAHardLinkedFileAndLeavesBothNames(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	writeFile(t, victim, "keep me")
+	dest := filepath.Join(dir, "out.mkv")
+	if err := os.Link(victim, dest+".dpart"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Discard(dest, ".dpart"); !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("err = %v, want ErrNotOwned", err)
+	}
+	assertOnly(t, dir, "out.mkv.dpart", "victim")
+}
+
+func TestDiscardUsesTheBoundedWorkingName(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, strings.Repeat("a", 246)+".mkv")
+	writeFile(t, WorkName(dest, ".dpart"), "left by an earlier run")
+	if err := Discard(dest, ".dpart"); err != nil {
+		t.Fatal(err)
+	}
+	assertOnly(t, dir)
+}
+
+func TestPublishUsesTheBoundedWorkingName(t *testing.T) {
+	dir := t.TempDir()
+	base := strings.Repeat("a", 246) + ".mkv"
+	dest := filepath.Join(dir, base)
+	writeFile(t, WorkName(dest, ".dpart"), "finished")
+	if err := Publish(dest, ".dpart", 0o666); err != nil {
+		t.Fatal(err)
+	}
+	assertOnly(t, dir, base)
+}

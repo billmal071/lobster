@@ -82,7 +82,13 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doRequest makes one request for url, asking for the bytes after the end of part, where it also moves the write position, or for the whole file when fromStart is set, and appends the body to part. A response with the whole file restarts part from the beginning; partial content is refused when no range was asked for or when its Content-Range is malformed or starts at another byte, and a body that ends before the total it declares is an error; part is not changed before a response is accepted, which accepted reports.
+// doRequest makes one request for url, asking for the bytes after the end of
+// part, where it also moves the write position, or for the whole file when
+// fromStart is set, and appends the body to part. A response with the whole
+// file restarts part from the beginning; partial content is refused when no
+// range was asked for or when its Content-Range is malformed or starts at
+// another byte, and a body that ends before the total it declares is an error;
+// part is not changed before a response is accepted, which accepted reports.
 func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc, fromStart bool) (accepted bool, err error) {
 	f := part.File()
 	offset, err := f.Seek(0, io.SeekEnd)

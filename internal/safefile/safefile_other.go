@@ -35,3 +35,13 @@ func (s *Stage) dropRollback() {}
 func (s *Stage) beforeRename() os.FileMode { return s.mode }
 
 func (s *Stage) setFinalMode() {}
+
+// ownSingleLink opens the file to read its link count, which Lstat does not
+// give here.
+func ownSingleLink(name string, _ os.FileInfo) error {
+	f, err := openChecked(name, os.O_RDONLY, true)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
