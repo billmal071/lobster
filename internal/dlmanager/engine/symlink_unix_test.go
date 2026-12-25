@@ -4,7 +4,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"lobster/internal/safefile"
 	"lobster/internal/safefile/devfdtest"
 )
 
@@ -202,6 +200,7 @@ func TestHLSMuxFailureLeavesNoOutput(t *testing.T) {
 	if _, err := os.Lstat(out); !os.IsNotExist(err) {
 		t.Fatalf("failed mux left %s behind: %v", out, err)
 	}
+	assertNoStage(t, filepath.Dir(out))
 }
 
 func TestHLSMuxWritesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
@@ -231,7 +230,7 @@ func TestHLSMuxWritesUnderAUmaskThatDropsOwnerWrite(t *testing.T) {
 	}
 }
 
-func TestHLSMuxRefusesOutputSwappedWhileFFmpegRan(t *testing.T) {
+func TestHLSMuxReplacesASymlinkSwappedInAtTheOutputWhileFFmpegRan(t *testing.T) {
 	installFakeFFmpeg(t)
 	srv := makeHLSServer(t, 2)
 	defer srv.Close()
@@ -242,11 +241,11 @@ func TestHLSMuxRefusesOutputSwappedWhileFFmpegRan(t *testing.T) {
 	t.Setenv("FAKE_VICTIM", victim)
 
 	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
-	err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil)
-	if !errors.Is(err, safefile.ErrChanged) {
-		t.Fatalf("Download = %v, want ErrChanged", err)
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
 	}
 	assertVictimIntact(t, victim)
+	assertOutput(t, out, "muxed")
 }
 
 func assertPerm(t *testing.T, path string, want os.FileMode) {
@@ -306,4 +305,146 @@ func TestHTTPDownloadKeepsAPrivateOutputPrivate(t *testing.T) {
 	}
 	assertOutput(t, out, "0123456789")
 	assertPerm(t, out, 0o600)
+}
+
+func muxInputs(t *testing.T) (partsDir, out string) {
+	t.Helper()
+	dir := t.TempDir()
+	partsDir = filepath.Join(dir, "out.mkv.parts")
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partsDir, "seg_00000.ts"), []byte("ts"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out = filepath.Join(dir, "out.mkv")
+	if err := os.WriteFile(out, []byte("previous"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return partsDir, out
+}
+
+func assertPrevious(t *testing.T, out string) {
+	t.Helper()
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("the previous output is gone: %v", err)
+	}
+	if string(got) != "previous" {
+		t.Fatalf("output = %q, want the previous download", got)
+	}
+}
+
+func replaceFFmpeg(t *testing.T, script string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestHLSMuxKeepsThePreviousOutputWhenFFmpegCannotStart(t *testing.T) {
+	replaceFFmpeg(t, "#!/nonexistent/interp\n")
+	partsDir, out := muxInputs(t)
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(context.Background(), partsDir, out, 1); err == nil {
+		t.Fatal("mux succeeded with an ffmpeg that cannot start")
+	}
+	assertPrevious(t, out)
+}
+
+func TestHLSMuxKeepsThePreviousOutputWhenCancelled(t *testing.T) {
+	installFakeFFmpeg(t)
+	partsDir, out := muxInputs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(ctx, partsDir, out, 1); err == nil {
+		t.Fatal("mux succeeded under a cancelled context")
+	}
+	assertPrevious(t, out)
+}
+
+func TestHLSMuxKeepsThePreviousOutputWhenFFmpegFailsMidRun(t *testing.T) {
+	replaceFFmpeg(t, "#!/bin/sh\nfor a; do last=$a; done\nprintf half > \"$last\"\nexit 1\n")
+	partsDir, out := muxInputs(t)
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(context.Background(), partsDir, out, 1); err == nil {
+		t.Fatal("mux succeeded though ffmpeg exited non-zero")
+	}
+	assertPrevious(t, out)
+}
+
+func assertNoStage(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".stage") {
+			t.Fatalf("stage file %s left behind", e.Name())
+		}
+	}
+}
+
+func TestHLSMuxReplacesThePreviousOutputAndKeepsItPrivate(t *testing.T) {
+	installFakeFFmpeg(t)
+	partsDir, out := muxInputs(t)
+	t.Cleanup(setUmask(0o022))
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(context.Background(), partsDir, out, 1); err != nil {
+		t.Fatal(err)
+	}
+	assertOutput(t, out, "muxed")
+	assertPerm(t, out, 0o600)
+	assertNoStage(t, filepath.Dir(out))
+}
+
+func TestHLSDirectConcatReplacesThePreviousOutputAndKeepsItPrivate(t *testing.T) {
+	partsDir, out := muxInputs(t)
+	t.Cleanup(setUmask(0o022))
+
+	e := &HLSEngine{}
+	if err := e.concatDirect(partsDir, out, 1); err != nil {
+		t.Fatal(err)
+	}
+	assertOutput(t, out, "ts")
+	assertPerm(t, out, 0o600)
+	assertNoStage(t, filepath.Dir(out))
+}
+
+func TestHLSDirectConcatKeepsThePreviousOutputWhenASegmentIsMissing(t *testing.T) {
+	partsDir, out := muxInputs(t)
+
+	e := &HLSEngine{}
+	if err := e.concatDirect(partsDir, out, 2); err == nil {
+		t.Fatal("concat succeeded though segment 1 is missing")
+	}
+	assertPrevious(t, out)
+	assertNoStage(t, filepath.Dir(out))
+}
+
+func TestHLSSegmentCutOffMidBodyLeavesNoSegmentFile(t *testing.T) {
+	srv, _ := cutOffServer(t, []byte("0123456789abcdef"), 4, 1)
+	dir := t.TempDir()
+	segPath := filepath.Join(dir, "seg_00000.ts")
+
+	e := &HLSEngine{Client: srv.Client()}
+	if err := e.doSegmentDownload(context.Background(), srv.URL, segPath, Headers{}); err == nil {
+		t.Fatal("segment download succeeded though its body was cut off")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a cut-off segment left %d entries behind, first %s", len(entries), entries[0].Name())
+	}
+
+	if err := e.doSegmentDownload(context.Background(), srv.URL, segPath, Headers{}); err != nil {
+		t.Fatal(err)
+	}
+	assertOutput(t, segPath, "0123456789abcdef")
 }
