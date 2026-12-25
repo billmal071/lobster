@@ -477,3 +477,49 @@ func TestLoadRefusesACacheThatKeepsChangingWhileRead(t *testing.T) {
 		t.Fatalf("unexpected warning: %q", warn.lines)
 	}
 }
+
+func TestLoadReportsACachedListWithNoSitesAsDropped(t *testing.T) {
+	ages := map[string]struct {
+		age  time.Duration
+		days int
+	}{
+		"one minute old": {time.Minute, 0},
+		"31 days old":    {31 * 24 * time.Hour, 31},
+	}
+	for name, tc := range ages {
+		t.Run(name, func(t *testing.T) {
+			useBases(t, notFound(t))
+			cache := writeAgedCache(t, `{"categories":[]}`, tc.age)
+			var warn recorder
+			cat := NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
+			if len(cat.Sites) == 0 {
+				t.Fatal("embedded snapshot not used")
+			}
+			if cat.DroppedCache == nil {
+				t.Fatal("DroppedCache not set after a cache naming no sites was set aside")
+			}
+			if cat.DroppedCache.AgeDays != tc.days || !strings.Contains(cat.DroppedCache.Err, "http 404") {
+				t.Fatalf("DroppedCache = %+v, want %d days and the 404", *cat.DroppedCache, tc.days)
+			}
+			if len(warn.lines) != 1 {
+				t.Fatalf("want exactly one warning, got %q", warn.lines)
+			}
+			if !strings.HasPrefix(warn.lines[0], "TBCPL cache names no sites; refresh failed: ") || !strings.Contains(warn.lines[0], "http 404") {
+				t.Fatalf("warning = %q", warn.lines[0])
+			}
+		})
+	}
+}
+
+func TestLoadLeavesDroppedCacheUnsetForAnUnparseableCache(t *testing.T) {
+	useBases(t, notFound(t))
+	cache := writeAgedCache(t, `{"categories":`, time.Minute)
+	var warn recorder
+	cat := NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
+	if cat.DroppedCache != nil || len(warn.lines) != 0 {
+		t.Fatalf("DroppedCache = %+v, warnings = %q; want neither for a cache that is not a list", cat.DroppedCache, warn.lines)
+	}
+	if len(cat.Sites) == 0 {
+		t.Fatal("embedded snapshot not used")
+	}
+}
