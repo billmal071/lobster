@@ -636,3 +636,53 @@ func TestStagedEntriesAreKeptWhenTheDirectoryIsNotTheOneChecked(t *testing.T) {
 		t.Errorf("logged %q, want one line saying the directory was replaced", logged)
 	}
 }
+
+func TestHLSSegmentCutShortLeavesNoFileInStaging(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/playlist.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "#EXTM3U\n#EXTINF:10.0,\nseg_00000.ts\n#EXT-X-ENDLIST\n")
+	})
+	mux.HandleFunc("/seg_00000.ts", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.Write([]byte("only part of the body"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond, MaxRetries: 1}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
+		t.Fatal("download of a segment cut short succeeded")
+	}
+
+	entries, err := os.ReadDir(StagingDir(out))
+	if err != nil {
+		t.Fatalf("reading staging directory: %v", err)
+	}
+	for _, entry := range entries {
+		t.Errorf("staging directory holds %s after the failed segment", entry.Name())
+	}
+}
+
+func TestHLSDownloadRemovesTemporarySegmentFilesLeftByAnEarlierRun(t *testing.T) {
+	srv := makeHLSServer(t, 3)
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "output.mkv")
+	partsDir := StagingDir(out)
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatalf("creating staging directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(partsDir, "seg_00001.ts.123456.tmp"), []byte("partial"), 0o644); err != nil {
+		t.Fatalf("writing leftover temporary file: %v", err)
+	}
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
+	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+
+	if _, err := os.Stat(partsDir); !os.IsNotExist(err) {
+		t.Errorf("staging directory left behind: stat err = %v", err)
+	}
+}

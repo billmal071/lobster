@@ -167,3 +167,25 @@ func TestHLSDownloadLogsNothingWhenForeignEntriesKeepTheStagingDirectory(t *test
 		t.Errorf("expected leftover logged as a failure: %q", log.lines)
 	}
 }
+
+func TestHLSDownloadReplacesASegmentNamedSymlinkWithoutWritingToItsTarget(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "output.mkv")
+	partsDir := StagingDir(out)
+	if err := os.Mkdir(partsDir, 0o755); err != nil {
+		t.Fatalf("creating staging directory: %v", err)
+	}
+	target := filepath.Join(dir, "elsewhere.ts")
+	if err := os.WriteFile(target, []byte("elsewhere"), 0o644); err != nil {
+		t.Fatalf("writing link target: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(partsDir, "seg_00000.ts")); err != nil {
+		t.Fatalf("linking segment name: %v", err)
+	}
+
+	downloadThreeSegments(t, out)
+
+	assertContent(t, target, "elsewhere")
+	assertContent(t, out, strings.Repeat("FAKE_TS_SEGMENT_DATA_1234567890", 3))
+	assertGone(t, partsDir)
+}

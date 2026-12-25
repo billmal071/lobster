@@ -213,9 +213,9 @@ func isStagedSegment(partsDir string, idx int) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts$`)
+var segmentFileName = regexp.MustCompile(`^seg_\d{5,}\.ts(\.\d+\.tmp)?$`)
 
-// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named concat.txt or like a segment that are regular files or symlinks, never directories, and then partsDir when that leaves it empty. It finds and removes the entries through one opened handle and touches nothing when that handle is not the directory it checked. Failures go to Logf, apart from a path that is already gone and a directory that is not empty.
+// removeStagedFiles removes partsDir itself and nothing inside it when partsDir is not a real directory (a symlink, say). Otherwise it removes the entries of partsDir named concat.txt or like a segment or a segment's temporary file that are regular files or symlinks, never directories, and then partsDir when that leaves it empty. It finds and removes the entries through one opened handle and touches nothing when that handle is not the directory it checked. Failures go to Logf, apart from a path that is already gone and a directory that is not empty.
 func (e *HLSEngine) removeStagedFiles(partsDir string) {
 	info, err := os.Lstat(partsDir)
 	if err != nil {
@@ -304,7 +304,7 @@ func (e *HLSEngine) downloadSegment(ctx context.Context, segURL, segPath string,
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doSegmentDownload makes one attempt to fetch segURL into segPath, failing on any status other than 200.
+// doSegmentDownload makes one attempt to fetch segURL, failing on any status other than 200. It writes to a temporary file beside segPath and renames it onto segPath once the whole body is saved.
 func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath string, hdr Headers) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, segURL, nil)
 	if err != nil {
@@ -322,13 +322,20 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(segPath)
+	tmp, err := os.CreateTemp(filepath.Dir(segPath), filepath.Base(segPath)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	_, err = io.Copy(f, resp.Body)
+	_, err = io.Copy(tmp, resp.Body)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), segPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
 	return err
 }
 
