@@ -29,6 +29,11 @@ func Refused(err error) bool {
 	return errors.Is(err, ErrNotRegular) || errors.Is(err, ErrChanged) || errors.Is(err, ErrNotOwned)
 }
 
+// ErrModeNotFinal is returned by Commit and Publish when the file is at its
+// destination, complete, but still has the owner read bit a stage from
+// ResumeAs carries across the rename. Nothing is left to retry or remove.
+var ErrModeNotFinal = errors.New("published, but its final mode could not be set")
+
 // BeforeCommit runs at the start of Commit; tests replace it.
 var BeforeCommit = func(stage, dest string) {}
 
@@ -202,12 +207,18 @@ func keptStage(f *os.File, name, dest string, perm os.FileMode, readers []os.Fil
 	return s, size, nil
 }
 
+// Mode is the mode Commit gives the file, as far as it is known: a Commit
+// narrows it again to the files then at the destination and the limits.
+func (s *Stage) Mode() os.FileMode { return s.mode }
+
 // Info describes the stage's file as it was when the stage was opened.
 func (s *Stage) Info() os.FileInfo { return s.id }
 
 // Publish commits the file kept at WorkName(dest, suffix) as ResumeAs would
 // open it, and fails without creating anything when there is none. It is
-// for a finished file whose Commit failed: kept is that stage's Info.
+// for a finished file whose Commit failed: kept is that stage's Info and
+// perm its Mode, so the retry cannot publish it wider than that Commit would
+// have.
 func Publish(dest, suffix string, perm os.FileMode, kept os.FileInfo, noWiderThan ...string) error {
 	readers, err := readersOf(dest, noWiderThan)
 	if err != nil {
@@ -453,7 +464,8 @@ func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
 // now at the names given to BeginAt or ResumeAs; one of those that is gone is
 // skipped, and one that cannot be read fails the Commit. A stage from
 // ResumeAs keeps owner read until the rename has happened and gets its exact
-// mode after it.
+// mode after it; when that last step fails Commit returns ErrModeNotFinal
+// and the file is published.
 func (s *Stage) Commit() error {
 	if s.done {
 		return errors.New("safefile: stage already finished")
@@ -461,8 +473,8 @@ func (s *Stage) Commit() error {
 	BeforeCommit(s.name, s.dest)
 	err := s.publish()
 	if err == nil {
-		s.setFinalMode()
 		s.done = true
+		err = s.setFinalMode()
 	} else if s.kept && !errors.Is(err, ErrChanged) {
 		s.restoreWorkingMode()
 		s.Keep()

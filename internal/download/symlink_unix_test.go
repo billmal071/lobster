@@ -4,6 +4,7 @@ package download
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1420,4 +1421,58 @@ func TestPublishFinishedRefusesAnotherFileAtTheWorkingName(t *testing.T) {
 	}
 	assertContent(t, output+".dpart", "not the download")
 	assertOnly(t, dir, "Film.mkv.dpart")
+}
+
+func TestDownloadGivesARetriedRenameTheModeTheFirstRenameIntended(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	failRenamesUntil(t, dir, "Film.mkv.dpart", 2)
+	withUmask(t, 0o277)
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, out, 0o400)
+}
+
+func TestDownloadGivesARetriedRenameOfAJoinTheModeTheFirstRenameIntended(t *testing.T) {
+	installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	failRenamesUntil(t, dir, ".join.dpart", 2)
+	withUmask(t, 0o277)
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, out, 0o400)
+}
+
+func TestDownloadTreatsAVideoWhoseFinalModeCouldNotBeSetAsDownloaded(t *testing.T) {
+	installFakeTools(t)
+	dir := t.TempDir()
+	attempts := 0
+	prev := runAttempt
+	runAttempt = func(_ string, _ *media.Stream, _, _, outputPath string) (*unpublished, error) {
+		attempts++
+		for _, name := range []string{outputPath, outputPath + ".dpart"} {
+			if err := os.WriteFile(name, []byte("merged"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil, fmt.Errorf("concatenating resume parts: publishing concat output: %w", safefile.ErrModeNotFinal)
+	}
+	t.Cleanup(func() { runAttempt = prev })
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatalf("Download = %v, want the published video reported as downloaded", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("%d attempts, want 1: nothing is left to download or rename", attempts)
+	}
+	assertContent(t, out, "merged")
+	assertOnly(t, dir, "Film.mkv")
 }

@@ -129,11 +129,16 @@ func (s *Stage) beforeRename() os.FileMode {
 }
 
 // setFinalMode gives a kept stage, now at its destination, its exact mode
-// through the descriptor held across the rename.
-func (s *Stage) setFinalMode() {
-	if s.rollback != nil {
-		s.rollback.Chmod(s.mode)
+// through the descriptor held across the rename. It returns ErrModeNotFinal
+// when the mode stays as it was for the rename.
+func (s *Stage) setFinalMode() error {
+	if s.rollback == nil || s.mode == s.current {
+		return nil
 	}
+	if err := chmodStage(s.rollback, s.mode); err != nil {
+		return fmt.Errorf("%s: %w: %v", s.dest, ErrModeNotFinal, err)
+	}
+	return nil
 }
 
 func (s *Stage) dropRollback() {

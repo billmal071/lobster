@@ -1422,3 +1422,81 @@ func TestAFileThatWasThereSurvivesAFailedChmodAtSetup(t *testing.T) {
 	}
 	assertOnly(t, dir, "out.mkv", "out.mkv.dpart")
 }
+
+func TestCommitReportsAFinalModeItCouldNotSetAndIsPublished(t *testing.T) {
+	withUmask(t, 0o022)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o200)
+	s, _, err := ResumeAs(dest, ".part", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.File().WriteString("video"); err != nil {
+		t.Fatal(err)
+	}
+	failChmod(t)
+
+	err = s.Commit()
+	if !errors.Is(err, ErrModeNotFinal) || Refused(err) {
+		t.Fatalf("Commit = %v, want ErrModeNotFinal and not a refusal", err)
+	}
+	if err := s.Commit(); err == nil || errors.Is(err, ErrModeNotFinal) || Refused(err) {
+		t.Fatalf("second Commit = %v, want only that the stage is finished", err)
+	}
+	s.Abort()
+	assertMode(t, dest, 0o600)
+	chmod(t, dest, 0o600)
+	if got := readFile(t, dest); got != "video" {
+		t.Fatalf("destination = %q, want the new file", got)
+	}
+	assertOnly(t, dir, "out.mkv")
+}
+
+func TestPublishGivesTheModeTheFailedCommitIntended(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	withUmask(t, 0o277)
+	s, _, err := ResumeAs(dest, ".dpart", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := BeforeCommit
+	BeforeCommit = func(_, to string) {
+		BeforeCommit = prev
+		if err := os.Mkdir(to, 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { BeforeCommit = prev })
+	if err := s.Commit(); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("Commit = %v, want ErrNotRegular", err)
+	}
+	if err := os.Remove(dest); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Mode(); got != 0o400 {
+		t.Fatalf("Mode = %o, want 400", got)
+	}
+	assertMode(t, dest+".dpart", 0o600)
+
+	if err := Publish(dest, ".dpart", s.Mode(), s.Info()); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o400)
+}
+
+func TestCommitSucceedsWithoutAChmodWhenTheModeIsAlreadyFinal(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	s, _, err := ResumeAs(dest, ".part", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failChmod(t)
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o644)
+}

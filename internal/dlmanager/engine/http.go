@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,7 +71,7 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 		accepted, lastErr = e.doRequest(ctx, streamURL, part, hdr, progressFn, fromStart)
 		fromStart = fromStart && !accepted
 		if lastErr == nil {
-			if err := part.Commit(); err != nil {
+			if err := commitPart(part); err != nil && !errors.Is(err, safefile.ErrModeNotFinal) {
 				return fmt.Errorf("publishing download: %w", err)
 			}
 			return nil
@@ -81,6 +82,8 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
+
+var commitPart = (*safefile.Stage).Commit
 
 // doRequest makes one request for url, asking for the bytes after the end of
 // part, where it also moves the write position, or for the whole file when

@@ -6,6 +6,7 @@ package download
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +27,8 @@ const maxDownloadRetries = 3
 
 var childPath = (*safefile.Stage).ChildPath
 
+var runAttempt = runFFmpegDownload
+
 // Working files of a -d download, named after the output. The queue keeps
 // its own partial at <output>.part, which -d must not read or change.
 const (
@@ -43,6 +46,7 @@ var workSuffixes = []string{partSuffix, restSuffix, joinSuffix, listSuffix}
 type unpublished struct {
 	suffix      string
 	file        os.FileInfo
+	mode        os.FileMode
 	noWiderThan []string
 }
 
@@ -113,9 +117,14 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		if finished != nil {
 			lastErr = publishFinished(outputPath, finished)
 		} else {
-			finished, lastErr = runFFmpegDownload(ffmpegPath, stream, title, subFile, outputPath)
+			finished, lastErr = runAttempt(ffmpegPath, stream, title, subFile, outputPath)
 		}
 		if lastErr == nil {
+			return outputPath, nil
+		}
+		if errors.Is(lastErr, safefile.ErrModeNotFinal) {
+			fmt.Fprintf(os.Stderr, "Downloaded, but the file keeps owner read permission: %v\n", lastErr)
+			removeWorkFiles(outputPath)
 			return outputPath, nil
 		}
 		if safefile.Refused(lastErr) {
@@ -134,13 +143,17 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 // publishFinished renames a finished working file over outputPath and then
 // removes the run's other working files.
 func publishFinished(outputPath string, finished *unpublished) error {
-	if err := safefile.Publish(outputPath, finished.suffix, 0o666, finished.file, finished.noWiderThan...); err != nil {
+	if err := safefile.Publish(outputPath, finished.suffix, finished.mode, finished.file, finished.noWiderThan...); err != nil {
 		return fmt.Errorf("publishing the download: %w", err)
 	}
+	removeWorkFiles(outputPath)
+	return nil
+}
+
+func removeWorkFiles(outputPath string) {
 	for _, suffix := range workSuffixes {
 		os.Remove(safefile.WorkName(outputPath, suffix))
 	}
-	return nil
 }
 
 // probeDuration returns the duration (in seconds) of a media file using ffprobe.
@@ -310,7 +323,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return nil, err
 	}
 	if err := part.Commit(); err != nil {
-		return &unpublished{suffix: partSuffix, file: part.Info()}, fmt.Errorf("publishing the download: %w", err)
+		return &unpublished{suffix: partSuffix, file: part.Info(), mode: part.Mode()}, fmt.Errorf("publishing the download: %w", err)
 	}
 	return nil, nil
 }
@@ -452,7 +465,7 @@ func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error
 		return nil, fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
 	}
 	if err := merged.Commit(); err != nil {
-		return &unpublished{suffix: joinSuffix, file: merged.Info(), noWiderThan: []string{first}}, fmt.Errorf("publishing concat output: %w", err)
+		return &unpublished{suffix: joinSuffix, file: merged.Info(), mode: merged.Mode(), noWiderThan: []string{first}}, fmt.Errorf("publishing concat output: %w", err)
 	}
 	return nil, nil
 }

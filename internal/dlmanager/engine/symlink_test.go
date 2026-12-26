@@ -600,3 +600,25 @@ func TestHTTPResumeDoesNotPublishFewerBytesThanTheDeclaredTotal(t *testing.T) {
 	}
 	assertOutput(t, out, string(data))
 }
+
+func TestHTTPDownloadIsDoneWhenOnlyTheFinalModeCouldNotBeSet(t *testing.T) {
+	srv := partialContentServer(t, "bytes 10-13/14", "tail")
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := commitPart
+	commitPart = func(s *safefile.Stage) error {
+		if err := prev(s); err != nil {
+			return err
+		}
+		return fmt.Errorf("%s: %w", out, safefile.ErrModeNotFinal)
+	}
+	t.Cleanup(func() { commitPart = prev })
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatalf("Resume = %v, want a published file reported as done", err)
+	}
+	assertOutput(t, out, "0123456789tail")
+}
