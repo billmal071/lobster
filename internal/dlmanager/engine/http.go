@@ -2,12 +2,17 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
+
+	"lobster/internal/safefile"
 )
 
 // HTTPEngine downloads files via HTTP with byte-range resume.
@@ -19,28 +24,28 @@ type HTTPEngine struct {
 
 func (e *HTTPEngine) Type() string { return "http" }
 
-// Download fetches the full file from streamURL to outputPath.
+// Download fetches the full file from streamURL to outputPath, starting over any .part an earlier download left.
 func (e *HTTPEngine) Download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	return e.download(ctx, streamURL, outputPath, hdr, progressFn, 0)
+	return e.download(ctx, streamURL, outputPath, hdr, progressFn, false)
 }
 
-// Resume continues a partial download by checking the .part file size.
+// Resume continues a partial download from the bytes already in the .part file.
 func (e *HTTPEngine) Resume(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc) error {
-	partPath := outputPath + ".part"
-	info, err := os.Stat(partPath)
-	if err != nil || info.Size() == 0 {
-		return e.Download(ctx, streamURL, outputPath, hdr, progressFn)
-	}
-	return e.download(ctx, streamURL, outputPath, hdr, progressFn, info.Size())
+	return e.download(ctx, streamURL, outputPath, hdr, progressFn, true)
 }
 
-// download writes the stream to outputPath+".part" and renames it into place on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), resuming each retry from the bytes already on disk.
-func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, offset int64) error {
-	partPath := outputPath + ".part"
-
-	if err := os.MkdirAll(filepath.Dir(partPath), 0755); err != nil {
+// download writes the stream to outputPath+".part" through one open handle and renames it over outputPath on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), each attempt continuing from the bytes already in the .part, and leaves the .part in place when it fails.
+func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, resume bool) error {
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return fmt.Errorf("creating directory: %w", err)
 	}
+
+	part, _, err := safefile.Resume(outputPath, 0o644)
+	if err != nil {
+		return fmt.Errorf("opening part file: %w", err)
+	}
+	defer part.Keep()
+	fromStart := !resume
 
 	maxRetries := e.MaxRetries
 	if maxRetries <= 0 {
@@ -60,15 +65,16 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 				return ctx.Err()
 			case <-time.After(delay):
 			}
-			// Re-check part file size in case previous attempt wrote something.
-			if info, err := os.Stat(partPath); err == nil {
-				offset = info.Size()
-			}
 		}
 
-		lastErr = e.doRequest(ctx, streamURL, partPath, hdr, progressFn, offset)
+		var accepted bool
+		accepted, lastErr = e.doRequest(ctx, streamURL, part, hdr, progressFn, fromStart)
+		fromStart = fromStart && !accepted
 		if lastErr == nil {
-			return os.Rename(partPath, outputPath)
+			if err := commitPart(part); err != nil && !errors.Is(err, safefile.ErrModeNotFinal) {
+				return fmt.Errorf("publishing download: %w", err)
+			}
+			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -77,11 +83,28 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doRequest makes one request for url, asking for a byte range from offset when it is positive, and appends the body to partPath. A server that ignores the range restarts the file from the beginning.
-func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr Headers, progressFn ProgressFunc, offset int64) error {
+var commitPart = (*safefile.Stage).Commit
+
+// doRequest makes one request for url, asking for the bytes after the end of
+// part, where it also moves the write position, or for the whole file when
+// fromStart is set, and appends the body to part. A response with the whole
+// file restarts part from the beginning; partial content is refused when no
+// range was asked for or when its Content-Range is malformed or starts at
+// another byte, and a body that ends before the total it declares is an error;
+// part is not changed before a response is accepted, which accepted reports.
+func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc, fromStart bool) (accepted bool, err error) {
+	f := part.File()
+	offset, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return false, fmt.Errorf("reading part file: %w", err)
+	}
+	if fromStart {
+		offset = 0
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		return false, fmt.Errorf("creating request: %w", err)
 	}
 
 	hdr.apply(req)
@@ -91,40 +114,36 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 
 	resp, err := e.Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return false, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	// Handle range response.
+	var declaredTotal int64
 	switch resp.StatusCode {
 	case http.StatusOK:
-		// Server doesn't support range or fresh download. Start from beginning.
+		if err := part.Truncate(); err != nil {
+			return false, fmt.Errorf("restarting part file: %w", err)
+		}
 		offset = 0
 	case http.StatusPartialContent:
-		// Range request honored, append to existing file.
+		if offset == 0 {
+			return false, fmt.Errorf("partial content for a request without a range")
+		}
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			start, total := parseContentRange(cr)
+			if start != offset {
+				return false, fmt.Errorf("partial content %q is not a byte range starting at byte %d", cr, offset)
+			}
+			declaredTotal = total
+		}
 	default:
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return false, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 
 	var totalBytes int64
 	if resp.ContentLength > 0 {
 		totalBytes = resp.ContentLength + offset
 	}
-
-	// Open file for writing.
-	flag := os.O_WRONLY | os.O_CREATE
-	if offset > 0 && resp.StatusCode == http.StatusPartialContent {
-		flag |= os.O_APPEND
-	} else {
-		flag |= os.O_TRUNC
-		offset = 0
-	}
-
-	f, err := os.OpenFile(partPath, flag, 0644)
-	if err != nil {
-		return fmt.Errorf("opening part file: %w", err)
-	}
-	defer f.Close()
 
 	// Copy with progress reporting.
 	buf := make([]byte, 32*1024)
@@ -135,7 +154,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
-				return fmt.Errorf("writing: %w", wErr)
+				return true, fmt.Errorf("writing: %w", wErr)
 			}
 			written += int64(n)
 
@@ -148,7 +167,7 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 			break
 		}
 		if readErr != nil {
-			return fmt.Errorf("reading: %w", readErr)
+			return true, fmt.Errorf("reading: %w", readErr)
 		}
 	}
 
@@ -157,5 +176,31 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url, partPath string, hdr He
 		progressFn(written, totalBytes)
 	}
 
-	return nil
+	if written < declaredTotal {
+		return true, fmt.Errorf("received %d of the %d bytes the server declared", written, declaredTotal)
+	}
+	return true, nil
+}
+
+// parseContentRange reads "bytes start-end/total" and returns start and
+// total, with total 0 when it is "*". It returns a start of -1 for another
+// unit, a missing or non-numeric part, an end before start and a total not
+// past end.
+func parseContentRange(v string) (start, total int64) {
+	unit, rest, _ := strings.Cut(v, " ")
+	span, size, _ := strings.Cut(rest, "/")
+	first, last, _ := strings.Cut(span, "-")
+	from, errFrom := strconv.ParseUint(first, 10, 63)
+	to, errTo := strconv.ParseUint(last, 10, 63)
+	if !strings.EqualFold(unit, "bytes") || errFrom != nil || errTo != nil || to < from {
+		return -1, 0
+	}
+	if size == "*" {
+		return int64(from), 0
+	}
+	whole, err := strconv.ParseUint(size, 10, 63)
+	if err != nil || whole <= to {
+		return -1, 0
+	}
+	return int64(from), int64(whole)
 }
