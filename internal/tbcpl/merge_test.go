@@ -185,6 +185,8 @@ func TestLoadMergedRegionDisableLeavesADifferentSiteAlone(t *testing.T) {
 		"other password":      {"https://u1:p1@iptv.example/list.m3u", "https://u1:p2@iptv.example/list.m3u"},
 		"added credentials":   {"https://www.1shows.org/", "https://user@www.1shows.org/"},
 		"dropped credentials": {"https://u1:p1@iptv.example/list.m3u", "https://iptv.example/list.m3u"},
+		"empty query added":   {"https://h.example/live", "https://h.example/live?"},
+		"empty query dropped": {"https://h.example/live?", "https://h.example/live#x"},
 		"other port":          {"https://www.1shows.org/", "https://www.1shows.org:8443/"},
 		"other query":         {"https://host.example/get.php?username=a", "https://host.example/get.php?username=b"},
 		"empty URL":           {"https://www.1shows.org/", ""},
@@ -263,5 +265,15 @@ func TestLoadMergedLeavesGlobalEntriesAsTheGlobalListHasThem(t *testing.T) {
 	withoutRegion := eligible(cl.LoadMerged(context.Background(), ""), "http://x.example")
 	if !withRegion || !withoutRegion {
 		t.Fatalf("eligible with a region = %v, without = %v; want the global list's own entry kept in both", withRegion, withoutRegion)
+	}
+}
+
+func TestLoadMergedRegionDisableMatchesAnEmptyQueryInAnotherSpelling(t *testing.T) {
+	const listed = "https://h.example/live?"
+	serveLists(t, oneSiteList(listed, true), oneSiteList("HTTP://H.example/live/?#frag", false))
+	cache := filepath.Join(t.TempDir(), "c.json")
+	cat := NewClient(cache, time.Hour, nil, nil).LoadMerged(context.Background(), "US")
+	if eligible(cat, listed) {
+		t.Fatalf("%s stays eligible though the region list disables it with the same empty query", listed)
 	}
 }

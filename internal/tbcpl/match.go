@@ -85,7 +85,7 @@ func siteKey(rawURL string) string {
 		host = u.User.String() + "@" + host
 	}
 	key := "site:" + host + strings.TrimRight(u.EscapedPath(), "/")
-	if u.RawQuery != "" {
+	if u.ForceQuery || u.RawQuery != "" {
 		key += "?" + u.RawQuery
 	}
 	return key
