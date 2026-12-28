@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,6 +27,9 @@ const (
 	regionPathFmt = "/Region-Links/links.%s.json"
 	maxListBytes  = 1 << 20
 	maxCacheAge   = 30 * 24 * time.Hour
+
+	cacheRenameAttempts = 3
+	cacheRenameBackoff  = 50 * time.Millisecond
 )
 
 var (
@@ -38,10 +42,13 @@ type Client struct {
 	cachePath string
 	openCache func(string) (fs.File, error)
 	rename    func(oldpath, newpath string) error
-	ttl       time.Duration
-	http      *http.Client
-	log       func(string, ...any)
-	warn      func(string, ...any)
+	sleep     func(time.Duration)
+
+	warnCacheOnce sync.Once
+	ttl           time.Duration
+	http          *http.Client
+	log           func(string, ...any)
+	warn          func(string, ...any)
 }
 
 // NewClient builds a catalog client. log and warn may be nil.
@@ -56,6 +63,7 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 		cachePath: cachePath,
 		openCache: func(name string) (fs.File, error) { return os.Open(name) },
 		rename:    os.Rename,
+		sleep:     time.Sleep,
 		ttl:       ttl,
 		http:      &http.Client{Timeout: 8 * time.Second},
 		log:       log,
@@ -225,7 +233,7 @@ func (cl *Client) readCacheOnce() (data []byte, modTime time.Time, consistent bo
 	return data, after.ModTime(), consistent, nil
 }
 
-// writeCache replaces the cache file with data through a temporary file and a rename, creating the directory; a failure is logged, leaves any old cache in place, and is otherwise ignored.
+// writeCache replaces the cache file with data through a temporary file and a rename, creating the directory; a failure is logged and leaves any old cache in place, and a rename that still fails after its retries is warned about once.
 func (cl *Client) writeCache(data []byte) {
 	dir := filepath.Dir(cl.cachePath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -253,7 +261,17 @@ func (cl *Client) replaceCache(dir string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return cl.rename(tmp.Name(), cl.cachePath)
+	for attempt := 1; ; attempt++ {
+		err = cl.rename(tmp.Name(), cl.cachePath)
+		if err == nil || attempt == cacheRenameAttempts {
+			break
+		}
+		cl.sleep(cacheRenameBackoff)
+	}
+	if err != nil {
+		cl.warnCacheOnce.Do(func() { cl.warn("TBCPL cache could not be updated: %v", err) })
+	}
+	return err
 }
 
 func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, error) {
