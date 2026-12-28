@@ -28,7 +28,7 @@ func (s *Stage) restoreWorkingMode() {}
 
 func (s *Stage) holdForRollback() error { return nil }
 
-func giveOwnerReadWrite(string) bool { return false }
+func giveOwnerReadWrite(string) (os.FileMode, bool) { return 0, false }
 
 func (s *Stage) dropRollback() {}
 

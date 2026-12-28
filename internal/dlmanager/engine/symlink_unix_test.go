@@ -511,7 +511,13 @@ func publishWhileAnotherWorkerHoldsThePart(t *testing.T, o *overlapServer, out s
 	e := &HTTPEngine{Client: o.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
 	done := make(chan error, 1)
 	go func() { done <- e.Resume(context.Background(), o.URL+"/held", out, Headers{}, nil) }()
-	<-o.arrived
+	select {
+	case <-o.arrived:
+	case err := <-done:
+		t.Fatalf("the worker returned %v before its request reached the server", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker's request did not reach the server")
+	}
 	if err := e.Download(context.Background(), o.URL+"/full", out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -611,4 +617,33 @@ func TestHTTPWorkerLeavesTheModeOfAFileAnotherWorkerPublished(t *testing.T) {
 		t.Fatalf("published file mode = %o, want the 400 it was published with", got)
 	}
 	assertPublishedFileUntouched(t, out, full, err)
+}
+
+func TestHTTPResumePublishesAWriteOnlyPartAtItsOwnMode(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	srv := rangeServer(data)
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out+".part", data[:10], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out+".part", 0o200); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Resume(context.Background(), srv.URL, out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o200 {
+		t.Fatalf("mode = %o, want the 200 the part had", got)
+	}
+	if err := os.Chmod(out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertOutput(t, out, string(data))
 }

@@ -162,7 +162,8 @@ func Resume(dest string, perm os.FileMode) (*Stage, int64, error) {
 // positioned at its end. A file there that is a symlink, not a regular file,
 // hard-linked or not the caller's is unlinked by name and replaced with an
 // empty one. The caller's own file that lacks owner read or write bits is
-// given them and resumed. Its mode is narrowed as BeginAt's is, to dest and
+// given them and resumed, and is published without the bits it lacked. Its
+// mode is narrowed as BeginAt's is, to dest and
 // to the files named in noWiderThan, except
 // that it stays readable and writable by its owner until Commit, so a kept
 // one can be resumed. A failed Commit keeps the file unless its name no
@@ -173,7 +174,7 @@ func ResumeAs(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*St
 		return nil, 0, err
 	}
 	name := WorkName(dest, suffix)
-	f, err := openOwnOrDiscard(name)
+	f, within, err := openOwnOrDiscard(name)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -183,7 +184,12 @@ func ResumeAs(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*St
 			return nil, 0, err
 		}
 	}
-	return keptStage(f, name, dest, perm, readers, noWiderThan, existed)
+	s, size, err := keptStage(f, name, dest, perm, readers, noWiderThan, existed)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.mode &= within
+	return s, size, nil
 }
 
 // Steps of setting up a stage on its open file, variables so that tests can
@@ -377,21 +383,29 @@ func (s *Stage) working() os.FileMode {
 // links reports, and is not a second name.
 func hardLinked(count uint32) bool { return count > 1 }
 
-func openOwnOrDiscard(name string) (*os.File, error) {
-	f, err := openChecked(name, os.O_RDWR, true)
-	if errors.Is(err, fs.ErrPermission) && giveOwnerReadWrite(name) {
-		f, err = openChecked(name, os.O_RDWR, true)
+// openOwnOrDiscard opens the caller's own file at name, nil when there is
+// none or what was there had to be removed. within is the widest mode the
+// file may be published with: the mode it had before owner read and write
+// were added to open it, or every bit when nothing was added.
+func openOwnOrDiscard(name string) (f *os.File, within os.FileMode, err error) {
+	within = os.ModePerm
+	f, err = openChecked(name, os.O_RDWR, true)
+	if errors.Is(err, fs.ErrPermission) {
+		if before, ok := giveOwnerReadWrite(name); ok {
+			within = before
+			f, err = openChecked(name, os.O_RDWR, true)
+		}
 	}
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
-		return f, nil
+		return f, within, nil
 	}
 	if !Refused(err) && !errors.Is(err, fs.ErrPermission) {
-		return nil, err
+		return nil, 0, err
 	}
 	if rmErr := os.Remove(name); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-		return nil, fmt.Errorf("discarding %s: %w", name, errors.Join(err, rmErr))
+		return nil, 0, fmt.Errorf("discarding %s: %w", name, errors.Join(err, rmErr))
 	}
-	return nil, nil
+	return nil, os.ModePerm, nil
 }
 
 func openChecked(name string, flag int, mustOwn bool) (*os.File, error) {

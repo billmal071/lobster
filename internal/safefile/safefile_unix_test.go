@@ -1076,7 +1076,7 @@ func TestResumeRepairsItsOwnPartThatLacksOwnerBits(t *testing.T) {
 			if err := s.Commit(); err != nil {
 				t.Fatal(err)
 			}
-			assertMode(t, dest, (mode|0o600)&0o444)
+			assertMode(t, dest, mode&0o444)
 			if got := readFile2(t, dest); got != "finished" {
 				t.Fatalf("content = %q", got)
 			}
@@ -1192,7 +1192,7 @@ func TestGiveOwnerReadWriteLeavesWhatIsNotARegularSingleLinkFile(t *testing.T) {
 		}
 		for _, name := range []string{fifo, linked} {
 			chmod(t, name, mode)
-			if giveOwnerReadWrite(name) {
+			if _, ok := giveOwnerReadWrite(name); ok {
 				t.Errorf("%s at %03o was given owner bits", filepath.Base(name), mode)
 			}
 			assertMode(t, name, mode)
@@ -1286,7 +1286,7 @@ func TestGiveOwnerReadWriteLeavesAFileOfAnotherUser(t *testing.T) {
 	writeFile(t, name, "abc")
 	chmod(t, name, 0o400)
 	stubOwner(t, func(_ os.FileInfo, o *owner) { o.uid++ })
-	if giveOwnerReadWrite(name) {
+	if _, ok := giveOwnerReadWrite(name); ok {
 		t.Error("a file reported as another user's was given owner bits")
 	}
 	assertMode(t, name, 0o400)
@@ -1543,4 +1543,49 @@ func TestKeepLeavesTheModeOfAFileThatIsNoLongerAtTheStagesName(t *testing.T) {
 		t.Fatalf("Commit = %v, want the failure to hold a second descriptor", err)
 	}
 	assertMode(t, dest, 0o400)
+}
+
+func TestResumePublishesAPartAtTheModeItHadBeforeItWasMadeWritable(t *testing.T) {
+	cases := []struct {
+		part, perm, want os.FileMode
+	}{
+		{0o200, 0o644, 0o200},
+		{0o400, 0o644, 0o400},
+		{0o444, 0o644, 0o444},
+		{0o220, 0o666, 0o220},
+		{0o220, 0o644, 0o200},
+		{0o640, 0o644, 0o640},
+		{0o600, 0o644, 0o600},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%o under %o", c.part, c.perm), func(t *testing.T) {
+			withUmask(t, 0o022)
+			dest := filepath.Join(t.TempDir(), "out.mkv")
+			writeFile(t, dest+".part", "abc")
+			chmod(t, dest+".part", c.part)
+
+			s, size, err := ResumeAs(dest, ".part", c.perm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Abort()
+			if size != 3 {
+				t.Fatalf("size = %d, want the 3 bytes of the earlier run", size)
+			}
+			if got := stageMode(t, s); got&0o600 != 0o600 {
+				t.Fatalf("working mode = %o, want owner read and write", got)
+			}
+			if _, err := s.File().WriteString("def"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			assertMode(t, dest, c.want)
+			chmod(t, dest, 0o600)
+			if got := readFile(t, dest); got != "abcdef" {
+				t.Fatalf("content = %q", got)
+			}
+		})
+	}
 }

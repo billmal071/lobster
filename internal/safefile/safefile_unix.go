@@ -153,11 +153,11 @@ var dupFD = func(fd uintptr) (int, error) {
 }
 
 // giveOwnerReadWrite adds owner read and write bits to the file at name
-// and reports whether it did. It opens the file without following a
+// and reports the mode it had before and whether it did. It opens the file without following a
 // symlink, read-only or else write-only, and changes the mode of that open
 // file only if it is regular, has one link and belongs to the caller. A file it cannot open either
 // way is left alone: the mode of a name is never changed.
-func giveOwnerReadWrite(name string) bool {
+func giveOwnerReadWrite(name string) (os.FileMode, bool) {
 	for _, flag := range []int{os.O_RDONLY, os.O_WRONLY} {
 		f, err := os.OpenFile(name, flag|existingNoFollow, 0)
 		if err != nil {
@@ -166,11 +166,12 @@ func giveOwnerReadWrite(name string) bool {
 		defer f.Close()
 		fi, err := f.Stat()
 		if err != nil || !regularSingle(fi) || !ownedByCaller(fi) {
-			return false
+			return 0, false
 		}
-		return f.Chmod(fi.Mode().Perm()|0o600) == nil
+		before := fi.Mode().Perm()
+		return before, f.Chmod(before|0o600) == nil
 	}
-	return false
+	return 0, false
 }
 
 func regularSingle(fi os.FileInfo) bool {
