@@ -151,3 +151,20 @@ func TestLivePlaylistsAcceptsOnlyRemoteHTTPURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestLivePlaylistsDropsAnEntryWhoseRawBytesAreNotUTF8(t *testing.T) {
+	data := []byte(`{"categories":[{"id":"livetv","sites":[
+{"name":"bad","url":"https://a.example/` + "\xff" + `/list.m3u8","status":"trusted","enabled":true},
+{"name":"good","url":"https://b.example/lista/café/list.m3u8","status":"trusted","enabled":true},
+{"name":"raw","url":"https://münchen.example/ü/list.m3u8","status":"trusted","enabled":true}
+]}]}`)
+	c, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := c.LivePlaylists(false)
+	want := []string{"https://b.example/lista/café/list.m3u8", "https://münchen.example/ü/list.m3u8"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LivePlaylists = %q, want %q", got, want)
+	}
+}

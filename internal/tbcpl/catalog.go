@@ -2,7 +2,10 @@
 // as filterable entries for lobster's provider/fallback machinery.
 package tbcpl
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"unicode/utf8"
+)
 
 // Site is one streaming site listed by TBCPL.
 type Site struct {
@@ -23,10 +26,10 @@ type rawCatalog struct {
 		ID    string `json:"id"`
 		Name  string `json:"name"`
 		Sites []struct {
-			Name    string `json:"name"`
-			URL     string `json:"url"`
-			Status  string `json:"status"`
-			Enabled bool   `json:"enabled"`
+			Name    string          `json:"name"`
+			URL     json.RawMessage `json:"url"`
+			Status  string          `json:"status"`
+			Enabled bool            `json:"enabled"`
 		} `json:"sites"`
 	} `json:"categories"`
 }
@@ -40,9 +43,20 @@ func Parse(data []byte) (*Catalog, error) {
 	c := &Catalog{}
 	for _, cat := range raw.Categories {
 		for _, s := range cat.Sites {
+			// json.Unmarshal turns an invalid byte into U+FFFD, which
+			// would keep a mangled URL, so the raw bytes are checked first.
+			if !utf8.Valid(s.URL) {
+				continue
+			}
+			var siteURL string
+			if len(s.URL) > 0 {
+				if err := json.Unmarshal(s.URL, &siteURL); err != nil {
+					return nil, err
+				}
+			}
 			c.Sites = append(c.Sites, Site{
 				Name:     s.Name,
-				URL:      s.URL,
+				URL:      siteURL,
 				Category: cat.ID,
 				Status:   s.Status,
 				Enabled:  s.Enabled,
