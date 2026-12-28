@@ -340,17 +340,18 @@ func playDetached(cmd *cobra.Command, r playRef, warnings map[string]any) error 
 		return emitJSON(browserHandoffPayload(r.Title, lf.Name()))
 	}
 	if !alive {
-		if detachedExitCode(exitErr) == exitStaleLiveRef {
-			return emitErr("bad_ref", exitUsage, staleLiveRefFormat, r.Title)
-		}
-		if detachedExitCode(exitErr) == exitLiveNotConfigured {
-			return emitErrDetail("not_configured", exitUsage, warnings, "%s", liveNotConfiguredMessage)
-		}
-		if detachedExitCode(exitErr) == exitPlayerUnavailable {
-			return emitErrDetail("player_unavailable", exitPlayerUnavailable, warnings,
+		logged := map[string]any{"log": lf.Name()}
+		detail := withDetail(map[string]any{"log": lf.Name()}, warnings)
+		switch detachedExitCode(exitErr) {
+		case exitStaleLiveRef:
+			return emitErrDetail("bad_ref", exitUsage, logged, staleLiveRefFormat, r.Title)
+		case exitLiveNotConfigured:
+			return emitErrDetail("not_configured", exitUsage, detail, "%s", liveNotConfiguredMessage)
+		case exitPlayerUnavailable:
+			return emitErrDetail("player_unavailable", exitPlayerUnavailable, detail,
 				"the configured player is unavailable; see %s", lf.Name())
 		}
-		return emitErrDetail("providers_failed", exitProvidersFailed, warnings,
+		return emitErrDetail("providers_failed", exitProvidersFailed, detail,
 			"playback exited immediately; see %s", lf.Name())
 	}
 	if mode == "browser" {

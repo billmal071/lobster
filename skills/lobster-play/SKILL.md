@@ -332,7 +332,9 @@ process finds no live source itself), and so does a `started` or `pending`
 result (top level): the channel may have been dropped with the list, so check the log
 before calling the channel gone. With `--detach` the entry reflects the list
 as the command you ran read it; the background process reads the list again,
-and a warning from that read goes only to the log.
+and a warning from that read goes only to the log. An error returned
+because the background process exited at once gives that log's path in
+`error.log`.
 
 ### Playing a channel
 

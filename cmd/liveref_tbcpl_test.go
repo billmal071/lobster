@@ -222,3 +222,33 @@ func TestPlayLiveRefDetachedReportsTheChildsNotConfiguredAsNotConfigured(t *test
 	}
 	assertOutageWarning(t, e)
 }
+
+func TestPlayLiveRefDetachedEarlyExitErrorsNameTheLog(t *testing.T) {
+	cases := []struct {
+		childExit int
+		code      string
+		exit      int
+	}{
+		{exitStaleLiveRef, "bad_ref", exitUsage},
+		{exitLiveNotConfigured, "not_configured", exitUsage},
+		{exitNoResults, "providers_failed", exitProvidersFailed},
+		{exitPlayerUnavailable, "player_unavailable", exitPlayerUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			seedTBCPLCatalog(t, nil, droppedCatalog())
+			exitingSupervisor(t, strconv.Itoa(tc.childExit))
+			r := runCLIWithConfig(t, configuredPlaylistTOML(t),
+				"play", "--ref", liveRefFor(t, "", "No Such Channel", "gone.m3u"), "--detach")
+			assertExit(t, r.err, tc.exit)
+			e, _ := decodeEnvelope(t, r)["error"].(map[string]any)
+			if e["code"] != tc.code {
+				t.Fatalf("error = %v, want %s", e, tc.code)
+			}
+			log, _ := e["log"].(string)
+			if info, err := os.Stat(log); err != nil || info.IsDir() || !strings.HasSuffix(log, ".log") {
+				t.Fatalf("error.log = %q (%v), want the background process's log file", log, err)
+			}
+		})
+	}
+}
