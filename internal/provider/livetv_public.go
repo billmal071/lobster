@@ -117,14 +117,17 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	active := map[int]*attempt{}
 	results := make(chan result, len(ips))
 	next, pending := 0, 0
+	var staggerDue time.Time
 	startNext := func() {
 		idx, addr := next, net.JoinHostPort(ips[next].String(), port)
 		next++
 		pending++
 		attemptCtx, cancelAttempt := context.WithCancel(ctx)
+		now := time.Now()
+		staggerDue = now.Add(publicFallbackDelay)
 		a := &attempt{cancel: cancelAttempt}
 		if g.attemptTimeout > 0 {
-			a.due = time.Now().Add(g.attemptTimeout)
+			a.due = now.Add(g.attemptTimeout)
 		}
 		active[idx] = a
 		go func() {
@@ -151,7 +154,7 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 			}
 		}
 		if next < len(ips) {
-			staggerTimer = time.NewTimer(publicFallbackDelay)
+			staggerTimer = time.NewTimer(time.Until(staggerDue))
 			stagger = staggerTimer.C
 		}
 		oldest := -1
@@ -195,6 +198,9 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 		case <-expire:
 			a := active[oldest]
 			a.due = time.Time{}
+			if next < len(ips) && pending < publicMaxParallelDials && !time.Now().Before(staggerDue) {
+				startNext()
+			}
 			if next < len(ips) {
 				a.cancel()
 			}

@@ -740,7 +740,7 @@ func TestPublicOnlyDialReachesALaterAddressWhenBothInFlightDialsStall(t *testing
 		dial:           dial,
 		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
 		dialTimeout:    5 * time.Second,
-		attemptTimeout: 100 * time.Millisecond,
+		attemptTimeout: 800 * time.Millisecond,
 	}
 	start := time.Now()
 	conn, err := g.dialContext(context.Background(), "tcp", "stall.example:80")
@@ -753,8 +753,8 @@ func TestPublicOnlyDialReachesALaterAddressWhenBothInFlightDialsStall(t *testing
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("took %v, want well under the %v overall deadline", d, g.dialTimeout)
 	}
-	if got := peak.Load(); got > 2 {
-		t.Fatalf("peak in-flight dials = %d, want <= 2", got)
+	if got := peak.Load(); got != 2 {
+		t.Fatalf("peak in-flight dials = %d, want exactly 2: both stalled dials overlap and the cap holds", got)
 	}
 }
 
@@ -894,6 +894,37 @@ func TestPublicOnlyDialDoesNotCutAnAttemptWhenNoAddressIsLeftToStart(t *testing.
 	got, err := g.dialContext(context.Background(), "tcp", "slow.example:80")
 	if err != nil {
 		t.Fatalf("the first address was cut off although the other two had already failed: %v", err)
+	}
+	if got != conn {
+		t.Fatal("dial returned a different connection than the first address's")
+	}
+}
+
+func TestPublicOnlyDialStartsADueAddressBeforeCuttingTheAttemptThatIsDueAtTheSameInstant(t *testing.T) {
+	conn, _ := net.Pipe()
+	t.Cleanup(func() { conn.Close() })
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "93.184.216.1:80" {
+			select {
+			case <-time.After(publicFallbackDelay + 100*time.Millisecond):
+				return conn, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	g := &publicOnlyDialer{
+		resolver:       fakeResolver{"tie.example": {"93.184.216.1", "93.184.216.2"}},
+		dial:           dial,
+		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout:    5 * time.Second,
+		attemptTimeout: publicFallbackDelay,
+	}
+	got, err := g.dialContext(context.Background(), "tcp", "tie.example:80")
+	if err != nil {
+		t.Fatalf("the first address was cut at the instant the last address was due to start: %v", err)
 	}
 	if got != conn {
 		t.Fatal("dial returned a different connection than the first address's")
