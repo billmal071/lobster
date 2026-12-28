@@ -553,13 +553,18 @@ func (s *Stage) Abort() {
 }
 
 // Keep closes the stage and leaves its file at its name, for a later Resume.
-// It does nothing after Commit, Keep or Abort.
+// It gives the file its working mode only while the stage's name still names
+// it: a file that has been renamed away, as one another holder published, is
+// closed and not changed. It does nothing after Commit, Keep or Abort.
 func (s *Stage) Keep() error {
 	if s.done {
 		return nil
 	}
 	s.done = true
-	err := s.chmod(s.working())
+	var err error
+	if s.Verify() == nil {
+		err = s.chmod(s.working())
+	}
 	if closeErr := s.close(); err == nil {
 		err = closeErr
 	}

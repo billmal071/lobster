@@ -587,3 +587,28 @@ func TestHTTPWorkerDoesNotRetryIntoAFileAnotherWorkerPublished(t *testing.T) {
 		t.Fatalf("%d requests from the worker that held the part, want 1: the retry must not ask for more of a file that is published", n)
 	}
 }
+
+func TestHTTPWorkerLeavesTheModeOfAFileAnotherWorkerPublished(t *testing.T) {
+	full := bytes.Repeat([]byte("v"), 8000)
+	o := newOverlapServer(t, full, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("short"))
+	})
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(out, []byte("old"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out, 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+
+	fi, statErr := os.Stat(out)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	if got := fi.Mode().Perm(); got != 0o400 {
+		t.Fatalf("published file mode = %o, want the 400 it was published with", got)
+	}
+	assertPublishedFileUntouched(t, out, full, err)
+}

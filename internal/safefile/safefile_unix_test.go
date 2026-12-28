@@ -1521,3 +1521,26 @@ func TestTruncateLeavesAFileThatIsNoLongerAtTheStagesName(t *testing.T) {
 		t.Fatalf("file = %q, want it untouched", got)
 	}
 }
+
+func TestKeepLeavesTheModeOfAFileThatIsNoLongerAtTheStagesName(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	withUmask(t, 0o277)
+	s, _, err := ResumeAs(dest, ".part", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := dupFD
+	dupFD = func(uintptr) (int, error) {
+		if err := os.Rename(dest+".part", dest); err != nil {
+			t.Error(err)
+		}
+		return 0, errSetup
+	}
+	t.Cleanup(func() { dupFD = prev })
+
+	if err := s.Commit(); !errors.Is(err, errSetup) {
+		t.Fatalf("Commit = %v, want the failure to hold a second descriptor", err)
+	}
+	assertMode(t, dest, 0o400)
+}
