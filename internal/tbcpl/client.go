@@ -37,6 +37,7 @@ var (
 type Client struct {
 	cachePath string
 	openCache func(string) (fs.File, error)
+	rename    func(oldpath, newpath string) error
 	ttl       time.Duration
 	http      *http.Client
 	log       func(string, ...any)
@@ -54,6 +55,7 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 	return &Client{
 		cachePath: cachePath,
 		openCache: func(name string) (fs.File, error) { return os.Open(name) },
+		rename:    os.Rename,
 		ttl:       ttl,
 		http:      &http.Client{Timeout: 8 * time.Second},
 		log:       log,
@@ -223,15 +225,35 @@ func (cl *Client) readCacheOnce() (data []byte, modTime time.Time, consistent bo
 	return data, after.ModTime(), consistent, nil
 }
 
-// writeCache stores data at the cache path, creating its directory; a failure is logged and otherwise ignored.
+// writeCache replaces the cache file with data through a temporary file and a rename, creating the directory; a failure is logged, leaves any old cache in place, and is otherwise ignored.
 func (cl *Client) writeCache(data []byte) {
-	if err := os.MkdirAll(filepath.Dir(cl.cachePath), 0o755); err != nil {
+	dir := filepath.Dir(cl.cachePath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		cl.log("tbcpl: cache dir: %v", err)
 		return
 	}
-	if err := os.WriteFile(cl.cachePath, data, 0o644); err != nil {
+	if err := cl.replaceCache(dir, data); err != nil {
 		cl.log("tbcpl: cache write failed: %v", err)
 	}
+}
+
+func (cl *Client) replaceCache(dir string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, filepath.Base(cl.cachePath)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return cl.rename(tmp.Name(), cl.cachePath)
 }
 
 func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, error) {
