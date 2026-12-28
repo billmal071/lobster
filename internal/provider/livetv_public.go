@@ -30,6 +30,7 @@ type publicOnlyDialer struct {
 	dialTimeout time.Duration
 	// attemptTimeout cancels an in-flight dial that has run this long, but only if an address is still waiting to start; zero means no per-attempt bound.
 	attemptTimeout time.Duration
+	onLoopPass     func()
 }
 
 func newPublicOnlyDialer() *publicOnlyDialer {
@@ -143,6 +144,9 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	var firstErr error
 	firstErrIdx := len(ips)
 	for pending > 0 {
+		if g.onLoopPass != nil {
+			g.onLoopPass()
+		}
 		var stagger, expire <-chan time.Time
 		var staggerTimer, expireTimer *time.Timer
 		stopTimers := func() {
@@ -153,7 +157,7 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 				expireTimer.Stop()
 			}
 		}
-		if next < len(ips) {
+		if next < len(ips) && pending < publicMaxParallelDials {
 			staggerTimer = time.NewTimer(time.Until(staggerDue))
 			stagger = staggerTimer.C
 		}

@@ -930,3 +930,23 @@ func TestPublicOnlyDialStartsADueAddressBeforeCuttingTheAttemptThatIsDueAtTheSam
 		t.Fatal("dial returned a different connection than the first address's")
 	}
 }
+
+func TestPublicOnlyDialDoesNotSpinWhileBothDialSlotsAreOccupied(t *testing.T) {
+	var passes atomic.Int64
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	g := &publicOnlyDialer{
+		resolver:       fakeResolver{"spin.example": {"93.184.216.1", "93.184.216.2", "93.184.216.3"}},
+		dial:           dial,
+		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout:    1200 * time.Millisecond,
+		attemptTimeout: 1500 * time.Millisecond,
+		onLoopPass:     func() { passes.Add(1) },
+	}
+	_, _ = g.dialContext(context.Background(), "tcp", "spin.example:80")
+	if n := passes.Load(); n > 50 {
+		t.Fatalf("dial loop ran %d passes while two stalled dials held both slots, want a handful", n)
+	}
+}
