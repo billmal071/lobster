@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	publicDialTimeout   = 30 * time.Second
-	publicFallbackDelay = 300 * time.Millisecond
+	publicDialTimeout      = 30 * time.Second
+	publicFallbackDelay    = 300 * time.Millisecond
+	publicMaxParallelDials = 2
 )
 
 type publicOnlyDialer struct {
@@ -149,7 +150,9 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 				startNext()
 			}
 		case <-stagger:
-			startNext()
+			if pending < publicMaxParallelDials {
+				startNext()
+			}
 		}
 		if timer != nil {
 			timer.Stop()

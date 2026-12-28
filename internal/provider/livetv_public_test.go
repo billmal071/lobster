@@ -663,3 +663,50 @@ func TestPublicOnlyDialReportsTheEarliestAddressErrorWhenALaterOneFailsFirst(t *
 		t.Fatalf("dial error = %v, want the first address's %q", err, firstErr)
 	}
 }
+
+func TestPublicOnlyDialKeepsAtMostTwoDialsInFlightAndStillReachesALaterAddress(t *testing.T) {
+	var addrs []string
+	for i := 1; i <= 50; i++ {
+		addrs = append(addrs, fmt.Sprintf("93.184.216.%d", i))
+	}
+	var inFlight, peak atomic.Int32
+	var winner atomic.Value
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		if addr == "93.184.216.1:80" || addr == "93.184.216.2:80" {
+			select {
+			case <-time.After(4 * publicFallbackDelay):
+				return nil, errors.New("refused")
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		winner.Store(addr)
+		c, _ := net.Pipe()
+		t.Cleanup(func() { c.Close() })
+		return c, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:    fakeResolver{"many.example": addrs},
+		dial:        dial,
+		proxyFor:    func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout: publicDialTimeout,
+	}
+	conn, err := g.dialContext(context.Background(), "tcp", "many.example:80")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if conn == nil || winner.Load() != "93.184.216.3:80" {
+		t.Fatalf("connected via %v, want the third address once an earlier one failed", winner.Load())
+	}
+	if got := peak.Load(); got > 2 {
+		t.Fatalf("peak in-flight dials = %d, want <= 2", got)
+	}
+}
