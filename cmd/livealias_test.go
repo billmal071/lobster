@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"lobster/internal/config"
@@ -187,5 +188,24 @@ func TestADroppedSpellingIsNotAttributedToEveryConfiguredCaseVariant(t *testing.
 		if got := filterBySource(chs, r); len(got) != 0 {
 			t.Fatalf("ref %+v from an ambiguous dropped spelling matched %d channels, want 0 (re-mint required)", r, len(got))
 		}
+	}
+}
+
+func TestMergeLiveSourcesRecordsEachDroppedSpellingOnceInCatalogOrder(t *testing.T) {
+	configured := "http://LAN.example/list.m3u"
+	catalog := []string{
+		"http://lan.example/list.m3u",
+		"http://Lan.example/list.m3u",
+		"http://lan.example/list.m3u",
+		"http://other.example/list.m3u",
+		"http://Lan.example/list.m3u",
+	}
+	merged, aliases := mergeLiveSources([]string{configured}, catalog)
+	if want := []string{configured, "http://other.example/list.m3u"}; !reflect.DeepEqual(merged, want) {
+		t.Fatalf("merged = %v, want %v", merged, want)
+	}
+	want := map[string][]string{configured: {"http://lan.example/list.m3u", "http://Lan.example/list.m3u"}}
+	if !reflect.DeepEqual(aliases, want) {
+		t.Fatalf("aliases = %v, want %v", aliases, want)
 	}
 }

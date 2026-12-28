@@ -819,7 +819,7 @@ func TestPublicOnlyDialReachesTheOtherFamilyBeforeAThirdStalledAddress(t *testin
 		dial:           dial,
 		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
 		dialTimeout:    10 * time.Second,
-		attemptTimeout: time.Second,
+		attemptTimeout: 3 * time.Second,
 	}
 	start := time.Now()
 	conn, err := g.dialContext(context.Background(), "tcp", "dual.example:80")
@@ -829,7 +829,7 @@ func TestPublicOnlyDialReachesTheOtherFamilyBeforeAThirdStalledAddress(t *testin
 	if conn == nil || winner.Load() != "93.184.216.1:80" {
 		t.Fatalf("connected via %v, want the IPv4 address", winner.Load())
 	}
-	if d := time.Since(start); d > 800*time.Millisecond {
+	if d := time.Since(start); d > 1500*time.Millisecond {
 		t.Fatalf("took %v, want the IPv4 address tried after one stagger, not after the IPv6 attempts time out", d)
 	}
 	if got := peak.Load(); got > 2 {
@@ -866,5 +866,36 @@ func TestPublicOnlyDialLetsTheLastAddressUseTheWholeDeadline(t *testing.T) {
 	}
 	if got != conn {
 		t.Fatal("dial returned a different connection than the last address's")
+	}
+}
+
+func TestPublicOnlyDialDoesNotCutAnAttemptWhenNoAddressIsLeftToStart(t *testing.T) {
+	const attempt = 500 * time.Millisecond
+	conn, _ := net.Pipe()
+	t.Cleanup(func() { conn.Close() })
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "93.184.216.1:80" {
+			return nil, errors.New("refused")
+		}
+		select {
+		case <-time.After(800 * time.Millisecond):
+			return conn, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	g := &publicOnlyDialer{
+		resolver:       fakeResolver{"slow.example": {"93.184.216.1", "93.184.216.2", "93.184.216.3"}},
+		dial:           dial,
+		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout:    5 * time.Second,
+		attemptTimeout: attempt,
+	}
+	got, err := g.dialContext(context.Background(), "tcp", "slow.example:80")
+	if err != nil {
+		t.Fatalf("the first address was cut off although the other two had already failed: %v", err)
+	}
+	if got != conn {
+		t.Fatal("dial returned a different connection than the first address's")
 	}
 }

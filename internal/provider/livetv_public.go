@@ -28,7 +28,7 @@ type publicOnlyDialer struct {
 	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
 	proxyFor    func(*http.Request) (*url.URL, error)
 	dialTimeout time.Duration
-	// attemptTimeout bounds one address's dial while later addresses remain; zero means no per-attempt bound.
+	// attemptTimeout cancels an in-flight dial that has run this long, but only if an address is still waiting to start; zero means no per-attempt bound.
 	attemptTimeout time.Duration
 }
 
@@ -110,40 +110,69 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 		conn net.Conn
 		err  error
 	}
+	type attempt struct {
+		cancel context.CancelFunc
+		due    time.Time
+	}
+	active := map[int]*attempt{}
 	results := make(chan result, len(ips))
 	next, pending := 0, 0
 	startNext := func() {
 		idx, addr := next, net.JoinHostPort(ips[next].String(), port)
 		next++
 		pending++
-		attemptCtx, cancelAttempt := ctx, context.CancelFunc(func() {})
-		if g.attemptTimeout > 0 && next < len(ips) {
-			attemptCtx, cancelAttempt = context.WithTimeout(ctx, g.attemptTimeout)
+		attemptCtx, cancelAttempt := context.WithCancel(ctx)
+		a := &attempt{cancel: cancelAttempt}
+		if g.attemptTimeout > 0 {
+			a.due = time.Now().Add(g.attemptTimeout)
 		}
+		active[idx] = a
 		go func() {
-			defer cancelAttempt()
 			conn, err := g.dial(attemptCtx, network, addr)
 			results <- result{idx, conn, err}
 		}()
 	}
 
+	// Dialing is first-TCP-success, like Go's default dialer: a later address
+	// that connects first and then fails HTTP or TLS is not retried on the
+	// other address, and the TLS 1.2 retry may reach a different one.
 	startNext()
 	var firstErr error
 	firstErrIdx := len(ips)
 	for pending > 0 {
-		var stagger <-chan time.Time
-		var timer *time.Timer
+		var stagger, expire <-chan time.Time
+		var staggerTimer, expireTimer *time.Timer
+		stopTimers := func() {
+			if staggerTimer != nil {
+				staggerTimer.Stop()
+			}
+			if expireTimer != nil {
+				expireTimer.Stop()
+			}
+		}
 		if next < len(ips) {
-			timer = time.NewTimer(publicFallbackDelay)
-			stagger = timer.C
+			staggerTimer = time.NewTimer(publicFallbackDelay)
+			stagger = staggerTimer.C
+		}
+		oldest := -1
+		for idx, a := range active {
+			if !a.due.IsZero() && (oldest < 0 || a.due.Before(active[oldest].due)) {
+				oldest = idx
+			}
+		}
+		if oldest >= 0 {
+			expireTimer = time.NewTimer(time.Until(active[oldest].due))
+			expire = expireTimer.C
 		}
 		select {
 		case r := <-results:
 			pending--
+			if a := active[r.idx]; a != nil {
+				a.cancel()
+				delete(active, r.idx)
+			}
 			if r.err == nil {
-				if timer != nil {
-					timer.Stop()
-				}
+				stopTimers()
 				go func(pending int) {
 					for ; pending > 0; pending-- {
 						if late := <-results; late.conn != nil {
@@ -163,10 +192,14 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 			if pending < publicMaxParallelDials {
 				startNext()
 			}
+		case <-expire:
+			a := active[oldest]
+			a.due = time.Time{}
+			if next < len(ips) {
+				a.cancel()
+			}
 		}
-		if timer != nil {
-			timer.Stop()
-		}
+		stopTimers()
 	}
 	return nil, firstErr
 }

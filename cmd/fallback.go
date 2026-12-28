@@ -126,6 +126,7 @@ func mergeLiveSources(configured, catalog []string) ([]string, map[string][]stri
 		note(pl)
 	}
 	var aliases map[string][]string
+	recorded := map[string]bool{}
 	for _, pl := range dropped {
 		owners := retained[provider.LiveSourceKey(pl)]
 		if len(owners) != 1 {
@@ -134,20 +135,12 @@ func mergeLiveSources(configured, catalog []string) ([]string, map[string][]stri
 		if aliases == nil {
 			aliases = map[string][]string{}
 		}
-		if !contains(aliases[owners[0]], pl) {
+		if !recorded[pl] {
+			recorded[pl] = true
 			aliases[owners[0]] = append(aliases[owners[0]], pl)
 		}
 	}
 	return sources, aliases
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func configuredLiveSources() []string {
