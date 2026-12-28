@@ -91,29 +91,63 @@ func liveTVSourcesContext(ctx context.Context) []string {
 }
 
 // mergeLiveSources appends the catalog playlists that no configured source
-// already names (compared by provider.LiveSourceKey). The second result maps
-// each surviving source's LiveSourceKey to the spellings dropped as its
-// duplicates, so refs minted from a dropped spelling still match.
+// already names (compared by provider.LiveSourceKey). The second result maps a
+// retained source, by its exact spelling, to the catalog spellings dropped as
+// its duplicates, so refs minted from a dropped spelling still match. A
+// spelling that is itself retained is never an alias, and a dropped spelling
+// is recorded only when exactly one retained source shares its key: with
+// several case-variants configured, no single one can own it, so refs minted
+// from it stop matching and the caller is told to re-run 'lobster channels'.
 func mergeLiveSources(configured, catalog []string) ([]string, map[string][]string) {
-	sources := configured
-	seen := map[string]bool{}
-	for _, s := range sources {
-		seen[provider.LiveSourceKey(s)] = true
+	sources := append([]string(nil), configured...)
+	retained := map[string][]string{}
+	exact := map[string]bool{}
+	note := func(s string) {
+		if exact[s] {
+			return
+		}
+		exact[s] = true
+		key := provider.LiveSourceKey(s)
+		retained[key] = append(retained[key], s)
 	}
-	var aliases map[string][]string
+	for _, s := range sources {
+		note(s)
+	}
+	var dropped []string
 	for _, pl := range catalog {
-		key := provider.LiveSourceKey(pl)
-		if seen[key] {
-			if aliases == nil {
-				aliases = map[string][]string{}
-			}
-			aliases[key] = append(aliases[key], pl)
+		if exact[pl] {
+			continue
+		}
+		if len(retained[provider.LiveSourceKey(pl)]) > 0 {
+			dropped = append(dropped, pl)
 			continue
 		}
 		sources = append(sources, pl)
-		seen[key] = true
+		note(pl)
+	}
+	var aliases map[string][]string
+	for _, pl := range dropped {
+		owners := retained[provider.LiveSourceKey(pl)]
+		if len(owners) != 1 {
+			continue
+		}
+		if aliases == nil {
+			aliases = map[string][]string{}
+		}
+		if !contains(aliases[owners[0]], pl) {
+			aliases[owners[0]] = append(aliases[owners[0]], pl)
+		}
 	}
 	return sources, aliases
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func configuredLiveSources() []string {

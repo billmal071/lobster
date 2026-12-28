@@ -119,3 +119,73 @@ func TestLiveTVSourcesContextClearsAliasesWhenTheCatalogIsUnavailable(t *testing
 		t.Fatalf("stale alias survived a call with no catalog: matched %d channels", len(got))
 	}
 }
+
+func TestKeylessRefMintedFromTheDroppedSpellingStillResolves(t *testing.T) {
+	configured := "http://LAN.example/list.m3u"
+	catalog := "http://lan.example/list.m3u"
+	_, aliases := mergeLiveSources([]string{configured}, []string{catalog})
+	setLiveSourceAliases(aliases)
+	t.Cleanup(func() { setLiveSourceAliases(nil) })
+
+	chs := []provider.Channel{{Name: "News", TVGID: "n", Source: configured}}
+	r := playRef{Title: "News", TVGID: "n", Source: displaySource(catalog)}
+	if got := filterBySource(chs, r); len(got) != 1 {
+		t.Fatalf("keyless ref from the dropped spelling matched %d channels, want 1", len(got))
+	}
+	if !refSourceInFailedSources([]string{configured}, r) {
+		t.Fatal("keyless ref from the dropped spelling is not attributed to its failed source")
+	}
+	other := playRef{Title: "News", TVGID: "n", Source: displaySource("http://other.example/list.m3u")}
+	if got := filterBySource(chs, other); len(got) != 0 {
+		t.Fatalf("keyless ref for another source matched %d channels, want 0", len(got))
+	}
+}
+
+func TestARetainedConfiguredSpellingIsNeverRegisteredAsAnAlias(t *testing.T) {
+	upper := "http://LAN.example/list.m3u"
+	lower := "http://lan.example/list.m3u"
+	merged, aliases := mergeLiveSources([]string{upper, lower}, []string{lower})
+	if len(merged) != 2 {
+		t.Fatalf("merged = %v, want both configured spellings kept", merged)
+	}
+	if len(aliases) != 0 {
+		t.Fatalf("aliases = %v, want none: the catalog spelling is itself a retained configured source", aliases)
+	}
+	if _, single := mergeLiveSources([]string{lower}, []string{lower}); len(single) != 0 {
+		t.Fatalf("aliases = %v, want none for a catalog entry identical to a configured source", single)
+	}
+	setLiveSourceAliases(aliases)
+	t.Cleanup(func() { setLiveSourceAliases(nil) })
+
+	chs := []provider.Channel{
+		{Name: "News", TVGID: "n", Source: upper},
+		{Name: "News", TVGID: "n", Source: lower},
+	}
+	r := playRef{Title: "News", TVGID: "n", Source: displaySource(lower), SrcKey: sourceKey(lower)}
+	got := filterBySource(chs, r)
+	if len(got) != 1 || got[0].Source != lower {
+		t.Fatalf("ref minted from the lowercase spelling matched %+v, want only the lowercase source", got)
+	}
+}
+
+func TestADroppedSpellingIsNotAttributedToEveryConfiguredCaseVariant(t *testing.T) {
+	upper := "http://LAN.example/list.m3u"
+	lower := "http://lan.example/list.m3u"
+	catalog := "http://Lan.example/list.m3u"
+	_, aliases := mergeLiveSources([]string{upper, lower}, []string{catalog})
+	setLiveSourceAliases(aliases)
+	t.Cleanup(func() { setLiveSourceAliases(nil) })
+
+	chs := []provider.Channel{
+		{Name: "News", TVGID: "n", Source: upper},
+		{Name: "News", TVGID: "n", Source: lower},
+	}
+	for _, r := range []playRef{
+		{Title: "News", TVGID: "n", Source: displaySource(catalog), SrcKey: sourceKey(catalog)},
+		{Title: "News", TVGID: "n", Source: displaySource(catalog)},
+	} {
+		if got := filterBySource(chs, r); len(got) != 0 {
+			t.Fatalf("ref %+v from an ambiguous dropped spelling matched %d channels, want 0 (re-mint required)", r, len(got))
+		}
+	}
+}
