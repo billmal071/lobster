@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -751,6 +752,85 @@ func TestPublicOnlyDialReachesALaterAddressWhenBothInFlightDialsStall(t *testing
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("took %v, want well under the %v overall deadline", d, g.dialTimeout)
+	}
+	if got := peak.Load(); got > 2 {
+		t.Fatalf("peak in-flight dials = %d, want <= 2", got)
+	}
+}
+
+func TestInterleaveFamiliesAlternatesAfterTheFirstAddressAndKeepsDNSOrder(t *testing.T) {
+	ips := func(ss ...string) []net.IP {
+		var out []net.IP
+		for _, s := range ss {
+			out = append(out, net.ParseIP(s))
+		}
+		return out
+	}
+	str := func(in []net.IP) []string {
+		var out []string
+		for _, ip := range in {
+			out = append(out, ip.String())
+		}
+		return out
+	}
+	cases := []struct {
+		name     string
+		in, want []string
+	}{
+		{"single family keeps order", []string{"93.184.216.3", "93.184.216.1", "93.184.216.2"}, []string{"93.184.216.3", "93.184.216.1", "93.184.216.2"}},
+		{"v6 first", []string{"2606:2800::1", "2606:2800::2", "2606:2800::3", "93.184.216.1", "93.184.216.2"},
+			[]string{"2606:2800::1", "93.184.216.1", "2606:2800::2", "93.184.216.2", "2606:2800::3"}},
+		{"v4 first", []string{"93.184.216.1", "93.184.216.2", "2606:2800::1"},
+			[]string{"93.184.216.1", "2606:2800::1", "93.184.216.2"}},
+		{"v4-mapped v6 counts as v4", []string{"2606:2800::1", "2606:2800::2", "::ffff:93.184.216.1"},
+			[]string{"2606:2800::1", "93.184.216.1", "2606:2800::2"}},
+		{"single address", []string{"93.184.216.1"}, []string{"93.184.216.1"}},
+	}
+	for _, tc := range cases {
+		if got := str(interleaveFamilies(ips(tc.in...))); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestPublicOnlyDialReachesTheOtherFamilyBeforeAThirdStalledAddress(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	var winner atomic.Value
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		winner.Store(addr)
+		c, _ := net.Pipe()
+		t.Cleanup(func() { c.Close() })
+		return c, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:       fakeResolver{"dual.example": {"2606:2800::1", "2606:2800::2", "2606:2800::3", "93.184.216.1"}},
+		dial:           dial,
+		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout:    10 * time.Second,
+		attemptTimeout: time.Second,
+	}
+	start := time.Now()
+	conn, err := g.dialContext(context.Background(), "tcp", "dual.example:80")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if conn == nil || winner.Load() != "93.184.216.1:80" {
+		t.Fatalf("connected via %v, want the IPv4 address", winner.Load())
+	}
+	if d := time.Since(start); d > 800*time.Millisecond {
+		t.Fatalf("took %v, want the IPv4 address tried after one stagger, not after the IPv6 attempts time out", d)
 	}
 	if got := peak.Load(); got > 2 {
 		t.Fatalf("peak in-flight dials = %d, want <= 2", got)

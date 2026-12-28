@@ -101,6 +101,7 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 	if err != nil {
 		return nil, err
 	}
+	ips = interleaveFamilies(ips)
 	ctx, cancel := context.WithTimeout(ctx, g.dialTimeout)
 	defer cancel()
 
@@ -248,4 +249,36 @@ func isPublicAddr(addr netip.Addr) bool {
 		return isPublicAddr(netip.AddrFrom4([4]byte(b[n.embeddedV4At : n.embeddedV4At+4])))
 	}
 	return true
+}
+
+// interleaveFamilies keeps the first address, then alternates the other
+// family and the first address's family, each in DNS order, so a stalled run
+// of one family cannot occupy every dial slot ahead of the other. IPv4-mapped
+// IPv6 addresses count as IPv4. A single-family list comes back unchanged.
+func interleaveFamilies(ips []net.IP) []net.IP {
+	if len(ips) < 3 {
+		return ips
+	}
+	firstIsV4 := ips[0].To4() != nil
+	var same, other []net.IP
+	for _, ip := range ips {
+		if (ip.To4() != nil) == firstIsV4 {
+			same = append(same, ip)
+		} else {
+			other = append(other, ip)
+		}
+	}
+	if len(other) == 0 {
+		return ips
+	}
+	out := make([]net.IP, 0, len(ips))
+	for i := 0; i < len(same) || i < len(other); i++ {
+		if i < len(same) {
+			out = append(out, same[i])
+		}
+		if i < len(other) {
+			out = append(out, other[i])
+		}
+	}
+	return out
 }
