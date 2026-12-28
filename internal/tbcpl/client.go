@@ -65,7 +65,8 @@ func NewClient(cachePath string, ttl time.Duration, log, warn func(string, ...an
 // then a stale cache up to maxCacheAge old, then the embedded snapshot. It
 // never returns nil. A cache older than maxCacheAge, or one that names no
 // sites, is passed over for the snapshot with one warning, and recorded in the
-// snapshot's DroppedCache.
+// snapshot's DroppedCache. So is a refreshed list that names no sites when no
+// readable cache exists.
 //
 // The disk cache holds the global catalog only: cl.cachePath is a single file,
 // so caching a region-specific list there would let a later Load of a different
@@ -103,6 +104,9 @@ func (cl *Client) Load(ctx context.Context, region string) *Catalog {
 			} else {
 				cl.warn("TBCPL list is %d days old; refresh failed: %v; using the built-in list", dropped.AgeDays, err)
 			}
+		} else if errors.Is(err, errNoSites) {
+			dropped = &DroppedCache{NoSites: true, Err: err.Error()}
+			cl.warn("TBCPL refresh failed: %v; no cached list, using the built-in list", err)
 		}
 	}
 	cl.log("tbcpl: using embedded snapshot")
@@ -241,6 +245,7 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, e
 	ctx, cancel := context.WithTimeout(ctx, cl.http.Timeout)
 	defer cancel()
 	var failures []string
+	emptyList := false
 	for _, base := range bases {
 		url := base + path
 		data, err := cl.get(ctx, url)
@@ -252,8 +257,13 @@ func (cl *Client) fetch(ctx context.Context, region string) ([]byte, *Catalog, e
 			err = fmt.Errorf("%s: %w", url, perr)
 		}
 		failures = append(failures, err.Error())
+		emptyList = emptyList || errors.Is(err, errNoSites)
 	}
-	return nil, nil, errors.New(strings.Join(failures, "; "))
+	err := errors.New(strings.Join(failures, "; "))
+	if emptyList {
+		return nil, nil, noSitesError{err}
+	}
+	return nil, nil, err
 }
 
 func (cl *Client) get(ctx context.Context, url string) ([]byte, error) {
@@ -294,13 +304,19 @@ func isHTMLContentType(header string) bool {
 	return false
 }
 
+var errNoSites = errors.New("list names no sites")
+
+type noSitesError struct{ error }
+
+func (noSitesError) Is(target error) bool { return target == errNoSites }
+
 func parseList(data []byte) (*Catalog, error) {
 	c, err := Parse(data)
 	if err != nil {
 		return nil, err
 	}
 	if len(c.Sites) == 0 {
-		return nil, errors.New("list names no sites")
+		return nil, errNoSites
 	}
 	return c, nil
 }

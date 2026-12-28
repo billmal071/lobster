@@ -19,7 +19,7 @@ type Catalog struct {
 	DroppedCache *DroppedCache
 }
 
-// DroppedCache records a cache, past the 30-day cap or naming no sites, that Load set aside for the snapshot.
+// DroppedCache records why Load used the snapshot: a cache past the 30-day cap, or no list naming any site (NoSites) in the cache or, with no cache, in the refresh.
 type DroppedCache struct {
 	AgeDays int
 	NoSites bool

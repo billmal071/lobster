@@ -134,7 +134,7 @@ func TestChannelsHasNoTBCPLOutageWarningWithTheFeedOff(t *testing.T) {
 	}
 }
 
-func TestChannelsOutageWarningSaysAnEmptyCacheNamedNoSites(t *testing.T) {
+func TestChannelsOutageWarningSaysNoCachedListNamedASite(t *testing.T) {
 	seedTBCPLCatalog(t, nil, &tbcpl.Catalog{DroppedCache: &tbcpl.DroppedCache{NoSites: true, Err: "https://tbcpl.lol/links.json: http 503"}})
 	r := runCLIWithConfig(t, configuredPlaylistTOML(t), "channels")
 	if r.err != nil {
@@ -149,7 +149,7 @@ func TestChannelsOutageWarningSaysAnEmptyCacheNamedNoSites(t *testing.T) {
 		t.Fatalf("warning = %v", w)
 	}
 	msg, _ := w["message"].(string)
-	if !strings.Contains(msg, "http 503") || !strings.Contains(msg, "its cache, which named no sites, was set aside") || strings.Contains(msg, "day-old") {
-		t.Fatalf("message does not say the cache named no sites: %q", msg)
+	if !strings.Contains(msg, "http 503") || !strings.Contains(msg, "no cached list that names a site was left, so the built-in list is used") || strings.Contains(msg, "day-old") {
+		t.Fatalf("message does not say no cached list named a site: %q", msg)
 	}
 }

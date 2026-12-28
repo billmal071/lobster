@@ -211,9 +211,13 @@ func TestLoadRefusesListWithNoSites(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			useBases(t, serve(t, "", body))
 			cache := writeAgedCache(t, altJSON, 2*time.Hour)
-			cat := NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+			var warn recorder
+			cat := NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
 			if !hasSite(cat, "https://alt.example/") {
 				t.Fatalf("empty list accepted over the stale cache: %+v", cat.Sites)
+			}
+			if cat.DroppedCache != nil || len(warn.lines) != 0 {
+				t.Fatalf("DroppedCache = %+v, warnings = %q; want neither while a usable cache stands in", cat.DroppedCache, warn.lines)
 			}
 		})
 	}
@@ -521,5 +525,60 @@ func TestLoadLeavesDroppedCacheUnsetForAnUnparseableCache(t *testing.T) {
 	}
 	if len(cat.Sites) == 0 {
 		t.Fatal("embedded snapshot not used")
+	}
+}
+
+func TestLoadWarnsWhenTheRefreshedListNamesNoSitesAndNoCacheStandsIn(t *testing.T) {
+	caches := map[string]func(t *testing.T) string{
+		"no cache":          func(t *testing.T) string { return filepath.Join(t.TempDir(), "none.json") },
+		"unparseable cache": func(t *testing.T) string { return writeAgedCache(t, `{"categories":`, time.Minute) },
+	}
+	for _, body := range []string{`{"categories":[]}`, `{}`, `null`, `{"categories":[{"id":"movies","sites":[]}]}`} {
+		for name, cache := range caches {
+			t.Run(name+" "+body, func(t *testing.T) {
+				useBases(t, serve(t, "", body), notFound(t))
+				var warn recorder
+				cat := NewClient(cache(t), time.Hour, nil, warn.printf).Load(context.Background(), "")
+				if len(cat.Sites) == 0 {
+					t.Fatal("embedded snapshot not used")
+				}
+				d := cat.DroppedCache
+				if d == nil || !d.NoSites || d.AgeDays != 0 || !strings.Contains(d.Err, "list names no sites") {
+					t.Fatalf("DroppedCache = %+v, want NoSites, 0 days and the empty-list error", d)
+				}
+				if len(warn.lines) != 1 {
+					t.Fatalf("want exactly one warning, got %q", warn.lines)
+				}
+				if !strings.HasPrefix(warn.lines[0], "TBCPL refresh failed: ") || !strings.Contains(warn.lines[0], "list names no sites") ||
+					!strings.HasSuffix(warn.lines[0], "; no cached list, using the built-in list") {
+					t.Fatalf("warning = %q", warn.lines[0])
+				}
+			})
+		}
+	}
+}
+
+func TestLoadStaysSilentWithNoCacheWhenTheRefreshFailsAnotherWay(t *testing.T) {
+	bodies := map[string]string{"malformed JSON": `{"categories":`, "HTML page": "<html></html>"}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			useBases(t, serve(t, "", body))
+			var warn recorder
+			cache := filepath.Join(t.TempDir(), "none.json")
+			cat := NewClient(cache, time.Hour, nil, warn.printf).Load(context.Background(), "")
+			if cat.DroppedCache != nil || len(warn.lines) != 0 {
+				t.Fatalf("DroppedCache = %+v, warnings = %q; want neither", cat.DroppedCache, warn.lines)
+			}
+		})
+	}
+}
+
+func TestLoadMergedDoesNotWarnForARegionListThatNamesNoSites(t *testing.T) {
+	serveLists(t, sampleJSON, `{"categories":[]}`)
+	var warn recorder
+	cache := filepath.Join(t.TempDir(), "c.json")
+	cat := NewClient(cache, time.Hour, nil, warn.printf).LoadMerged(context.Background(), "US")
+	if cat.DroppedCache != nil || len(warn.lines) != 0 {
+		t.Fatalf("DroppedCache = %+v, warnings = %q; want neither", cat.DroppedCache, warn.lines)
 	}
 }
