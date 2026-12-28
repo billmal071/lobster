@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -472,8 +473,11 @@ type overlapServer struct {
 	*httptest.Server
 	arrived chan struct{}
 	release chan struct{}
+	once    sync.Once
 	held    atomic.Int32
 }
+
+func (o *overlapServer) letGo() { o.once.Do(func() { close(o.release) }) }
 
 func newOverlapServer(t *testing.T, full []byte, late func(n int32, w http.ResponseWriter, r *http.Request)) *overlapServer {
 	t.Helper()
@@ -488,7 +492,10 @@ func newOverlapServer(t *testing.T, full []byte, late func(n int32, w http.Respo
 		<-o.release
 		late(n, w, r)
 	}))
-	t.Cleanup(o.Close)
+	t.Cleanup(func() {
+		o.letGo()
+		o.Close()
+	})
 	return o
 }
 
@@ -508,7 +515,7 @@ func publishWhileAnotherWorkerHoldsThePart(t *testing.T, o *overlapServer, out s
 	if err := e.Download(context.Background(), o.URL+"/full", out, Headers{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	close(o.release)
+	o.letGo()
 	return <-done
 }
 
