@@ -84,17 +84,35 @@ func liveTVSourcesContext(ctx context.Context) []string {
 		return sources
 	}
 	include := cfg != nil && cfg.TBCPLIncludeUntrusted
+	merged, aliases := mergeLiveSources(sources, cat.LivePlaylists(include))
+	setLiveSourceAliases(aliases)
+	return merged
+}
+
+// mergeLiveSources appends the catalog playlists that no configured source
+// already names (compared by provider.LiveSourceKey). The second result maps
+// each surviving source's LiveSourceKey to the spellings dropped as its
+// duplicates, so refs minted from a dropped spelling still match.
+func mergeLiveSources(configured, catalog []string) ([]string, map[string][]string) {
+	sources := configured
 	seen := map[string]bool{}
 	for _, s := range sources {
 		seen[provider.LiveSourceKey(s)] = true
 	}
-	for _, pl := range cat.LivePlaylists(include) {
-		if key := provider.LiveSourceKey(pl); !seen[key] {
-			sources = append(sources, pl)
-			seen[key] = true
+	var aliases map[string][]string
+	for _, pl := range catalog {
+		key := provider.LiveSourceKey(pl)
+		if seen[key] {
+			if aliases == nil {
+				aliases = map[string][]string{}
+			}
+			aliases[key] = append(aliases[key], pl)
+			continue
 		}
+		sources = append(sources, pl)
+		seen[key] = true
 	}
-	return sources
+	return sources, aliases
 }
 
 func configuredLiveSources() []string {

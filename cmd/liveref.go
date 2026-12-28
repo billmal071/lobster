@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -253,7 +254,7 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 func refSourceInFailedSources(failed []string, r playRef) bool {
 	for _, f := range failed {
 		if r.SrcKey != "" {
-			if sourceKey(f) == r.SrcKey {
+			if sourceMatchesKey(f, r.SrcKey) {
 				return true
 			}
 			continue
@@ -288,7 +289,7 @@ func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 	out := make([]provider.Channel, 0, len(chs))
 	for _, ch := range chs {
 		if r.SrcKey != "" {
-			if sourceKey(ch.Source) == r.SrcKey {
+			if sourceMatchesKey(ch.Source, r.SrcKey) {
 				out = append(out, ch)
 			}
 			continue
@@ -329,4 +330,31 @@ func filterByExactTitle(chs []provider.Channel, title string) []provider.Channel
 		}
 	}
 	return out
+}
+
+var (
+	liveSourceAliasesMu sync.RWMutex
+	liveSourceAliases   map[string][]string
+)
+
+func setLiveSourceAliases(m map[string][]string) {
+	liveSourceAliasesMu.Lock()
+	liveSourceAliases = m
+	liveSourceAliasesMu.Unlock()
+}
+
+// sourceMatchesKey reports whether raw, or a duplicate spelling of it that
+// liveTVSourcesContext dropped, hashes to key.
+func sourceMatchesKey(raw, key string) bool {
+	if sourceKey(raw) == key {
+		return true
+	}
+	liveSourceAliasesMu.RLock()
+	defer liveSourceAliasesMu.RUnlock()
+	for _, alias := range liveSourceAliases[provider.LiveSourceKey(raw)] {
+		if sourceKey(alias) == key {
+			return true
+		}
+	}
+	return false
 }
