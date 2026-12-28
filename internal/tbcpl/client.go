@@ -233,7 +233,7 @@ func (cl *Client) readCacheOnce() (data []byte, modTime time.Time, consistent bo
 	return data, after.ModTime(), consistent, nil
 }
 
-// writeCache replaces the cache file with data through a temporary file and a rename, creating the directory and keeping an existing cache file's mode (a new one is 0600); a failure is logged and leaves any old cache in place, and a rename that still fails after its retries is warned about once.
+// writeCache replaces the cache file with data through a temporary file and a rename, creating the directory and keeping an existing cache file's mode plus owner read and write (a new one is 0600); a failure is logged and leaves any old cache in place, and a rename that still fails after its retries is warned about once.
 func (cl *Client) writeCache(data []byte) {
 	dir := filepath.Dir(cl.cachePath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -253,7 +253,7 @@ func (cl *Client) replaceCache(dir string, data []byte) error {
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
 	if existing, lerr := os.Lstat(cl.cachePath); err == nil && lerr == nil && existing.Mode().IsRegular() {
-		err = tmp.Chmod(existing.Mode().Perm())
+		err = tmp.Chmod(existing.Mode().Perm() | 0o600)
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr

@@ -55,9 +55,6 @@ func TestLoadPublishesTheCacheByRenamingACompleteFileOverIt(t *testing.T) {
 	if got, _ := os.ReadFile(cache); string(got) != altJSON {
 		t.Fatalf("cache = %q, want the refreshed list", got)
 	}
-	if info, err := os.Stat(cache); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o644) {
-		t.Fatalf("cache stat = %v, %v; want mode 0644", info, err)
-	}
 	onlyEntry(t, filepath.Dir(cache))
 }
 
@@ -238,11 +235,15 @@ func cacheMode(t *testing.T, cache string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-func TestLoadKeepsTheModeOfAnExistingCache(t *testing.T) {
+func TestLoadKeepsAnExistingCachesModeAndLetsItsOwnerReadAndWrite(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permission bits are not kept on Windows")
 	}
-	for _, mode := range []os.FileMode{0o600, 0o640, 0o644} {
+	modes := map[os.FileMode]os.FileMode{
+		0o600: 0o600, 0o640: 0o640, 0o644: 0o644, 0o666: 0o666,
+		0o000: 0o600, 0o200: 0o600, 0o400: 0o600, 0o044: 0o644,
+	}
+	for mode, want := range modes {
 		t.Run(mode.String(), func(t *testing.T) {
 			useBases(t, serve(t, "", altJSON))
 			cache := writeAgedCache(t, sampleJSON, 2*time.Hour)
@@ -250,11 +251,11 @@ func TestLoadKeepsTheModeOfAnExistingCache(t *testing.T) {
 				t.Fatal(err)
 			}
 			NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+			if got := cacheMode(t, cache); got != want {
+				t.Fatalf("cache mode = %v after refreshing a %v cache, want %v", got, mode, want)
+			}
 			if got, _ := os.ReadFile(cache); string(got) != altJSON {
 				t.Fatalf("cache = %q, want the refreshed list", got)
-			}
-			if got := cacheMode(t, cache); got != mode {
-				t.Fatalf("cache mode = %v after a refresh, want %v kept", got, mode)
 			}
 		})
 	}
@@ -280,6 +281,9 @@ func TestLoadReplacesASymlinkAtTheCachePathWithAnOwnerOnlyFile(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(t.TempDir(), "elsewhere.json")
 	if err := os.WriteFile(target, []byte(sampleJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-2 * time.Hour)
