@@ -81,6 +81,7 @@ func liveTVSourcesContext(ctx context.Context) []string {
 	sources := configuredLiveSources()
 	cat := tbcplCatalogContext(ctx)
 	if cat == nil {
+		setLiveSourceAliases(nil)
 		return sources
 	}
 	include := cfg != nil && cfg.TBCPLIncludeUntrusted
