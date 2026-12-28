@@ -163,8 +163,8 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 // resolveLiveRef re-matches a live ref against the freshly loaded playlists.
 //
 // The matching rule: tvg-id when present; if that yields more than one
-// channel, narrow by exact folded Title; otherwise match by exact folded
-// Title directly. Source narrows throughout — but not via ChannelKey.Source:
+// channel, or the ref has no src_key, narrow by exact folded Title; otherwise
+// match by exact folded Title directly. Source narrows throughout — but not via ChannelKey.Source:
 // a ref does not carry the raw source string at all (it would carry the
 // subscriber's Xtream credentials on stdout), so there is nothing to pass
 // into Lookup's ChannelKey that could match provider.Channel.Source. Instead
@@ -193,7 +193,7 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 	matches := p.Lookup(provider.ChannelKey{TVGID: r.TVGID, Name: r.Title})
 	matches = filterBySource(matches, r)
 
-	if r.TVGID != "" && len(matches) > 1 {
+	if r.TVGID != "" && (len(matches) > 1 || r.SrcKey == "") {
 		matches = filterByExactTitle(matches, r.Title)
 	}
 
@@ -296,7 +296,8 @@ func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 }
 
 // filterByExactTitle narrows chs to those whose Name case/whitespace-folds to
-// title. Used only to break a tie among channels that share a tvg-id.
+// title. Used to break a tie among channels that share a tvg-id, and to check
+// the title of whatever a ref without src_key matched.
 func filterByExactTitle(chs []provider.Channel, title string) []provider.Channel {
 	want := strings.ToLower(strings.TrimSpace(title))
 	out := make([]provider.Channel, 0, len(chs))

@@ -160,3 +160,61 @@ func TestPlayLiveRefDetachedKeepsOtherChildUsageExitsAsProvidersFailed(t *testin
 	assertExit(t, runAgentCmdErr(t, playCmd, "--ref", ref, "--detach"), exitProvidersFailed)
 	assertErrCode(t, "providers_failed")
 }
+
+const sameIDOtherTitle = "#EXTM3U\n#EXTINF:-1 tvg-id=\"x.1\",Other Channel\nhttp://example.invalid/other.m3u8\n"
+
+func TestPlayKeylessLiveRefRefusesASoleChannelWithAnotherTitle(t *testing.T) {
+	blockRefKey(t)
+	usePlaylist(t, sameIDOtherTitle)
+	var played string
+	stubLivePlayer(t, &played)
+
+	ref := unkeyedLiveRef(t, playRef{Title: "Intended Channel", TVGID: "x.1", Source: displaySource(liveTestFile(t))})
+	assertExit(t, runAgentCmdErr(t, playCmd, "--ref", ref), exitNoResults)
+	assertErrCode(t, "no_results")
+	if played != "" {
+		t.Fatalf("played %q for a keyless ref that names another channel", played)
+	}
+}
+
+func TestPlayKeylessLiveRefMatchesItsTitleWhateverTheCaseOrSpacing(t *testing.T) {
+	blockRefKey(t)
+	usePlaylist(t, sameIDOtherTitle)
+	var played string
+	stubLivePlayer(t, &played)
+
+	ref := unkeyedLiveRef(t, playRef{Title: "  other CHANNEL ", TVGID: "x.1", Source: displaySource(liveTestFile(t))})
+	_ = runAgentCmd(t, playCmd, "--ref", ref)
+	if played != "http://example.invalid/other.m3u8" {
+		t.Fatalf("played %q, want the channel the ref names", played)
+	}
+}
+
+func TestPlayKeylessLiveRefWithoutATitleIsRejectedAsMalformed(t *testing.T) {
+	blockRefKey(t)
+	usePlaylist(t, sameIDOtherTitle)
+	var played string
+	stubLivePlayer(t, &played)
+
+	ref := unkeyedLiveRef(t, playRef{TVGID: "x.1", Source: displaySource(liveTestFile(t))})
+	assertExit(t, runAgentCmdErr(t, playCmd, "--ref", ref), exitUsage)
+	if played != "" {
+		t.Fatalf("played %q for a ref with no title", played)
+	}
+}
+
+func TestPlayKeyedLiveRefStillMatchesARenamedChannel(t *testing.T) {
+	useTempRefKey(t)
+	ref := refFromPlaylist(t, "#EXTM3U\n#EXTINF:-1 tvg-id=\"x.1\",Intended Channel\nhttp://example.invalid/other.m3u8\n", "Intended Channel")
+	if decoded, err := decodeRef(ref); err != nil || decoded.SrcKey == "" {
+		t.Fatalf("fixture is broken: want a keyed ref, got %+v (%v)", decoded, err)
+	}
+	usePlaylist(t, sameIDOtherTitle)
+	var played string
+	stubLivePlayer(t, &played)
+
+	_ = runAgentCmd(t, playCmd, "--ref", ref)
+	if played != "http://example.invalid/other.m3u8" {
+		t.Fatalf("played %q, want the renamed channel a keyed ref still identifies", played)
+	}
+}
