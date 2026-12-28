@@ -836,3 +836,35 @@ func TestPublicOnlyDialReachesTheOtherFamilyBeforeAThirdStalledAddress(t *testin
 		t.Fatalf("peak in-flight dials = %d, want <= 2", got)
 	}
 }
+
+func TestPublicOnlyDialLetsTheLastAddressUseTheWholeDeadline(t *testing.T) {
+	const attempt = 100 * time.Millisecond
+	conn, _ := net.Pipe()
+	t.Cleanup(func() { conn.Close() })
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "93.184.216.1:80" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		select {
+		case <-time.After(3 * attempt):
+			return conn, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	g := &publicOnlyDialer{
+		resolver:       fakeResolver{"last.example": {"93.184.216.1", "93.184.216.2"}},
+		dial:           dial,
+		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout:    5 * time.Second,
+		attemptTimeout: attempt,
+	}
+	got, err := g.dialContext(context.Background(), "tcp", "last.example:80")
+	if err != nil {
+		t.Fatalf("the last address connecting after %v was cut off: %v", 3*attempt, err)
+	}
+	if got != conn {
+		t.Fatal("dial returned a different connection than the last address's")
+	}
+}
