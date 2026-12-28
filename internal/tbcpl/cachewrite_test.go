@@ -225,3 +225,76 @@ func TestLoadDoesNotWarnWhenTheCacheDirectoryCannotBeWritten(t *testing.T) {
 		t.Fatalf("waited %d times and warned %q for a cache directory that cannot exist", waits, warn.lines)
 	}
 }
+
+func cacheMode(t *testing.T, cache string) os.FileMode {
+	t.Helper()
+	info, err := os.Lstat(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("cache is %v, want a regular file", info.Mode())
+	}
+	return info.Mode().Perm()
+}
+
+func TestLoadKeepsTheModeOfAnExistingCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not kept on Windows")
+	}
+	for _, mode := range []os.FileMode{0o600, 0o640, 0o644} {
+		t.Run(mode.String(), func(t *testing.T) {
+			useBases(t, serve(t, "", altJSON))
+			cache := writeAgedCache(t, sampleJSON, 2*time.Hour)
+			if err := os.Chmod(cache, mode); err != nil {
+				t.Fatal(err)
+			}
+			NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+			if got, _ := os.ReadFile(cache); string(got) != altJSON {
+				t.Fatalf("cache = %q, want the refreshed list", got)
+			}
+			if got := cacheMode(t, cache); got != mode {
+				t.Fatalf("cache mode = %v after a refresh, want %v kept", got, mode)
+			}
+		})
+	}
+}
+
+func TestLoadCreatesANewCacheReadableByItsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not kept on Windows")
+	}
+	useBases(t, serve(t, "", altJSON))
+	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
+	NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if got := cacheMode(t, cache); got != 0o600 {
+		t.Fatalf("new cache mode = %v, want 0600", got)
+	}
+}
+
+func TestLoadReplacesASymlinkAtTheCachePathWithAnOwnerOnlyFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	useBases(t, serve(t, "", altJSON))
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := os.WriteFile(target, []byte(sampleJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(target, old, old); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(dir, "tbcpl-cache.json")
+	if err := os.Symlink(target, cache); err != nil {
+		t.Fatal(err)
+	}
+	NewClient(cache, time.Hour, nil, nil).Load(context.Background(), "")
+	if got := cacheMode(t, cache); got != 0o600 {
+		t.Fatalf("cache mode = %v, want 0600 rather than the link target's mode", got)
+	}
+	if got, _ := os.ReadFile(target); string(got) != sampleJSON {
+		t.Fatalf("the link's target was rewritten: %q", got)
+	}
+}
