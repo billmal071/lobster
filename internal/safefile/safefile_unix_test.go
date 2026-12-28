@@ -1500,3 +1500,24 @@ func TestCommitSucceedsWithoutAChmodWhenTheModeIsAlreadyFinal(t *testing.T) {
 	}
 	assertMode(t, dest, 0o644)
 }
+
+func TestTruncateLeavesAFileThatIsNoLongerAtTheStagesName(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "out.mkv")
+	writeFile(t, dest+".part", "published by another worker")
+	s, _, err := ResumeAs(dest, ".part", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if err := os.Rename(dest+".part", dest); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Truncate(); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Truncate = %v, want ErrChanged", err)
+	}
+	if got := readFile(t, dest); got != "published by another worker" {
+		t.Fatalf("file = %q, want it untouched", got)
+	}
+}

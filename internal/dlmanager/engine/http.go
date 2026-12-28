@@ -34,7 +34,7 @@ func (e *HTTPEngine) Resume(ctx context.Context, streamURL, outputPath string, h
 	return e.download(ctx, streamURL, outputPath, hdr, progressFn, true)
 }
 
-// download writes the stream to outputPath+".part" through one open handle and renames it over outputPath on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), each attempt continuing from the bytes already in the .part, and leaves the .part in place when it fails.
+// download writes the stream to outputPath+".part" through one open handle and renames it over outputPath on success. It retries with exponential backoff up to MaxRetries attempts (three when unset), each attempt continuing from the bytes already in the .part, and leaves the .part in place when it fails. It stops without retrying when the .part name no longer names the file it holds.
 func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, resume bool) error {
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return fmt.Errorf("creating directory: %w", err)
@@ -79,6 +79,9 @@ func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if errors.Is(lastErr, safefile.ErrChanged) {
+			return lastErr
+		}
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
@@ -90,9 +93,15 @@ var commitPart = (*safefile.Stage).Commit
 // fromStart is set, and appends the body to part. A response with the whole
 // file restarts part from the beginning; partial content is refused when no
 // range was asked for or when its Content-Range is malformed or starts at
-// another byte, and a body that ends before the total it declares is an error;
-// part is not changed before a response is accepted, which accepted reports.
+// another byte, and a body that ends before the total it declares is an error.
+// It returns ErrChanged, writing nothing, when the part's name no longer
+// names the open file, as after another worker published it: that is checked
+// before the request and again before a response is written. Part is not
+// changed before a response is accepted, which accepted reports.
 func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.Stage, hdr Headers, progressFn ProgressFunc, fromStart bool) (accepted bool, err error) {
+	if err := part.Verify(); err != nil {
+		return false, fmt.Errorf("checking part file: %w", err)
+	}
 	f := part.File()
 	offset, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
@@ -135,6 +144,9 @@ func (e *HTTPEngine) doRequest(ctx context.Context, url string, part *safefile.S
 				return false, fmt.Errorf("partial content %q is not a byte range starting at byte %d", cr, offset)
 			}
 			declaredTotal = total
+		}
+		if err := part.Verify(); err != nil {
+			return false, fmt.Errorf("checking part file: %w", err)
 		}
 	default:
 		return false, fmt.Errorf("unexpected status %d", resp.StatusCode)

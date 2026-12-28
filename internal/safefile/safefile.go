@@ -435,8 +435,13 @@ func Open(name string) (*os.File, error) {
 // File returns the stage's open file. ChildPath may close it.
 func (s *Stage) File() *os.File { return s.f }
 
-// Truncate empties the stage and moves its write position to the start.
+// Truncate empties the stage and moves its write position to the start. It
+// returns ErrChanged, changing nothing, when the stage's name no longer
+// names its file: another holder of the same file may have published it.
 func (s *Stage) Truncate() error {
+	if err := s.Verify(); err != nil {
+		return err
+	}
 	if err := s.f.Truncate(0); err != nil {
 		return err
 	}

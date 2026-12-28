@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"lobster/internal/safefile"
 	"lobster/internal/safefile/devfdtest"
 )
 
@@ -461,4 +463,120 @@ func TestHLSDirectConcatKeepsThePreviousOutputWhenCancelled(t *testing.T) {
 	}
 	assertPrevious(t, out)
 	assertNoStage(t, filepath.Dir(out))
+}
+
+// overlapServer answers /full with full at once. A request for /held waits
+// until release is closed, after reporting itself on arrived, and is then
+// answered by late; held counts those requests.
+type overlapServer struct {
+	*httptest.Server
+	arrived chan struct{}
+	release chan struct{}
+	held    atomic.Int32
+}
+
+func newOverlapServer(t *testing.T, full []byte, late func(n int32, w http.ResponseWriter, r *http.Request)) *overlapServer {
+	t.Helper()
+	o := &overlapServer{arrived: make(chan struct{}, 8), release: make(chan struct{})}
+	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/full" {
+			w.Write(full)
+			return
+		}
+		n := o.held.Add(1)
+		o.arrived <- struct{}{}
+		<-o.release
+		late(n, w, r)
+	}))
+	t.Cleanup(o.Close)
+	return o
+}
+
+// publishWhileAnotherWorkerHoldsThePart starts a Resume that opens the .part
+// and waits on its request, lets a second worker download and publish the
+// same output, then lets the first request be answered. It returns the
+// first worker's error.
+func publishWhileAnotherWorkerHoldsThePart(t *testing.T, o *overlapServer, out string) error {
+	t.Helper()
+	if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := &HTTPEngine{Client: o.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
+	done := make(chan error, 1)
+	go func() { done <- e.Resume(context.Background(), o.URL+"/held", out, Headers{}, nil) }()
+	<-o.arrived
+	if err := e.Download(context.Background(), o.URL+"/full", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(o.release)
+	return <-done
+}
+
+func assertPublishedFileUntouched(t *testing.T, out string, full []byte, err error) {
+	t.Helper()
+	if !errors.Is(err, safefile.ErrChanged) {
+		t.Errorf("the worker that held the part returned %v, want ErrChanged", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "attempts") {
+		t.Errorf("error = %v, want it returned without retrying", err)
+	}
+	got, readErr := os.ReadFile(out)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(got, full) {
+		t.Fatalf("published file has %d bytes %q..., want its %d bytes untouched", len(got), got[:min(len(got), 20)], len(full))
+	}
+}
+
+func TestHTTPWorkerDoesNotTruncateAFileAnotherWorkerPublished(t *testing.T) {
+	full := bytes.Repeat([]byte("v"), 8000)
+	o := newOverlapServer(t, full, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("short"))
+	})
+	out := filepath.Join(t.TempDir(), "out.mkv")
+
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+
+	assertPublishedFileUntouched(t, out, full, err)
+	if n := o.held.Load(); n != 1 {
+		t.Fatalf("%d requests from the worker that held the part, want 1", n)
+	}
+}
+
+func TestHTTPWorkerDoesNotAppendToAFileAnotherWorkerPublished(t *testing.T) {
+	full := bytes.Repeat([]byte("v"), 8000)
+	o := newOverlapServer(t, full, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes 10-13/14")
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write([]byte("tail"))
+	})
+	out := filepath.Join(t.TempDir(), "out.mkv")
+
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+
+	assertPublishedFileUntouched(t, out, full, err)
+	if n := o.held.Load(); n != 1 {
+		t.Fatalf("%d requests from the worker that held the part, want 1", n)
+	}
+}
+
+func TestHTTPWorkerDoesNotRetryIntoAFileAnotherWorkerPublished(t *testing.T) {
+	full := bytes.Repeat([]byte("v"), 8000)
+	o := newOverlapServer(t, full, func(n int32, w http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write([]byte("tail"))
+	})
+	out := filepath.Join(t.TempDir(), "out.mkv")
+
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+
+	assertPublishedFileUntouched(t, out, full, err)
+	if n := o.held.Load(); n != 1 {
+		t.Fatalf("%d requests from the worker that held the part, want 1: the retry must not ask for more of a file that is published", n)
+	}
 }
