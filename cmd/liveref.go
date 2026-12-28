@@ -46,6 +46,8 @@ func signalDetachPlaybackMode(browser bool) error {
 
 const staleLiveRefFormat = "%q is an outdated live ref that does not identify its playlist; run 'lobster channels --search <name>' (or --category <name>) to get a fresh ref"
 
+const liveNotConfiguredMessage = "no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed"
+
 // playLiveRef plays a live channel ref.
 //
 // It never enters resolveAndPlay. That path re-searches by title on every
@@ -87,13 +89,9 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 	}
 	// The sources are discovered before the --detach fork. Discovering them
 	// is cheap beside loading them (config, plus a TBCPL catalog fetch that
-	// is usually a warm cache read), and doing it late is wrong: with no live
-	// sources configured, forking first would have the child exit 1 with
-	// not_configured, the parent's liveness wait see it die immediately, and
-	// playDetached report exit 3 (providers_failed) naming a log file —
-	// contradicting the documented contract (README.md,
-	// skills/lobster-play/SKILL.md) that not_configured at exit 1 means "tell
-	// the user to configure a source", not "retry later". Mirrors the same
+	// is usually a warm cache read), and doing it late is wasteful: with no live
+	// sources configured, forking first would spend a child process and the
+	// parent's liveness wait to report the same not_configured. Mirrors the same
 	// ordering in cmd/play.go for the non-live path (the base/season-episode
 	// checks before its own --detach dispatch).
 	//
@@ -106,8 +104,11 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 
 	sources := agentLiveSources(ctx)
 	if len(sources) == 0 {
-		return emitErrDetail("not_configured", exitUsage, warningsDetail(tbcplOutageWarnings()),
-			"no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed")
+		exit := exitUsage
+		if flagSupervised {
+			exit = exitLiveNotConfigured
+		}
+		return emitErrDetail("not_configured", exit, warningsDetail(tbcplOutageWarnings()), "%s", liveNotConfiguredMessage)
 	}
 
 	// Fork before loading any playlist. supervisorArgs forwards only the ref

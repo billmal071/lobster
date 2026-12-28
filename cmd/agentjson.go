@@ -29,6 +29,8 @@ const (
 	exitBrowserHandoff = 70
 	// exitStaleLiveRef is a supervised child's bad_ref refusal of an unkeyed live ref; playDetached reports it as exitUsage.
 	exitStaleLiveRef = 71
+	// exitLiveNotConfigured is a supervised child's not_configured refusal of a live ref; playDetached reports it as exitUsage.
+	exitLiveNotConfigured = 72
 )
 
 // agentOut is where JSON payloads go. A package var so tests can capture them

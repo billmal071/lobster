@@ -327,8 +327,9 @@ Tell the user rather than treating a missing channel as absent. `play --ref`
 on a live ref carries the same entry in `error.warnings` on `not_configured`
 and `no_results`; the exit-code table above says what each means when it
 does. With `--detach`, the exit 3 or 4 error for a background process that
-died at once carries it too, and so does a `started` or `pending` result (top
-level): the channel may have been dropped with the list, so check the log
+died at once carries it too (as does `not_configured`, exit 1, when that
+process finds no live source itself), and so does a `started` or `pending`
+result (top level): the channel may have been dropped with the list, so check the log
 before calling the channel gone. With `--detach` the entry reflects the list
 as the command you ran read it; the background process reads the list again,
 and a warning from that read goes only to the log.

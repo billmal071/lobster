@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -197,4 +198,27 @@ func TestPlayLiveRefNotConfiguredHasNoWarningWithAFreshTBCPLList(t *testing.T) {
 	if w, ok := e["warnings"]; ok {
 		t.Fatalf("warnings = %v, want none", w)
 	}
+}
+
+func TestSupervisedPlayWithNoLiveSourceExitsWithTheNotConfiguredStatus(t *testing.T) {
+	useSources(t)
+	err := runAgentCmdErr(t, playCmd, "--ref", liveRefFor(t, "", "No Such Channel", "gone.m3u"), "--supervised")
+	assertExit(t, err, exitLiveNotConfigured)
+	assertErrCode(t, "not_configured")
+}
+
+func TestPlayLiveRefDetachedReportsTheChildsNotConfiguredAsNotConfigured(t *testing.T) {
+	seedTBCPLCatalog(t, nil, droppedCatalog())
+	exitingSupervisor(t, strconv.Itoa(exitLiveNotConfigured))
+	r := runCLIWithConfig(t, configuredPlaylistTOML(t),
+		"play", "--ref", liveRefFor(t, "", "No Such Channel", "gone.m3u"), "--detach")
+	assertExit(t, r.err, exitUsage)
+	e, _ := decodeEnvelope(t, r)["error"].(map[string]any)
+	if e["code"] != "not_configured" {
+		t.Fatalf("error = %v, want not_configured", e)
+	}
+	if msg, _ := e["message"].(string); !strings.Contains(msg, "no live TV sources configured") {
+		t.Fatalf("message = %q", msg)
+	}
+	assertOutageWarning(t, e)
 }
