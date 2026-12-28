@@ -18,6 +18,7 @@ const (
 	publicDialTimeout      = 30 * time.Second
 	publicFallbackDelay    = 300 * time.Millisecond
 	publicMaxParallelDials = 2
+	publicAttemptTimeout   = 5 * time.Second
 )
 
 type publicOnlyDialer struct {
@@ -27,15 +28,18 @@ type publicOnlyDialer struct {
 	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
 	proxyFor    func(*http.Request) (*url.URL, error)
 	dialTimeout time.Duration
+	// attemptTimeout bounds one address's dial while later addresses remain; zero means no per-attempt bound.
+	attemptTimeout time.Duration
 }
 
 func newPublicOnlyDialer() *publicOnlyDialer {
 	d := &net.Dialer{KeepAlive: 30 * time.Second}
 	return &publicOnlyDialer{
-		resolver:    net.DefaultResolver,
-		dial:        d.DialContext,
-		proxyFor:    http.ProxyFromEnvironment,
-		dialTimeout: publicDialTimeout,
+		resolver:       net.DefaultResolver,
+		dial:           d.DialContext,
+		proxyFor:       http.ProxyFromEnvironment,
+		dialTimeout:    publicDialTimeout,
+		attemptTimeout: publicAttemptTimeout,
 	}
 }
 
@@ -111,8 +115,13 @@ func (g *publicOnlyDialer) dialContext(ctx context.Context, network, addr string
 		idx, addr := next, net.JoinHostPort(ips[next].String(), port)
 		next++
 		pending++
+		attemptCtx, cancelAttempt := ctx, context.CancelFunc(func() {})
+		if g.attemptTimeout > 0 && next < len(ips) {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, g.attemptTimeout)
+		}
 		go func() {
-			conn, err := g.dial(ctx, network, addr)
+			defer cancelAttempt()
+			conn, err := g.dial(attemptCtx, network, addr)
 			results <- result{idx, conn, err}
 		}()
 	}

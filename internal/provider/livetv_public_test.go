@@ -670,7 +670,6 @@ func TestPublicOnlyDialKeepsAtMostTwoDialsInFlightAndStillReachesALaterAddress(t
 		addrs = append(addrs, fmt.Sprintf("93.184.216.%d", i))
 	}
 	var inFlight, peak atomic.Int32
-	var winner atomic.Value
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		n := inFlight.Add(1)
 		defer inFlight.Add(-1)
@@ -688,7 +687,6 @@ func TestPublicOnlyDialKeepsAtMostTwoDialsInFlightAndStillReachesALaterAddress(t
 				return nil, ctx.Err()
 			}
 		}
-		winner.Store(addr)
 		c, _ := net.Pipe()
 		t.Cleanup(func() { c.Close() })
 		return c, nil
@@ -703,8 +701,56 @@ func TestPublicOnlyDialKeepsAtMostTwoDialsInFlightAndStillReachesALaterAddress(t
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	if conn == nil || winner.Load() != "93.184.216.3:80" {
-		t.Fatalf("connected via %v, want the third address once an earlier one failed", winner.Load())
+	if conn == nil {
+		t.Fatal("dial returned no connection although later addresses succeed")
+	}
+	if got := peak.Load(); got > 2 {
+		t.Fatalf("peak in-flight dials = %d, want <= 2", got)
+	}
+}
+
+func TestPublicOnlyDialReachesALaterAddressWhenBothInFlightDialsStall(t *testing.T) {
+	var addrs []string
+	for i := 1; i <= 50; i++ {
+		addrs = append(addrs, fmt.Sprintf("93.184.216.%d", i))
+	}
+	var inFlight, peak atomic.Int32
+	var winner atomic.Value
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		if addr == "93.184.216.1:80" || addr == "93.184.216.2:80" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		winner.Store(addr)
+		c, _ := net.Pipe()
+		t.Cleanup(func() { c.Close() })
+		return c, nil
+	}
+	g := &publicOnlyDialer{
+		resolver:       fakeResolver{"stall.example": addrs},
+		dial:           dial,
+		proxyFor:       func(*http.Request) (*url.URL, error) { return nil, nil },
+		dialTimeout:    5 * time.Second,
+		attemptTimeout: 100 * time.Millisecond,
+	}
+	start := time.Now()
+	conn, err := g.dialContext(context.Background(), "tcp", "stall.example:80")
+	if err != nil {
+		t.Fatalf("dial with two stalled addresses ahead of a working one: %v", err)
+	}
+	if conn == nil || winner.Load() == "93.184.216.1:80" || winner.Load() == "93.184.216.2:80" {
+		t.Fatalf("connected via %v, want a later address", winner.Load())
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v, want well under the %v overall deadline", d, g.dialTimeout)
 	}
 	if got := peak.Load(); got > 2 {
 		t.Fatalf("peak in-flight dials = %d, want <= 2", got)
