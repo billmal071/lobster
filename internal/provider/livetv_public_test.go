@@ -993,3 +993,62 @@ func TestLiveSourceKeyKeepsThePortOfANonASCIIHost(t *testing.T) {
 		t.Fatalf("keys %q and %q differ for the same host and port", got, want)
 	}
 }
+
+func TestLiveSourceKeyEqualityImpliesTheSameTransmittedHost(t *testing.T) {
+	received := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Host
+		_, _ = w.Write([]byte("#EXTM3U\n"))
+	}))
+	defer srv.Close()
+	client := &http.Client{Transport: &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	}}
+	p := &LiveTV{}
+	hostFor := func(src string) string {
+		if _, err := p.httpGet(context.Background(), client, src); err != nil {
+			t.Fatalf("httpGet(%q): %v", src, err)
+		}
+		return <-received
+	}
+	pairs := []struct {
+		a, b string
+		same bool
+	}{
+		{"http://ｅxample.com/list.m3u", "http://example.com/list.m3u", true},
+		{"http://MÜNCHEN.example/list.m3u", "http://münchen.example/list.m3u", true},
+		{"http://İ.example/list.m3u", "http://i.example/list.m3u", false},
+		{"http://LAN.example/list.m3u", "http://lan.example/list.m3u", true},
+	}
+	for _, c := range pairs {
+		sameKey := LiveSourceKey(c.a) == LiveSourceKey(c.b)
+		if sameKey != c.same {
+			t.Errorf("key equality of %q and %q = %v, want %v", c.a, c.b, sameKey, c.same)
+		}
+		ha, hb := hostFor(c.a), hostFor(c.b)
+		if sameKey && !strings.EqualFold(ha, hb) {
+			t.Errorf("%q and %q share a key but send Host %q and %q", c.a, c.b, ha, hb)
+		}
+		if !c.same && strings.EqualFold(ha, hb) {
+			t.Errorf("%q and %q are distinct hosts but both send Host %q", c.a, c.b, ha)
+		}
+	}
+}
+
+func TestLiveSourceKeyKeepsTheCaseOfAnIPv6Zone(t *testing.T) {
+	a, b := "http://[fe80::1%25ethA]/x.m3u", "http://[fe80::1%25etha]/x.m3u"
+	if LiveSourceKey(a) == LiveSourceKey(b) {
+		t.Fatalf("zones ethA and etha share the key %q", LiveSourceKey(a))
+	}
+	if LiveSourceKey("http://[FE80::1%25ethA]/x.m3u") != LiveSourceKey(a) {
+		t.Fatal("the address part must still fold case")
+	}
+	p := NewLiveTVWithConfigured([]string{a}, []string{a})
+	if p.configured[LiveSourceKey(b)] {
+		t.Fatal("a source differing only in zone case counts as configured, so it would skip the public-address check")
+	}
+}

@@ -84,8 +84,24 @@ func LiveSourceKey(src string) string {
 			u.Host = net.JoinHostPort(ascii, port)
 		}
 	}
-	u.Host = strings.ToLower(u.Host)
+	u.Host = lowerHostKeepZone(u.Host)
 	return u.String()
+}
+
+func joinHostPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// lowerHostKeepZone lower-cases an authority except an IPv6 zone, which
+// names an interface and is case-sensitive.
+func lowerHostKeepZone(host string) string {
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		return strings.ToLower(host[:i]) + host[i:]
+	}
+	return strings.ToLower(host)
 }
 
 func isASCII(s string) bool {
@@ -278,6 +294,12 @@ func (p *LiveTV) httpGet(ctx context.Context, c httpDoer, src string) ([]byte, e
 			return nil, fmt.Errorf("livetv: building request for %s failed: malformed URL", safe)
 		}
 		return nil, fmt.Errorf("livetv: building request for %s failed: %w", safe, httputil.CauseWithoutURL(err))
+	}
+	if host := req.URL.Hostname(); host != "" && !isASCII(host) {
+		if ascii, err := asciiHost(host); err == nil {
+			req.URL.Host = joinHostPort(ascii, req.URL.Port())
+			req.Host = req.URL.Host
+		}
 	}
 	req.Header.Set("User-Agent", liveTVUA)
 	resp, err := c.Do(req)
