@@ -1052,3 +1052,68 @@ func TestLiveSourceKeyKeepsTheCaseOfAnIPv6Zone(t *testing.T) {
 		t.Fatal("a source differing only in zone case counts as configured, so it would skip the public-address check")
 	}
 }
+
+func TestProxiedRequestsCarryTheHostThatWasChecked(t *testing.T) {
+	type seen struct{ target, host string }
+	cases := []struct {
+		name       string
+		url        string
+		wantTarget string
+		wantHost   string
+	}{
+		{"fullwidth host", "http://ｅxample.com/list.m3u", "http://example.com/list.m3u", "example.com"},
+		{"ported fullwidth host", "http://ｅxample.com:8080/list.m3u?a=B", "http://example.com:8080/list.m3u?a=B", "example.com:8080"},
+		{"ascii host unchanged", "http://pub.example/list.m3u", "http://pub.example/list.m3u", "pub.example"},
+		{"upper-case ascii host unchanged", "http://PUB.example:81/List.m3u", "http://PUB.example:81/List.m3u", "PUB.example:81"},
+		{"ipv6 literal unchanged", "http://[2606:2800:220:1:248:1893:25c8:1946]/l.m3u", "http://[2606:2800:220:1:248:1893:25c8:1946]/l.m3u", "[2606:2800:220:1:248:1893:25c8:1946]"},
+	}
+	res := fakeResolver{
+		"example.com": {"93.184.216.34"},
+		"pub.example": {"93.184.216.34"},
+		"PUB.example": {"93.184.216.34"},
+	}
+	proxy := func(*http.Request) (*url.URL, error) { return url.Parse("http://proxy.example:3128") }
+	for _, tc := range cases {
+		var got []seen
+		var mu sync.Mutex
+		c, _ := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			got = append(got, seen{r.RequestURI, r.Host})
+			mu.Unlock()
+			_, _ = w.Write([]byte(publicTestPlaylist))
+		}), res, proxy)
+		resp, err := c.Get(tc.url)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		resp.Body.Close()
+		if len(got) != 1 || got[0].target != tc.wantTarget || got[0].host != tc.wantHost {
+			t.Errorf("%s: proxy saw %+v, want target %q host %q", tc.name, got, tc.wantTarget, tc.wantHost)
+		}
+	}
+}
+
+func TestProxiedRedirectToANonASCIIHostCarriesTheCheckedHost(t *testing.T) {
+	var targets []string
+	var mu sync.Mutex
+	c, _ := newGuardedTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		targets = append(targets, r.RequestURI)
+		mu.Unlock()
+		if strings.Contains(r.RequestURI, "pub.example") {
+			http.Redirect(w, r, "http://ｅxample.com/b.m3u", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	}), fakeResolver{"example.com": {"93.184.216.34"}, "pub.example": {"93.184.216.34"}},
+		func(*http.Request) (*url.URL, error) { return url.Parse("http://proxy.example:3128") })
+	resp, err := c.Get("http://pub.example/a.m3u")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	resp.Body.Close()
+	want := []string{"http://pub.example/a.m3u", "http://example.com/b.m3u"}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("proxy saw %v, want %v", targets, want)
+	}
+}

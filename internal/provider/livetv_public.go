@@ -65,6 +65,11 @@ func (t *publicOnlyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if _, err := t.guard.publicIPs(req.Context(), host); err != nil {
 		return nil, err
 	}
+	if host != req.URL.Hostname() {
+		req = req.Clone(req.Context())
+		req.URL.Host = joinHostPort(host, req.URL.Port())
+		req.Host = req.URL.Host
+	}
 	return t.proxied.RoundTrip(req)
 }
 
