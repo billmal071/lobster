@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"lobster/internal/httputil"
 	"lobster/internal/media"
@@ -59,7 +61,10 @@ func NewLiveTVWithConfigured(sources, configured []string) *LiveTV {
 }
 
 // LiveSourceKey is the identity of a live-TV source: an http(s) URL with its
-// scheme and host lower-cased, anything else unchanged.
+// scheme and host lower-cased, anything else unchanged. A non-ASCII host is
+// first mapped through IDNA, as the transport does before dialing, so two
+// spellings share a key only when they reach the same host; a host that does
+// not map keeps its exact spelling.
 func LiveSourceKey(src string) string {
 	if !isHTTPSource(src) {
 		return src
@@ -68,8 +73,27 @@ func LiveSourceKey(src string) string {
 	if err != nil {
 		return src
 	}
+	if host := u.Hostname(); host != "" && !isASCII(host) {
+		ascii, err := asciiHost(host)
+		if err != nil {
+			return src
+		}
+		u.Host = ascii
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort(ascii, port)
+		}
+	}
 	u.Host = strings.ToLower(u.Host)
 	return u.String()
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func isHTTPSource(src string) bool {

@@ -950,3 +950,37 @@ func TestPublicOnlyDialDoesNotSpinWhileBothDialSlotsAreOccupied(t *testing.T) {
 		t.Fatalf("dial loop ran %d passes while two stalled dials held both slots, want a handful", n)
 	}
 }
+
+func TestLiveSourceKeyFollowsTheHostTheTransportDials(t *testing.T) {
+	asciiHostOf := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		h, err := asciiHost(u.Hostname())
+		if err != nil {
+			t.Fatalf("asciiHost(%q): %v", u.Hostname(), err)
+		}
+		return strings.ToLower(h)
+	}
+	pairs := [][2]string{
+		{"https://İ.example/list.m3u", "https://i.example/list.m3u"},
+		{"https://straße.example/list.m3u", "https://strasse.example/list.m3u"},
+		{"https://ｅxample.com/list.m3u", "https://example.com/list.m3u"},
+		{"https://MÜNCHEN.example/list.m3u", "https://münchen.example/list.m3u"},
+		{"https://LAN.example:8080/list.m3u", "https://lan.example:8080/list.m3u"},
+		{"https://lan.example./list.m3u", "https://lan.example/list.m3u"},
+	}
+	for _, p := range pairs {
+		same := asciiHostOf(p[0]) == asciiHostOf(p[1])
+		if got := LiveSourceKey(p[0]) == LiveSourceKey(p[1]); got != same {
+			t.Errorf("LiveSourceKey(%q) == LiveSourceKey(%q) is %v, but the hosts the transport dials are equal: %v", p[0], p[1], got, same)
+		}
+	}
+	if LiveSourceKey("https://LAN.example/List.M3U?A=b") != "https://lan.example/List.M3U?A=b" {
+		t.Errorf("ASCII host key changed: %q", LiveSourceKey("https://LAN.example/List.M3U?A=b"))
+	}
+	if a, b := LiveSourceKey("https://lan.example/a.m3u"), LiveSourceKey("https://lan.example/A.m3u"); a == b {
+		t.Error("path case must stay part of the key")
+	}
+}

@@ -209,3 +209,15 @@ func TestMergeLiveSourcesRecordsEachDroppedSpellingOnceInCatalogOrder(t *testing
 		t.Fatalf("aliases = %v, want %v", aliases, want)
 	}
 }
+
+func TestMergeLiveSourcesKeepsACatalogHostThatOnlyLowercasesToAConfiguredOne(t *testing.T) {
+	configured := "https://İ.example/list.m3u"
+	catalog := "https://i.example/list.m3u"
+	merged, aliases := mergeLiveSources([]string{configured}, []string{catalog})
+	if want := []string{configured, catalog}; !reflect.DeepEqual(merged, want) {
+		t.Fatalf("merged = %v, want both: the transport dials different hosts for them", merged)
+	}
+	if len(aliases) != 0 {
+		t.Fatalf("aliases = %v, want none", aliases)
+	}
+}
