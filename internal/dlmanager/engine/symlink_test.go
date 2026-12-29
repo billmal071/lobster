@@ -622,3 +622,34 @@ func TestHTTPDownloadIsDoneWhenOnlyTheFinalModeCouldNotBeSet(t *testing.T) {
 	}
 	assertOutput(t, out, "0123456789tail")
 }
+
+func TestHTTPDownloadCancelledAtItsLastProgressReportKeepsThePreviousOutput(t *testing.T) {
+	data := []byte("0123456789abcdef")
+	srv := rangeServer(data)
+	defer srv.Close()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.mkv")
+	if err := os.WriteFile(out, []byte("previous"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	progress := func(done, _ int64) {
+		if done == int64(len(data)) {
+			cancel()
+		}
+	}
+
+	e := &HTTPEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	if err := e.Download(ctx, srv.URL, out, Headers{}, progress); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Download = %v, want the cancellation", err)
+	}
+	assertOutput(t, out, "previous")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("directory holds %d entries, want only the previous output", len(entries))
+	}
+}
