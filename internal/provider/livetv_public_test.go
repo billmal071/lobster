@@ -984,3 +984,12 @@ func TestLiveSourceKeyFollowsTheHostTheTransportDials(t *testing.T) {
 		t.Error("path case must stay part of the key")
 	}
 }
+
+func TestLiveSourceKeyKeepsThePortOfANonASCIIHost(t *testing.T) {
+	if a, b := LiveSourceKey("https://İ.example:8080/l.m3u"), LiveSourceKey("https://İ.example:9090/l.m3u"); a == b {
+		t.Fatalf("different ports share the key %q", a)
+	}
+	if got, want := LiveSourceKey("https://MÜNCHEN.example:8080/l.m3u"), LiveSourceKey("https://münchen.example:8080/l.m3u"); got != want {
+		t.Fatalf("keys %q and %q differ for the same host and port", got, want)
+	}
+}

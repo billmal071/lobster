@@ -78,8 +78,9 @@ func LiveSourceKey(src string) string {
 		if err != nil {
 			return src
 		}
+		port := u.Port()
 		u.Host = ascii
-		if port := u.Port(); port != "" {
+		if port != "" {
 			u.Host = net.JoinHostPort(ascii, port)
 		}
 	}
