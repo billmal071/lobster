@@ -647,3 +647,49 @@ func TestHTTPResumePublishesAWriteOnlyPartAtItsOwnMode(t *testing.T) {
 	}
 	assertOutput(t, out, string(data))
 }
+
+// A mux command that writes its output and exits with success while a child
+// of it keeps the output pipe open until the release file appears.
+const muxThatExitsBeforeItsOutputCloses = `#!/bin/sh
+for a; do out=$a; done
+printf muxed > "$out"
+(
+	while kill -0 $$ 2>/dev/null; do sleep 0.01; done
+	: > "$FAKE_EXITED"
+	while [ ! -e "$FAKE_RELEASE" ]; do sleep 0.01; done
+) &
+exit 0
+`
+
+func TestHLSMuxKeepsThePreviousOutputWhenCancelledAfterFFmpegSucceeded(t *testing.T) {
+	replaceFFmpeg(t, muxThatExitsBeforeItsOutputCloses)
+	marks := t.TempDir()
+	exited, release := filepath.Join(marks, "exited"), filepath.Join(marks, "release")
+	t.Setenv("FAKE_EXITED", exited)
+	t.Setenv("FAKE_RELEASE", release)
+	partsDir, out := muxInputs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(exited); err == nil {
+				break
+			}
+		}
+		cancel()
+		os.WriteFile(release, nil, 0o644)
+	}()
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(ctx, partsDir, out, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("mux = %v, want the cancellation", err)
+	}
+	assertPrevious(t, out)
+	entries, err := os.ReadDir(filepath.Dir(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("directory holds %d entries, want only the output and its parts directory", len(entries))
+	}
+}

@@ -340,7 +340,7 @@ func (e *HLSEngine) muxSegments(ctx context.Context, partsDir, outputPath string
 	return e.concatDirect(ctx, partsDir, outputPath, totalSegments)
 }
 
-// muxWithFFmpeg uses ffmpeg to concatenate segments and optionally embed subtitles. ffmpeg writes a stage that replaces outputPath only once ffmpeg has succeeded.
+// muxWithFFmpeg uses ffmpeg to concatenate segments and optionally embed subtitles. ffmpeg writes a stage that replaces outputPath only once ffmpeg has succeeded and ctx is still live.
 func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath string, totalSegments int) error {
 	absOutput, err := filepath.Abs(outputPath)
 	if err != nil {
@@ -388,6 +388,9 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	cmd.Dir = partsDir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg mux: %w\n%s", err, string(output))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := out.Commit(); err != nil {
 		return fmt.Errorf("publishing mux output: %w", err)
