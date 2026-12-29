@@ -670,24 +670,30 @@ func TestHLSMuxKeepsThePreviousOutputWhenCancelledAfterFFmpegSucceeded(t *testin
 	partsDir, out := muxInputs(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	sawExit := make(chan bool, 1)
 	go func() {
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-			if _, err := os.Stat(exited); err == nil {
-				break
-			}
+		seen := false
+		for deadline := time.Now().Add(10 * time.Second); !seen && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			_, err := os.Stat(exited)
+			seen = err == nil
 		}
+		sawExit <- seen
 		cancel()
 		os.WriteFile(release, nil, 0o644)
 	}()
 
 	e := &HLSEngine{SubtitleURL: "sub.srt"}
-	if err := e.muxWithFFmpeg(ctx, partsDir, out, 1); !errors.Is(err, context.Canceled) {
+	err := e.muxWithFFmpeg(ctx, partsDir, out, 1)
+	if !<-sawExit {
+		t.Fatal("the mux command was not seen to exit before the cancel")
+	}
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("mux = %v, want the cancellation", err)
 	}
 	assertPrevious(t, out)
-	entries, err := os.ReadDir(filepath.Dir(out))
-	if err != nil {
-		t.Fatal(err)
+	entries, readErr := os.ReadDir(filepath.Dir(out))
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("directory holds %d entries, want only the output and its parts directory", len(entries))
