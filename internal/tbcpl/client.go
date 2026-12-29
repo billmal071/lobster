@@ -252,8 +252,12 @@ func (cl *Client) replaceCache(dir string, data []byte) error {
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
-	if existing, lerr := os.Lstat(cl.cachePath); err == nil && lerr == nil && existing.Mode().IsRegular() {
-		err = tmp.Chmod(existing.Mode().Perm() | 0o600)
+	mode := os.FileMode(0o600)
+	if existing, lerr := os.Lstat(cl.cachePath); lerr == nil && existing.Mode().IsRegular() {
+		mode |= existing.Mode().Perm()
+	}
+	if err == nil {
+		err = tmp.Chmod(mode)
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
