@@ -1476,3 +1476,54 @@ func TestDownloadTreatsAVideoWhoseFinalModeCouldNotBeSetAsDownloaded(t *testing.
 	assertContent(t, out, "merged")
 	assertOnly(t, dir, "Film.mkv")
 }
+
+func TestDownloadResumesATitleWithAnApostrophe(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	list := filepath.Join(t.TempDir(), "concat-copy")
+	t.Setenv("FAKE_KEEP", list)
+
+	out, err := Download(testStream(), "Schindler's List", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(out) != "Schindler's List.mkv" {
+		t.Fatalf("output = %q, want the apostrophe kept in the name", out)
+	}
+	if n := len(tools.calls(t)); n != 3 {
+		t.Fatalf("ffmpeg ran %d times, want the failed attempt, the remainder and the join", n)
+	}
+	listed, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := filepath.Join(dir, `Schindler'\''s List.mkv`)
+	if want := "file '" + quoted + ".dpart'\nfile '" + quoted + ".rest.dpart'\n"; string(listed) != want {
+		t.Fatalf("concat list = %q, want %q", listed, want)
+	}
+	assertContent(t, out, "merged")
+	assertOnly(t, dir, "Schindler's List.mkv")
+}
+
+func TestDownloadDoesNotJoinATitleWithALineBreak(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	list := filepath.Join(t.TempDir(), "concat-copy")
+	t.Setenv("FAKE_KEEP", list)
+
+	_, err := Download(testStream(), "Two\nLines", dir, "")
+	if err == nil || !strings.Contains(err.Error(), "cannot be written on one line") {
+		t.Fatalf("Download = %v, want the concat list refused", err)
+	}
+	for _, call := range tools.calls(t) {
+		if strings.Contains(strings.Join(call, " "), "concat") {
+			t.Fatalf("ffmpeg was given a concat list: %q", call)
+		}
+	}
+	if _, err := os.Lstat(list); !os.IsNotExist(err) {
+		t.Fatalf("a concat list was written (%v)", err)
+	}
+	assertOnly(t, dir)
+}

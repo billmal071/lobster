@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lobster/internal/concatlist"
 	"lobster/internal/dlmanager/store"
 	"lobster/internal/safefile"
 )
@@ -356,7 +357,11 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	concatPath := filepath.Join(partsDir, "concat.txt")
 	var lines []string
 	for i := 0; i < totalSegments; i++ {
-		lines = append(lines, "file '"+fmt.Sprintf("seg_%05d.ts", i)+"'")
+		line, err := concatlist.Entry(fmt.Sprintf("seg_%05d.ts", i))
+		if err != nil {
+			return fmt.Errorf("writing concat file: %w", err)
+		}
+		lines = append(lines, line)
 	}
 	if err := safefile.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return fmt.Errorf("writing concat file: %w", err)

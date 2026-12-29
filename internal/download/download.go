@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"lobster/internal/concatlist"
 	"lobster/internal/hlsproxy"
 	"lobster/internal/httputil"
 	"lobster/internal/media"
@@ -432,8 +433,15 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error) {
 	concatList := safefile.WorkName(dest, listSuffix)
 	os.Remove(concatList)
-	content := fmt.Sprintf("file '%s'\nfile '%s'\n", first, second)
-	if err := safefile.WriteFile(concatList, []byte(content), 0o644); err != nil {
+	var content strings.Builder
+	for _, input := range []string{first, second} {
+		line, err := concatlist.Entry(input)
+		if err != nil {
+			return nil, fmt.Errorf("writing concat list: %w", err)
+		}
+		content.WriteString(line + "\n")
+	}
+	if err := safefile.WriteFile(concatList, []byte(content.String()), 0o644); err != nil {
 		return nil, fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)
