@@ -112,8 +112,11 @@ func (s *Stage) holdForRollback() error {
 	return nil
 }
 
+// restoreWorkingMode puts the working mode back after a failed rename, only
+// while the stage's name still names its file: one another holder has
+// published keeps the mode it was published with.
 func (s *Stage) restoreWorkingMode() {
-	if s.rollback != nil && s.rollback.Chmod(s.working()) == nil {
+	if s.rollback != nil && s.Verify() == nil && s.rollback.Chmod(s.working()) == nil {
 		s.current = s.working()
 	}
 }

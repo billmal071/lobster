@@ -1589,3 +1589,25 @@ func TestResumePublishesAPartAtTheModeItHadBeforeItWasMadeWritable(t *testing.T)
 		})
 	}
 }
+
+func TestFailedCommitLeavesTheModeOfAPartAnotherHolderPublished(t *testing.T) {
+	withUmask(t, 0o022)
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	writeFile(t, dest, "old")
+	chmod(t, dest, 0o444)
+	s, _ := resume(t, dest)
+	realRename := renameFile
+	renameFile = func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		chmod(t, to, 0o444)
+		return errors.New("injected: the part was gone")
+	}
+	t.Cleanup(func() { renameFile = realRename })
+
+	if err := s.Commit(); err == nil {
+		t.Fatal("Commit succeeded with a failing rename")
+	}
+	assertMode(t, dest, 0o444)
+}
