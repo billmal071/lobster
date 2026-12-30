@@ -1611,3 +1611,28 @@ func TestFailedCommitLeavesTheModeOfAPartAnotherHolderPublished(t *testing.T) {
 	}
 	assertMode(t, dest, 0o444)
 }
+
+func TestChildPathKeepsTheStageOwnerReadableUntilCommit(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	withUmask(t, 0o444)
+	s, err := BeginAt(dest, ".rest", 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	if got := stageMode(t, s); got != 0o222 {
+		t.Fatalf("stage mode = %o, want 222 before a child is given it", got)
+	}
+
+	childWrites(t, s)
+	if got := stageMode(t, s); got != 0o622 {
+		t.Fatalf("stage mode = %o, want 622: a later process reads it by name", got)
+	}
+	if got := readFile(t, s.File().Name()); got != "video" {
+		t.Fatalf("content = %q", got)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, dest, 0o222)
+}

@@ -465,9 +465,10 @@ func (s *Stage) Truncate() error {
 
 // ChildPath returns the path cmd's process should open to write the stage:
 // /dev/fd/N where that reopens the stage's file, else the stage's name. The
-// stage is owner-writable from this call until Commit or Keep.
+// stage is owner-readable and owner-writable from this call until Commit or
+// Keep, so a later process can also read it by name.
 func (s *Stage) ChildPath(cmd *exec.Cmd) (string, error) {
-	if err := s.chmod(s.working() | 0o200); err != nil {
+	if err := s.chmod(s.working() | 0o600); err != nil {
 		return "", err
 	}
 	return s.childPath(cmd), nil
