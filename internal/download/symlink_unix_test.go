@@ -1527,3 +1527,32 @@ func TestDownloadDoesNotJoinATitleWithALineBreak(t *testing.T) {
 	}
 	assertOnly(t, dir)
 }
+
+func TestDownloadWithSubtitlesStartsAgainAfterAFailedAttempt(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	sub := filepath.Join(t.TempDir(), "en.vtt")
+	if err := os.WriteFile(sub, []byte("WEBVTT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Download(testStream(), "Film", dir, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := tools.calls(t)
+	if len(calls) != 2 {
+		t.Fatalf("ffmpeg ran %d times, want the failed attempt and one whole download: %q", len(calls), calls)
+	}
+	for _, call := range calls {
+		if argAfter(call, "-ss") != "" {
+			t.Fatalf("ffmpeg was told to seek, which shifts the video and not the captions: %q", call)
+		}
+		if indexOfArg(call, sub) < 0 {
+			t.Fatalf("ffmpeg was not given the subtitle file: %q", call)
+		}
+	}
+	assertContent(t, out, "video")
+	assertOnly(t, dir, "Film.mkv")
+}

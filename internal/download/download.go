@@ -291,7 +291,9 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 // attempt of this run kept one with a readable duration: ffmpeg seeks past
 // that duration with -ss and the remainder is joined to it. Otherwise ffmpeg
 // writes that file, which is kept after a failure, for the next attempt,
-// only if its duration can be read. When the video is finished and only its
+// only if its duration can be read. A download with a subtitle file never
+// resumes and starts again from the beginning: the seek moves the video's
+// timestamps and not the captions'. When the video is finished and only its
 // rename over outputPath failed, the working file that holds it is returned.
 func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string) (*unpublished, error) {
 	part, _, err := safefile.ResumeAs(outputPath, partSuffix, 0o666)
@@ -301,7 +303,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	defer part.Abort()
 	partPath := part.File().Name()
 
-	if sec := probeDuration(partPath); sec > 0 {
+	if sec := probeDuration(partPath); subFile == "" && sec > 0 {
 		if err := part.Keep(); err != nil {
 			return nil, fmt.Errorf("keeping the earlier partial: %w", err)
 		}
