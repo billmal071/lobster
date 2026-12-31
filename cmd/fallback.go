@@ -78,26 +78,78 @@ func liveTVSources() []string { return liveTVSourcesContext(context.Background()
 // bounds the playlist load, so the deadline they advertise covers discovering
 // the sources as well as loading them.
 func liveTVSourcesContext(ctx context.Context) []string {
+	var catalog []string
+	if cat := tbcplCatalogContext(ctx); cat != nil {
+		catalog = cat.LivePlaylists(cfg != nil && cfg.TBCPLIncludeUntrusted)
+	}
+	merged, aliases := mergeLiveSources(configuredLiveSources(), catalog)
+	setLiveSourceAliases(aliases)
+	return merged
+}
+
+// mergeLiveSources lists each exact configured source once, then appends the
+// catalog playlists that no configured source already names (compared by
+// provider.LiveSourceKey). The second result maps a retained source, by its
+// exact spelling, to the catalog spellings dropped as its duplicates, so refs
+// minted from a dropped spelling still match. A spelling that is itself
+// retained is never an alias, and a dropped spelling is recorded only when
+// exactly one retained source shares its key: with several case-variants
+// configured, no single one can own it, so refs minted from it stop matching
+// and the caller is told to re-run 'lobster channels'.
+func mergeLiveSources(configured, catalog []string) ([]string, map[string][]string) {
 	var sources []string
-	if cfg != nil {
-		sources = cfg.LiveTV.Sources()
+	retained := map[string][]string{}
+	exact := map[string]bool{}
+	note := func(s string) {
+		exact[s] = true
+		key := provider.LiveSourceKey(s)
+		retained[key] = append(retained[key], s)
 	}
-	cat := tbcplCatalogContext(ctx)
-	if cat == nil {
-		return sources
-	}
-	include := cfg != nil && cfg.TBCPLIncludeUntrusted
-	seen := map[string]bool{}
-	for _, s := range sources {
-		seen[s] = true
-	}
-	for _, pl := range cat.LivePlaylists(include) {
-		if !seen[pl] {
-			sources = append(sources, pl)
-			seen[pl] = true
+	for _, s := range configured {
+		if !exact[s] {
+			sources = append(sources, s)
+			note(s)
 		}
 	}
-	return sources
+	var dropped []string
+	for _, pl := range catalog {
+		if exact[pl] {
+			continue
+		}
+		if len(retained[provider.LiveSourceKey(pl)]) > 0 {
+			dropped = append(dropped, pl)
+			continue
+		}
+		sources = append(sources, pl)
+		note(pl)
+	}
+	var aliases map[string][]string
+	recorded := map[string]bool{}
+	for _, pl := range dropped {
+		owners := retained[provider.LiveSourceKey(pl)]
+		if len(owners) != 1 {
+			continue
+		}
+		if aliases == nil {
+			aliases = map[string][]string{}
+		}
+		if !recorded[pl] {
+			recorded[pl] = true
+			aliases[owners[0]] = append(aliases[owners[0]], pl)
+		}
+	}
+	return sources, aliases
+}
+
+func configuredLiveSources() []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.LiveTV.Sources()
+}
+
+func newLiveTV(sources []string) *provider.LiveTV {
+	return provider.NewLiveTVWithConfigured(sources, configuredLiveSources())
 }
 
 func sharedHealth() *resolver.HealthStore {

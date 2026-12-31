@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -179,9 +181,21 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 // case (a stable tvg-id) correctly after a reorder, using more of the ref's
 // own identity rather than picking by position. Two channels sharing BOTH
 // tvg-id and title remain genuinely ambiguous and still refuse below.
+//
+// A ref without src_key is refused as stale when any match comes from an
+// http(s) playlist whose display Source drops userinfo, query or fragment:
+// that Source cannot tell the ref's own playlist from another at the same
+// address, including one that has since been dropped. Re-running channels
+// then mints a ref with src_key. Where no ref key can be persisted, refs
+// never carry src_key and display Source matching is kept as before.
 func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 	matches := p.Lookup(provider.ChannelKey{TVGID: r.TVGID, Name: r.Title})
 	matches = filterBySource(matches, r)
+	if r.SrcKey == "" && len(refSourceSecret()) > 0 && anyLossySource(matches) {
+		return provider.Channel{}, emitErr("no_results", exitNoResults,
+			"%q's ref is stale: it has no src_key, and its playlist (%s) cannot be told apart from other playlists at that address; "+
+				"re-run 'lobster channels' to get a current ref", r.Title, r.Source)
+	}
 
 	if r.TVGID != "" && len(matches) > 1 {
 		matches = filterByExactTitle(matches, r.Title)
@@ -239,13 +253,7 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 // would be a larger regression than the one this narrows.
 func refSourceInFailedSources(failed []string, r playRef) bool {
 	for _, f := range failed {
-		if r.SrcKey != "" {
-			if sourceKey(f) == r.SrcKey {
-				return true
-			}
-			continue
-		}
-		if r.Source != "" && displaySource(f) == r.Source {
+		if refMatchesSource(f, r) {
 			return true
 		}
 	}
@@ -274,17 +282,29 @@ func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 	}
 	out := make([]provider.Channel, 0, len(chs))
 	for _, ch := range chs {
-		if r.SrcKey != "" {
-			if sourceKey(ch.Source) == r.SrcKey {
-				out = append(out, ch)
-			}
-			continue
-		}
-		if displaySource(ch.Source) == r.Source {
+		if refMatchesSource(ch.Source, r) {
 			out = append(out, ch)
 		}
 	}
 	return out
+}
+
+func anyLossySource(chs []provider.Channel) bool {
+	for _, ch := range chs {
+		if sourceDisplayIsLossy(ch.Source) {
+			return true
+		}
+	}
+	return false
+}
+
+func sourceDisplayIsLossy(raw string) bool {
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != ""
 }
 
 // filterByExactTitle narrows chs to those whose Name case/whitespace-folds to
@@ -298,4 +318,34 @@ func filterByExactTitle(chs []provider.Channel, title string) []provider.Channel
 		}
 	}
 	return out
+}
+
+var (
+	liveSourceAliasesMu sync.RWMutex
+	liveSourceAliases   map[string][]string
+)
+
+func setLiveSourceAliases(m map[string][]string) {
+	liveSourceAliasesMu.Lock()
+	liveSourceAliases = m
+	liveSourceAliasesMu.Unlock()
+}
+
+// refMatchesSource reports whether raw, or a duplicate spelling of it that
+// liveTVSourcesContext dropped, is the playlist r was minted from: by source
+// key when the ref carries one, otherwise by displayed source.
+func refMatchesSource(raw string, r playRef) bool {
+	liveSourceAliasesMu.RLock()
+	aliases := liveSourceAliases[raw]
+	liveSourceAliasesMu.RUnlock()
+	for _, spelling := range append([]string{raw}, aliases...) {
+		if r.SrcKey != "" {
+			if sourceKey(spelling) == r.SrcKey {
+				return true
+			}
+		} else if r.Source != "" && displaySource(spelling) == r.Source {
+			return true
+		}
+	}
+	return false
 }
