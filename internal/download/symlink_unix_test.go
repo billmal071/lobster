@@ -925,7 +925,7 @@ func TestResumedDownloadHasNoRandomlyNamedFileWhileFFmpegRuns(t *testing.T) {
 	}
 	for _, name := range strings.Fields(string(seen)) {
 		switch name {
-		case ".", "..", "Film.mkv", "Film.mkv.dpart", "Film.mkv.rest.dpart", "Film.mkv.join.dpart", "Film.mkv.concat.txt":
+		case ".", "..", "Film.mkv", "Film.mkv.dpart", "Film.mkv.rest.dpart", "Film.mkv.join.dpart", "Film.mkv.concat.txt", "Film.mkv.lock":
 		default:
 			t.Fatalf("%s existed while ffmpeg ran: a kill there would leave a file no later run reuses", name)
 		}
@@ -1179,7 +1179,7 @@ func TestDownloadKeepsAFinishedDownloadWhoseRenameKeepsFailing(t *testing.T) {
 		t.Fatalf("ffmpeg ran %d times, want 1", n)
 	}
 	assertContent(t, filepath.Join(dir, "Film.mkv.dpart"), "video")
-	assertOnly(t, dir, "Film.mkv.dpart")
+	assertOnly(t, dir, "Film.mkv.dpart", "Film.mkv.lock")
 }
 
 func TestDownloadRetriesOnlyTheRenameOfAFinishedJoin(t *testing.T) {
