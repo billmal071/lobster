@@ -2,8 +2,11 @@ package safefile
 
 import (
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"testing"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -40,4 +43,37 @@ func TestLockOutputReportsAFileThatCannotBeSharedAsInUse(t *testing.T) {
 	}
 	mustLock(t, dest).Unlock()
 	assertNoFile(t, dest+".lock")
+}
+
+func leaveDeletePending(t *testing.T, path string) (finish func()) {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := byte(1)
+	if err := windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, uint32(unsafe.Sizeof(remove))); err != nil {
+		t.Fatal(err)
+	}
+	return func() { windows.CloseHandle(h) }
+}
+
+func TestLockOutputWaitsOutALockFileWhoseRemovalIsPending(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	time.AfterFunc(20*time.Millisecond, leaveDeletePending(t, dest+".lock"))
+	mustLock(t, dest).Unlock()
+}
+
+func TestLockOutputReportsALockFileItIsNeverAllowedToOpen(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	defer leaveDeletePending(t, dest+".lock")()
+	if _, err := LockOutput(dest); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("lock = %v, want ErrPermission", err)
+	}
 }
