@@ -23,3 +23,7 @@ func lockFileExError(err error) error {
 	}
 	return err
 }
+
+// beingRemoved reports the error Windows gives for opening a file while
+// another process deletes it, or holds it open without sharing it.
+func beingRemoved(err error) bool { return errors.Is(err, windows.ERROR_SHARING_VIOLATION) }

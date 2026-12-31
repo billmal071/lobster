@@ -32,3 +32,5 @@ func flockError(err error) error {
 	}
 	return err
 }
+
+func beingRemoved(error) bool { return false }

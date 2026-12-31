@@ -37,7 +37,7 @@ func LockOutput(dest string) (*OutputLock, error) {
 	name := WorkName(dest, ".lock")
 	for range maxLockTries {
 		f, err := openLockFile(name)
-		if errors.Is(err, ErrChanged) {
+		if errors.Is(err, ErrChanged) || beingRemoved(err) {
 			continue
 		}
 		if err != nil {
