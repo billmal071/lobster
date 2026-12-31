@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 )
 
 // ErrInUse is returned by LockOutput while another holder has the lock.
@@ -35,9 +36,15 @@ type OutputLock struct {
 // filesystem without file locks only this process is kept out.
 func LockOutput(dest string) (*OutputLock, error) {
 	name := WorkName(dest, ".lock")
+	var removing error
 	for range maxLockTries {
 		f, err := openLockFile(name)
-		if errors.Is(err, ErrChanged) || beingRemoved(err) {
+		if beingRemoved(err) {
+			removing = err
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		if errors.Is(err, ErrChanged) {
 			continue
 		}
 		if err != nil {
@@ -51,6 +58,9 @@ func LockOutput(dest string) (*OutputLock, error) {
 		if !errors.Is(err, ErrChanged) {
 			return nil, &os.PathError{Op: "lock", Path: dest, Err: err}
 		}
+	}
+	if errors.Is(removing, fs.ErrPermission) {
+		return nil, removing
 	}
 	return nil, &os.PathError{Op: "lock", Path: dest, Err: ErrInUse}
 }

@@ -24,6 +24,9 @@ func lockFileExError(err error) error {
 	return err
 }
 
-// beingRemoved reports the error Windows gives for opening a file while
-// another process deletes it, or holds it open without sharing it.
-func beingRemoved(err error) bool { return errors.Is(err, windows.ERROR_SHARING_VIOLATION) }
+// beingRemoved reports the errors Windows gives for opening a file that
+// another process is deleting: a sharing violation, then access denied until
+// the last handle is closed. Both can also be permanent.
+func beingRemoved(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
