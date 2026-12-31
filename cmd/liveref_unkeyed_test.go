@@ -218,3 +218,33 @@ func TestPlayKeyedLiveRefStillMatchesARenamedChannel(t *testing.T) {
 		t.Fatalf("played %q, want the renamed channel a keyed ref still identifies", played)
 	}
 }
+
+func TestPlayKeylessLiveRefFromADroppedSourceSpellingIsStillCheckedByTitle(t *testing.T) {
+	blockRefKey(t)
+	usePlaylist(t, sameIDOtherTitle)
+	const droppedSpelling = "http://Lan.example/list.m3u"
+	setLiveSourceAliases(map[string][]string{liveTestFile(t): {droppedSpelling}})
+	t.Cleanup(func() { setLiveSourceAliases(nil) })
+
+	var played string
+	stubLivePlayer(t, &played)
+	ref := unkeyedLiveRef(t, playRef{Title: "Other Channel", TVGID: "x.1", Source: displaySource(droppedSpelling)})
+	_ = runAgentCmd(t, playCmd, "--ref", ref)
+	if played != "http://example.invalid/other.m3u8" {
+		t.Fatalf("played %q, want the channel reached through the dropped spelling", played)
+	}
+
+	for name, r := range map[string]playRef{
+		"another title":  {Title: "Intended Channel", TVGID: "x.1", Source: displaySource(droppedSpelling)},
+		"another source": {Title: "Other Channel", TVGID: "x.1", Source: "http://elsewhere.example/list.m3u"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			played = ""
+			assertExit(t, runAgentCmdErr(t, playCmd, "--ref", unkeyedLiveRef(t, r)), exitNoResults)
+			assertErrCode(t, "no_results")
+			if played != "" {
+				t.Fatalf("played %q for a keyless ref that names something else", played)
+			}
+		})
+	}
+}

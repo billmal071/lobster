@@ -94,6 +94,8 @@ Subtitles are enabled by default, matched to your configured language.
 ./lobster "movie" -n              # disable subtitles
 ```
 
+`-l` takes a language name (`english`) or, for the languages lobster knows, its ISO code (`en`, `eng`). SubDL and OpenSubtitles are searched by the language's two-letter code: a two-letter code lobster does not know (`uk`) is sent unchanged, and any other value it does not know searches English. Only subtitles in that language reach the player, at most three HTTPS tracks in the order the source lists them, skipping any whose URL or label names another episode (`S01E01` while S01E02 plays). A track's language is read from its language tag; when the tag is missing or names no language lobster knows (`und`, `unknown`, `xyz`), from its label; and when the label names none either, from the last language its file name names (`english_1.vtt`; `English.Subs.Spanish.srt` is Spanish), so a track labelled `English` at `es.vtt` is English. In a tag or label a code counts only as the first word, so `SDH-en` is English but `English [HI]` is not Hindi and `Spanish (AR)` is not Arabic; a full language name counts anywhere, and within one word the first language decides, so `eng-Spanish` is English. A region in a tag belongs to its language: `es-AR` is Spanish, never Arabic, and a two-letter uppercase part after the first is always a region, so `ro-AR` is not Arabic either; `-l portuguese` takes `Portuguese-br`, and `-l portuguese-br` takes only tracks tagged that way. When the source lists no track in your language, the player gets none of the source's tracks. With `subs_language = ""` the source's tracks in every language are kept, still at most three. With `-n` the player gets none. mpv is also passed `--slang` so it picks a track in that language. Downloads pick the source's tracks by the same rule, skipping any that are not HTTPS, and try at most three: a track whose download fails is not replaced by a later one.
+
 ## Downloading
 
 Download instead of streaming:
@@ -575,6 +577,42 @@ naming the value you typed.
 ### TBCPL catalog feed
 
 Lobster can pull site metadata from [tbcpl.lol](https://tbcpl.lol), a directory of streaming sites, to keep mirror domains fresh, add a best-effort fallback embed provider, and feed additional live-TV/sports channels. Lobster reads the global list from tbcpl.lol and caches it for 12 hours; a region list is never cached. Fetching one list takes at most 8 seconds. With `tbcpl_region` set, the region list is fetched after the global one in its own 8-second window, so a refresh can take up to 16 seconds. `channels` and a live `play --ref` also cap it at their 15-second load budget, which the refresh shares with loading the playlists. A response counts as a list only if it is an HTTP 200, is not an HTML page, is at most 1 MiB, parses as JSON and names at least one site; anything else is a failed refresh and is never cached. The cache, the built-in fallback and the warnings described next apply to the global list only. If its refresh fails, a cached list up to 30 days old is used. An older cache is set aside for the snapshot built into lobster, with one warning on stderr: `TBCPL list is N days old; refresh failed: …`. A cached list that names no sites is set aside the same way whatever its age, with `TBCPL cache names no sites; refresh failed: …` on stderr. When the refresh itself returns a list that names no sites and there is no readable cache, the built-in list is used with `TBCPL refresh failed: …; no cached list, using the built-in list`; any other failed refresh with no cache falls back to the built-in list without a warning. If a refreshed list cannot be moved into the cache file after three tries (for example while another lobster process holds the file open on Windows), the list is still used for this run, the old cache is kept, and stderr gets `TBCPL cache could not be updated: …` once; that warning is stderr only and is not reported as `tbcpl_list_outdated`. A new cache file is created with mode 0600 (your umask is not consulted to widen it; the file holds only the downloaded public list), and a refresh keeps the permissions of the regular cache file it replaces, adding read and write for its owner if they were missing. If the cache path is a symlink, the refresh replaces the link with a new 0600 file and leaves the link's target and its permissions alone. When the refresh of a region list fails, the global list is used on its own: no cached region list, no warning and no `tbcpl_list_outdated`. `lobster channels` reports each warned fallback to the built-in list as a `tbcpl_list_outdated` entry, with `cache_age_days` and a message naming the refresh error, in a top-level `warnings` array (inside `error` when the command fails); a live `play --ref` that fails with `not_configured` or `no_results` carries it inside `error` too, and so does a live `play --ref --detach`: inside `error` when the background process dies at once (exit 3 or 4, or `not_configured` at exit 1 when it finds no live source itself), top-level on its `started` or `pending` result. With `--detach` the entry reflects the list as the command you ran read it; the background process reads the list again, and a warning from that read goes only to the log file. An error returned because the background process exited at once gives that file's path in `error.log`.
+
+Only `http://` and `https://` playlist URLs with a host and no user name are taken from the catalog's live-TV entries; an entry naming a local file or any other scheme is ignored. A catalog playlist is fetched only from a public address: one whose host, or any redirect's host, resolves to an address in any of these ranges is refused (an IPv4-mapped IPv6 address `::ffff:a.b.c.d` is checked as the IPv4 address it carries). Behind an `HTTP_PROXY`/`HTTPS_PROXY` the host is checked with your own DNS before the request goes to the proxy, but the proxy resolves it again itself, so the check there is only as good as the proxy's DNS agreeing with yours. Every source `[live_tv]` turns on skips this check, and so does every redirect it follows: your `playlists`, the `[live_tv.xtream]` URL, and the built-in iptv-org playlist and 1ball.pk feed, which are on by default (`iptv_org` and `oneball`) whether or not you list their URLs, so any of these can reach a local-network address. Only `playlists` entries are ever read from disk.
+
+| Range | What it is |
+|-------|------------|
+| `0.0.0.0/8` | "This network", including the unspecified `0.0.0.0` |
+| `10.0.0.0/8` | Private |
+| `100.64.0.0/10` | Carrier-grade NAT |
+| `127.0.0.0/8` | Loopback |
+| `169.254.0.0/16` | Link-local, including cloud metadata `169.254.169.254` |
+| `172.16.0.0/12` | Private |
+| `192.0.0.0/24` | IETF protocol assignments, including the globally reachable anycast `192.0.0.9` and `192.0.0.10`, which serve no playlists |
+| `192.0.2.0/24` | Documentation (TEST-NET-1) |
+| `192.88.99.0/24` | Deprecated 6to4 relay anycast |
+| `192.168.0.0/16` | Private |
+| `198.18.0.0/15` | Benchmarking |
+| `198.51.100.0/24` | Documentation (TEST-NET-2) |
+| `203.0.113.0/24` | Documentation (TEST-NET-3) |
+| `224.0.0.0/4` | Multicast |
+| `240.0.0.0/4` | Reserved, including the broadcast address `255.255.255.255` |
+| `::/128` | Unspecified |
+| `::1/128` | Loopback |
+| `64:ff9b::/96` | NAT64 well-known prefix: refused only when the IPv4 address in its last 32 bits is in this table |
+| `64:ff9b:1::/48` | Local-use NAT64 |
+| `100::/64` | Discard-only |
+| `100:0:0:1::/64` | Dummy IPv6 prefix |
+| `2001:2::/48` | Benchmarking |
+| `2001:10::/28` | Deprecated ORCHID |
+| `2001:db8::/32` | Documentation |
+| `2002::/16` | 6to4: refused only when the IPv4 address in bits 16 to 47 is in this table |
+| `3fff::/20` | Documentation |
+| `5f00::/16` | Segment Routing (SRv6) SIDs |
+| `fc00::/7` | Unique local |
+| `fe80::/10` | Link-local |
+| `fec0::/10` | Deprecated site-local |
+| `ff00::/8` | Multicast |
 
 ```toml
 # Participate in the TBCPL catalog feed (default: true)

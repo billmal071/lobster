@@ -49,7 +49,7 @@ func searchRun(cmd *cobra.Command, args []string) error {
 		}
 
 		for {
-			selected, lineup, startIdx, selectedProvider, err := tui.StartApp(p, cfg, liveTVSources(), mgr, fallbackSearchProviders(p)...)
+			selected, lineup, startIdx, selectedProvider, err := tui.StartApp(p, cfg, newLiveTV(liveTVSources()), mgr, fallbackSearchProviders(p)...)
 			if err != nil {
 				return err
 			}
@@ -1044,7 +1044,7 @@ func playStream(stream *media.Stream, title string, selected media.SearchResult,
 		}
 	}
 
-	result, playErr := p2.Play(stream, title, startPos, subFiles)
+	result, playErr := p2.Play(subtitlesForPlayer(p2, stream, season, episode), title, startPos, subFiles)
 
 	// Save to history before surfacing any player error: Play returns the
 	// tracked position alongside the error, and an abnormal exit (killed,

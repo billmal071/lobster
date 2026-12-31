@@ -111,6 +111,7 @@ func withLiveFixture(t *testing.T, body string) {
 	}
 	oldSources, oldTV := agentLiveSources, agentLiveTV
 	agentLiveSources = func(context.Context) []string { return []string{path} }
+	agentLiveTV = provider.NewLiveTV
 	t.Cleanup(func() { agentLiveSources, agentLiveTV = oldSources, oldTV })
 }
 
@@ -262,9 +263,10 @@ func withPartialLiveFixture(t *testing.T, body string) (badSource string) {
 		t.Fatalf("writing fixture: %v", err)
 	}
 	badPath := filepath.Join(dir, "missing.m3u") // deliberately never created
-	old := agentLiveSources
+	old, oldTV := agentLiveSources, agentLiveTV
 	agentLiveSources = func(context.Context) []string { return []string{goodPath, badPath} }
-	t.Cleanup(func() { agentLiveSources = old })
+	agentLiveTV = provider.NewLiveTV
+	t.Cleanup(func() { agentLiveSources, agentLiveTV = old, oldTV })
 	return badPath
 }
 

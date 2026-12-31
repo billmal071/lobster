@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"lobster/internal/httputil"
 	"lobster/internal/media"
@@ -23,24 +25,101 @@ const liveTVUA = "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firef
 // loaded lazily and cached for the session. It implements StreamProvider; the
 // TUI also calls Categories/Channels for two-level browsing.
 type LiveTV struct {
-	client   httpDoer // primary fetch client (TLS 1.3 capable)
-	fallback httpDoer // retried when the primary errors (TLS 1.2-capped; nil in tests)
-	sources  []string
-	channels []Channel
-	byID     map[string]Channel
-	byCat    map[string][]Channel
-	cats     []string
-	once     sync.Once
-	loadErr  error
-	failed   []string
+	client         httpDoer // primary fetch client (TLS 1.3 capable)
+	fallback       httpDoer // retried when the primary errors (TLS 1.2-capped; nil in tests)
+	sources        []string
+	channels       []Channel
+	byID           map[string]Channel
+	byCat          map[string][]Channel
+	cats           []string
+	once           sync.Once
+	loadErr        error
+	failed         []string
+	configured     map[string]bool
+	publicClient   httpDoer
+	publicFallback httpDoer
 }
 
 func NewLiveTV(sources []string) *LiveTV {
 	return &LiveTV{
-		client:   liveTVHTTPClient(tls.VersionTLS13),
-		fallback: liveTVHTTPClient(tls.VersionTLS12),
+		client:   liveTVHTTPClient(tls.VersionTLS13, nil),
+		fallback: liveTVHTTPClient(tls.VersionTLS12, nil),
 		sources:  sources,
 	}
+}
+
+func NewLiveTVWithConfigured(sources, configured []string) *LiveTV {
+	p := NewLiveTV(sources)
+	guard := newPublicOnlyDialer()
+	p.publicClient = liveTVHTTPClient(tls.VersionTLS13, guard)
+	p.publicFallback = liveTVHTTPClient(tls.VersionTLS12, guard)
+	p.configured = make(map[string]bool, len(configured))
+	for _, f := range configured {
+		p.configured[LiveSourceKey(f)] = true
+	}
+	return p
+}
+
+// LiveSourceKey is the identity of a live-TV source: an http(s) URL with its
+// scheme and host lower-cased, anything else unchanged. A non-ASCII host is
+// first mapped through IDNA, as the transport does before dialing, so two
+// spellings share a key only when they reach the same host; a host that does
+// not map keeps its exact spelling.
+func LiveSourceKey(src string) string {
+	if !isHTTPSource(src) {
+		return src
+	}
+	u, err := url.Parse(src)
+	if err != nil {
+		return src
+	}
+	if host := u.Hostname(); host != "" && !isASCII(host) {
+		ascii, err := asciiHost(host)
+		if err != nil {
+			return src
+		}
+		port := u.Port()
+		u.Host = ascii
+		if port != "" {
+			u.Host = net.JoinHostPort(ascii, port)
+		}
+	}
+	u.Host = lowerHostKeepZone(u.Host)
+	return u.String()
+}
+
+func joinHostPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// lowerHostKeepZone lower-cases an authority except an IPv6 zone, which
+// names an interface and is case-sensitive.
+func lowerHostKeepZone(host string) string {
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		return strings.ToLower(host[:i]) + host[i:]
+	}
+	return strings.ToLower(host)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func isHTTPSource(src string) bool {
+	for _, prefix := range []string{"http://", "https://"} {
+		if len(src) >= len(prefix) && strings.EqualFold(src[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // liveTVHTTPClient builds a playlist-fetch client. A short TLSHandshakeTimeout
@@ -48,38 +127,54 @@ func NewLiveTV(sources []string) *LiveTV {
 // and maxVer lets the caller cap the TLS version: some networks (e.g. certain
 // phone hotspots / middleboxes) break TLS 1.3 handshakes to CDNs like GitHub
 // Pages, so we retry capped at TLS 1.2.
-func liveTVHTTPClient(maxVer uint16) *http.Client {
-	return &http.Client{
-		Timeout:       60 * time.Second, // a slow CDN serving a ~3 MB playlist
-		CheckRedirect: liveTVCheckRedirect,
-		Transport: &http.Transport{
+func liveTVHTTPClient(maxVer uint16, guard *publicOnlyDialer) *http.Client {
+	newTransport := func() *http.Transport {
+		return &http.Transport{
 			Proxy:               http.ProxyFromEnvironment,
 			TLSHandshakeTimeout: 12 * time.Second,
 			ForceAttemptHTTP2:   true,
 			IdleConnTimeout:     30 * time.Second,
 			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: maxVer},
-		},
+		}
+	}
+	var tr http.RoundTripper = newTransport()
+	if guard != nil {
+		tr = guard.transport(newTransport)
+	}
+	return &http.Client{
+		Timeout:       60 * time.Second, // a slow CDN serving a ~3 MB playlist
+		CheckRedirect: liveTVCheckRedirect,
+		Transport:     tr,
 	}
 }
 
-// fetch reads a source: http(s) via the client, anything else via os.ReadFile.
-// On an http error it retries once with the TLS 1.2-capped fallback client.
+// fetch reads a source: http(s) via the client, anything else from disk when
+// configured allows it. An http(s) source outside configured goes through the
+// public-address-only clients. On an http error it retries once with the
+// TLS 1.2-capped fallback client.
 func (p *LiveTV) fetch(ctx context.Context, src string) ([]byte, error) {
-	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+	if isHTTPSource(src) {
 		// Once per source, before either attempt: httpGet runs twice for the
 		// same URL when the TLS-1.2 fallback fires.
 		warnIfCleartextCredentials(src)
 
-		data, err := p.httpGet(ctx, p.client, src)
+		client, fallback := p.client, p.fallback
+		if p.configured != nil && !p.configured[LiveSourceKey(src)] {
+			client, fallback = p.publicClient, p.publicFallback
+		}
+		data, err := p.httpGet(ctx, client, src)
 		// The TLS 1.2 retry re-runs the whole GET, so it is attempted only
 		// when the budget still allows it. Without this check a single
 		// unreachable source costs two full client timeouts.
-		if err != nil && p.fallback != nil && ctx.Err() == nil {
-			if data2, err2 := p.httpGet(ctx, p.fallback, src); err2 == nil {
+		if err != nil && fallback != nil && ctx.Err() == nil {
+			if data2, err2 := p.httpGet(ctx, fallback, src); err2 == nil {
 				return data2, nil
 			}
 		}
 		return data, err
+	}
+	if p.configured != nil && !p.configured[LiveSourceKey(src)] {
+		return nil, fmt.Errorf("livetv: %s is not an http(s) URL or a configured playlist file", src)
 	}
 	return readFileContext(ctx, src)
 }
@@ -199,6 +294,12 @@ func (p *LiveTV) httpGet(ctx context.Context, c httpDoer, src string) ([]byte, e
 			return nil, fmt.Errorf("livetv: building request for %s failed: malformed URL", safe)
 		}
 		return nil, fmt.Errorf("livetv: building request for %s failed: %w", safe, httputil.CauseWithoutURL(err))
+	}
+	if host := req.URL.Hostname(); host != "" && !isASCII(host) {
+		if ascii, err := asciiHost(host); err == nil {
+			req.URL.Host = joinHostPort(ascii, req.URL.Port())
+			req.Host = req.URL.Host
+		}
 	}
 	req.Header.Set("User-Agent", liveTVUA)
 	resp, err := c.Do(req)

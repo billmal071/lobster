@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -189,6 +190,10 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 // case (a stable tvg-id) correctly after a reorder, using more of the ref's
 // own identity rather than picking by position. Two channels sharing BOTH
 // tvg-id and title remain genuinely ambiguous and still refuse below.
+//
+// A ref without src_key reaches this only where no ref key can be persisted
+// (playLiveRef refuses it as bad_ref otherwise); there display Source matching
+// is kept.
 func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 	matches := p.Lookup(provider.ChannelKey{TVGID: r.TVGID, Name: r.Title})
 	matches = filterBySource(matches, r)
@@ -247,13 +252,7 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 // installation can mint.
 func refSourceInFailedSources(failed []string, r playRef) bool {
 	for _, f := range failed {
-		if r.SrcKey != "" {
-			if sourceKey(f) == r.SrcKey {
-				return true
-			}
-			continue
-		}
-		if r.Source != "" && displaySource(f) == r.Source {
+		if refMatchesSource(f, r) {
 			return true
 		}
 	}
@@ -282,13 +281,7 @@ func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 	}
 	out := make([]provider.Channel, 0, len(chs))
 	for _, ch := range chs {
-		if r.SrcKey != "" {
-			if sourceKey(ch.Source) == r.SrcKey {
-				out = append(out, ch)
-			}
-			continue
-		}
-		if displaySource(ch.Source) == r.Source {
+		if refMatchesSource(ch.Source, r) {
 			out = append(out, ch)
 		}
 	}
@@ -307,4 +300,34 @@ func filterByExactTitle(chs []provider.Channel, title string) []provider.Channel
 		}
 	}
 	return out
+}
+
+var (
+	liveSourceAliasesMu sync.RWMutex
+	liveSourceAliases   map[string][]string
+)
+
+func setLiveSourceAliases(m map[string][]string) {
+	liveSourceAliasesMu.Lock()
+	liveSourceAliases = m
+	liveSourceAliasesMu.Unlock()
+}
+
+// refMatchesSource reports whether raw, or a duplicate spelling of it that
+// liveTVSourcesContext dropped, is the playlist r was minted from: by source
+// key when the ref carries one, otherwise by displayed source.
+func refMatchesSource(raw string, r playRef) bool {
+	liveSourceAliasesMu.RLock()
+	aliases := liveSourceAliases[raw]
+	liveSourceAliasesMu.RUnlock()
+	for _, spelling := range append([]string{raw}, aliases...) {
+		if r.SrcKey != "" {
+			if sourceKey(spelling) == r.SrcKey {
+				return true
+			}
+		} else if r.Source != "" && displaySource(spelling) == r.Source {
+			return true
+		}
+	}
+	return false
 }
