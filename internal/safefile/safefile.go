@@ -597,11 +597,24 @@ func (s *Stage) close() error {
 // WriteFile replaces name with a file holding data, through a stage created
 // with perm.
 func WriteFile(name string, data []byte, perm os.FileMode) error {
+	return writeStaged(name, data, perm, false)
+}
+
+// WritePrivate is WriteFile for a file only this user's processes read: its
+// mode is 0600 whatever the umask, and no wider than a file already at name.
+func WritePrivate(name string, data []byte) error {
+	return writeStaged(name, data, 0o600, true)
+}
+
+func writeStaged(name string, data []byte, perm os.FileMode, exact bool) error {
 	s, err := Begin(name, perm)
 	if err != nil {
 		return err
 	}
 	defer s.Abort()
+	if exact {
+		s.mode = perm
+	}
 	if _, err := s.f.Write(data); err != nil {
 		return err
 	}

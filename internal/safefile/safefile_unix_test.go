@@ -1636,3 +1636,42 @@ func TestChildPathKeepsTheStageOwnerReadableUntilCommit(t *testing.T) {
 	}
 	assertMode(t, dest, 0o222)
 }
+
+func TestWritePrivateIsOwnerReadWriteWhateverTheUmask(t *testing.T) {
+	dir := t.TempDir()
+	for _, mask := range []int{0o444, 0o022, 0o777} {
+		name := filepath.Join(dir, fmt.Sprintf("list-%o.txt", mask))
+		withUmask(t, mask)
+		if err := WritePrivate(name, []byte("lines")); err != nil {
+			t.Fatalf("umask %o: %v", mask, err)
+		}
+		assertMode(t, name, 0o600)
+		if got := readFile(t, name); got != "lines" {
+			t.Fatalf("umask %o: content = %q", mask, got)
+		}
+	}
+}
+
+func TestWritePrivateIsNoWiderThanTheFileItReplaces(t *testing.T) {
+	withUmask(t, 0o022)
+	name := filepath.Join(t.TempDir(), "list.txt")
+	writeFile(t, name, "old")
+	chmod(t, name, 0o440)
+
+	if err := WritePrivate(name, []byte("lines")); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, name, 0o400)
+	if got := readFile(t, name); got != "lines" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestWriteFileKeepsItsModeUnderTheUmask(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "list.txt")
+	withUmask(t, 0o027)
+	if err := WriteFile(name, []byte("lines"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, name, 0o640)
+}

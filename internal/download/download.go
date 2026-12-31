@@ -443,7 +443,7 @@ func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error
 		}
 		content.WriteString(line + "\n")
 	}
-	if err := safefile.WriteFile(concatList, []byte(content.String()), 0o644); err != nil {
+	if err := safefile.WritePrivate(concatList, []byte(content.String())); err != nil {
 		return nil, fmt.Errorf("writing concat list: %w", err)
 	}
 	defer os.Remove(concatList)

@@ -45,6 +45,10 @@ fi
 case " $* " in
 *" concat "*)
 	if [ -n "$FAKE_CONCAT_FAIL" ]; then exit 1; fi
+	while read -r line; do
+		eval "input=${line#file }"
+		cat "$input" > /dev/null || exit 1
+	done < "$7" || exit 1
 	printf merged > "$last"
 	if [ -n "$FAKE_KEEP" ]; then cp -p "$7" "$FAKE_KEEP"; fi
 	;;
@@ -531,7 +535,7 @@ func TestDownloadResumeKeepsConcatListPermissionsUnderAGroupWritableUmask(t *tes
 	if _, err := Download(testStream(), "Film", dir, ""); err != nil {
 		t.Fatal(err)
 	}
-	assertMode(t, kept, 0o644)
+	assertMode(t, kept, 0o600)
 }
 
 func TestDownloadResumeRemovesTheRemainderWhenFFmpegCannotStart(t *testing.T) {
@@ -1554,5 +1558,23 @@ func TestDownloadWithSubtitlesStartsAgainAfterAFailedAttempt(t *testing.T) {
 		}
 	}
 	assertContent(t, out, "video")
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestDownloadResumesUnderAUmaskThatDropsRead(t *testing.T) {
+	installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	withUmask(t, 0o444)
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, out, 0o222)
+	if err := os.Chmod(out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, out, "merged")
 	assertOnly(t, dir, "Film.mkv")
 }
