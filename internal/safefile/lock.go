@@ -14,7 +14,7 @@ var ErrInUse = errors.New("another lobster download is writing this file")
 
 // ErrNotLockFile is returned by LockOutput when the file at the lock's name
 // is not empty, so not one LockOutput made.
-var ErrNotLockFile = errors.New("not a lobster lock file: it has content")
+var ErrNotLockFile = errors.New("has content, so it is not a lobster lock file; move it away to download")
 
 var errLockUnsupported = errors.New("the filesystem does not support file locks")
 
@@ -60,6 +60,9 @@ func LockOutput(dest string) (*OutputLock, error) {
 			return l, nil
 		}
 		f.Close()
+		if errors.Is(err, ErrNotLockFile) {
+			return nil, &os.PathError{Op: "lock", Path: name, Err: err}
+		}
 		if !errors.Is(err, ErrChanged) {
 			return nil, &os.PathError{Op: "lock", Path: dest, Err: err}
 		}

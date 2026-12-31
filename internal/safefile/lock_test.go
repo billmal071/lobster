@@ -364,6 +364,9 @@ func TestLockOutputRefusesAFileWithContentAtItsNameAndKeepsIt(t *testing.T) {
 	if !errors.Is(err, ErrNotLockFile) {
 		t.Errorf("lock = %v, want ErrNotLockFile", err)
 	}
+	if err == nil || !strings.Contains(err.Error(), dest+".lock") {
+		t.Errorf("error = %v, want it to name the file in the way", err)
+	}
 	if got := readFile(t, dest+".lock"); got != "someone's notes" {
 		t.Errorf("file = %q, want it untouched", got)
 	}
