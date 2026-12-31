@@ -704,3 +704,32 @@ func TestHLSMuxKeepsThePreviousOutputWhenCancelledAfterFFmpegSucceeded(t *testin
 		t.Fatalf("directory holds %d entries, want only the output and its parts directory", len(entries))
 	}
 }
+
+func TestHLSMuxStopsWhenCancelledThoughAChildOfFFmpegHoldsItsOutput(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	replaceFFmpeg(t, "#!/bin/sh\nsleep 12 &\n: > '"+started+"'\nwait\n")
+	partsDir, out := muxInputs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled := make(chan time.Time, 1)
+	go func() {
+		for {
+			if _, err := os.Stat(started); err == nil {
+				cancelled <- time.Now()
+				cancel()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(ctx, partsDir, out, 1); err == nil {
+		t.Fatal("mux succeeded though it was cancelled")
+	}
+	if took := time.Since(<-cancelled); took > lockWait/2 {
+		t.Errorf("mux held on for %v after the cancel, a resume waits %v", took, lockWait)
+	}
+	assertPrevious(t, out)
+	assertNoStage(t, filepath.Dir(out))
+}

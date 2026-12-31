@@ -23,6 +23,10 @@ import (
 
 const defaultSegmentWorkers = 3
 
+// ffmpegWaitDelay is how long a cancelled mux waits for ffmpeg's output to
+// close: when ffmpeg is a wrapper, its child keeps that open.
+const ffmpegWaitDelay = 2 * time.Second
+
 // HLSEngine downloads HLS streams by fetching segments and muxing with ffmpeg.
 type HLSEngine struct {
 	Client         *http.Client
@@ -380,6 +384,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	defer out.Abort()
 
 	cmd := exec.CommandContext(ctx, ffmpegPath)
+	cmd.WaitDelay = ffmpegWaitDelay
 	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", concatPath}
 
 	if e.SubtitleURL != "" {
@@ -410,7 +415,7 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	return nil
 }
 
-// concatDirect concatenates .ts files directly when ffmpeg is unavailable, into a stage that replaces outputPath only once every segment is copied and ctx is still live.
+// concatDirect concatenates .ts files directly when ffmpeg is unavailable, into a stage that replaces outputPath only once every segment is copied and ctx is still live. A cancel stops it between chunks of a segment and leaves the segments as they are.
 func (e *HLSEngine) concatDirect(ctx context.Context, partsDir, outputPath string, totalSegments int) error {
 	stage, err := safefile.Begin(outputPath, 0o666)
 	if err != nil {
@@ -425,17 +430,34 @@ func (e *HLSEngine) concatDirect(ctx context.Context, partsDir, outputPath strin
 		if err != nil {
 			return fmt.Errorf("opening segment %d: %w", i, err)
 		}
-		if _, err := io.Copy(out, f); err != nil {
-			f.Close()
+		err = copyUntilCancelled(ctx, out, f)
+		f.Close()
+		if err != nil {
 			return fmt.Errorf("copying segment %d: %w", i, err)
 		}
-		f.Close()
 	}
 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return stage.Commit()
+}
+
+const joinChunk = 4 << 20
+
+// copyUntilCancelled copies src to dst, checking ctx before every joinChunk
+// bytes.
+func copyUntilCancelled(ctx context.Context, dst io.Writer, src io.Reader) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := io.CopyN(dst, src, joinChunk); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 }
 
 // parseBandwidth extracts BANDWIDTH from an EXT-X-STREAM-INF line.
