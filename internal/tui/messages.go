@@ -45,8 +45,9 @@ type downloadQueuedMsg struct {
 
 // downloadBatchQueuedMsg is sent when multiple downloads are queued.
 type downloadBatchQueuedMsg struct {
-	count int
-	title string
+	count   int
+	title   string
+	skipped []error
 }
 
 // downloadProgressMsg relays progress from the download manager.
