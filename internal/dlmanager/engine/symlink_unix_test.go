@@ -733,3 +733,15 @@ func TestHLSMuxStopsWhenCancelledThoughAChildOfFFmpegHoldsItsOutput(t *testing.T
 	assertPrevious(t, out)
 	assertNoStage(t, filepath.Dir(out))
 }
+
+func TestHLSMuxWaitsForAChildThatWritesTheVideoAfterItsWrapperExited(t *testing.T) {
+	replaceFFmpeg(t, "#!/bin/sh\nfor a; do last=$a; done\n(sleep 3; printf muxed > \"$last\") &\nexit 0\n")
+	partsDir, out := muxInputs(t)
+
+	e := &HLSEngine{SubtitleURL: "sub.srt"}
+	if err := e.muxWithFFmpeg(context.Background(), partsDir, out, 1); err != nil {
+		t.Fatalf("mux = %v, want it to wait for the video", err)
+	}
+	assertOutput(t, out, "muxed")
+	assertNoStage(t, filepath.Dir(out))
+}

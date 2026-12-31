@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -23,8 +24,8 @@ import (
 
 const defaultSegmentWorkers = 3
 
-// ffmpegWaitDelay is how long a cancelled mux waits for ffmpeg's output to
-// close: when ffmpeg is a wrapper, its child keeps that open.
+// ffmpegWaitDelay is how long a cancelled mux waits for ffmpeg to end: when
+// ffmpeg is a wrapper, a child of it can outlive the kill.
 const ffmpegWaitDelay = 2 * time.Second
 
 // HLSEngine downloads HLS streams by fetching segments and muxing with ffmpeg.
@@ -384,7 +385,6 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	defer out.Abort()
 
 	cmd := exec.CommandContext(ctx, ffmpegPath)
-	cmd.WaitDelay = ffmpegWaitDelay
 	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", concatPath}
 
 	if e.SubtitleURL != "" {
@@ -402,8 +402,8 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 
 	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = partsDir
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg mux: %w\n%s", err, string(output))
+	if err := runUntilCancelled(ctx, cmd); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -441,6 +441,37 @@ func (e *HLSEngine) concatDirect(ctx context.Context, partsDir, outputPath strin
 		return err
 	}
 	return stage.Commit()
+}
+
+// runUntilCancelled runs cmd, made with ctx, until it and every child that
+// holds its output have ended. After a cancel it waits only ffmpegWaitDelay
+// for them. exec.Cmd's WaitDelay would also cut off a child still writing
+// the video after its wrapper exited.
+func runUntilCancelled(ctx context.Context, cmd *exec.Cmd) error {
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("ffmpeg mux: %w", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	finished := func(err error) error {
+		if err != nil {
+			return fmt.Errorf("ffmpeg mux: %w\n%s", err, output.String())
+		}
+		return nil
+	}
+	select {
+	case err := <-done:
+		return finished(err)
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		return finished(err)
+	case <-time.After(ffmpegWaitDelay):
+		return ctx.Err()
+	}
 }
 
 const joinChunk = 4 << 20
