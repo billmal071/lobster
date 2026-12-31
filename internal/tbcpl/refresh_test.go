@@ -250,6 +250,19 @@ func TestParseDropsDuplicateSitesWithinACategory(t *testing.T) {
 	}
 }
 
+func TestParseDropsADuplicateSiteSpelledWithJSONEscapes(t *testing.T) {
+	c, err := Parse([]byte(`{"categories":[{"id":"livetv","sites":[
+		{"name":"Plain","url":"https://a.example/x.m3u","enabled":true,"status":"trusted"},
+		{"name":"Escaped slashes","url":"https:\/\/a.example/x.m3u","enabled":true,"status":"trusted"},
+		{"name":"Escaped letter","url":"https://\u0061.example/x.m3u","enabled":true,"status":"trusted"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Sites) != 1 || c.Sites[0].Name != "Plain" || c.Sites[0].URL != "https://a.example/x.m3u" {
+		t.Fatalf("sites = %+v, want the first spelling of the one URL only", c.Sites)
+	}
+}
+
 func TestLoadMergedRejectsBadRegionCodes(t *testing.T) {
 	for _, region := range []string{
 		"../x", "../../links", "INDIA/../x", "INDIA?x=1", "INDIA#x", "IN DIA", "india",
