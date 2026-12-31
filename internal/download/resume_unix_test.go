@@ -1,0 +1,301 @@
+//go:build unix
+
+package download
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"lobster/internal/media"
+	"lobster/internal/safefile"
+)
+
+type realFFmpeg struct {
+	path string
+	log  string
+}
+
+func requireFFmpeg(t *testing.T) realFFmpeg {
+	t.Helper()
+	real, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	if out, err := exec.Command(real, "-h", "encoder=libx264").CombinedOutput(); err != nil || !strings.Contains(string(out), "Encoder libx264") {
+		t.Skip("ffmpeg has no libx264")
+	}
+	if out, _ := exec.Command(real, "-h", "bsf=noise").CombinedOutput(); !strings.Contains(string(out), "-drop ") {
+		t.Skip("ffmpeg cannot drop packets by number")
+	}
+	dir := t.TempDir()
+	f := realFFmpeg{path: filepath.Join(dir, "ffmpeg"), log: filepath.Join(dir, "log")}
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\nexec '%s' \"$@\"\n", f.log, real)
+	if err := os.WriteFile(f.path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f realFFmpeg) run(t *testing.T, args ...string) {
+	t.Helper()
+	args = append([]string{"-v", "error", "-nostdin", "-y"}, args...)
+	if out, err := exec.Command(f.path, args...).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg %v: %v\n%s", args, err, out)
+	}
+}
+
+func (f realFFmpeg) clip(t *testing.T, name string, gop int, extra ...string) string {
+	t.Helper()
+	return f.clipOf(t, name, "testsrc2=s=160x90:r=25:d=30", "sine=f=440:b=3:d=30", gop, extra...)
+}
+
+func (f realFFmpeg) clipOf(t *testing.T, name, video, audio string, gop int, extra ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	args := []string{"-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio,
+		"-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-sc_threshold", "0",
+		"-g", strconv.Itoa(gop), "-keyint_min", strconv.Itoa(gop), "-c:a", "aac"}
+	f.run(t, append(append(args, extra...), path)...)
+	return path
+}
+
+// countRuns returns how many logged ffmpeg runs contain text.
+func (f realFFmpeg) countRuns(t *testing.T, text string) int {
+	t.Helper()
+	log, err := os.ReadFile(f.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(string(log), "\n") {
+		if strings.Contains(line, text) {
+			n++
+		}
+	}
+	return n
+}
+
+type seenPacket struct {
+	at   float64
+	hash string
+}
+
+func packetsOf(t *testing.T, path string) map[string][]seenPacket {
+	t.Helper()
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "MD5",
+		"-show_entries", "packet=stream_index,pts_time,data_hash", "-of", "compact=p=0", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe %s: %v", path, err)
+	}
+	got := map[string][]seenPacket{}
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	for sc.Scan() {
+		field := map[string]string{}
+		for _, kv := range strings.Split(sc.Text(), "|") {
+			k, v, _ := strings.Cut(kv, "=")
+			field[k] = v
+		}
+		if field["stream_index"] == "" {
+			continue
+		}
+		at, err := strconv.ParseFloat(field["pts_time"], 64)
+		if err != nil {
+			t.Fatalf("%s: %q", path, sc.Text())
+		}
+		s := field["stream_index"]
+		got[s] = append(got[s], seenPacket{at, field["data_hash"]})
+	}
+	return got
+}
+
+func assertSamePlayback(t *testing.T, got, want string) {
+	t.Helper()
+	g, w := packetsOf(t, got), packetsOf(t, want)
+	if len(g) != len(w) || len(w) == 0 {
+		t.Fatalf("%d streams, want %d", len(g), len(w))
+	}
+	shift := g["0"][0].at - w["0"][0].at
+	if math.Abs(shift) > 0.1 {
+		t.Fatalf("the video starts %.3fs off", shift)
+	}
+	for s := range w {
+		if len(g[s]) != len(w[s]) {
+			t.Fatalf("stream %s has %d packets, want the %d of an uninterrupted download", s, len(g[s]), len(w[s]))
+		}
+		for i := range w[s] {
+			if g[s][i].hash != w[s][i].hash {
+				t.Fatalf("stream %s packet %d differs from an uninterrupted download", s, i)
+			}
+			if d := g[s][i].at - w[s][i].at - shift; math.Abs(d) > 0.0025 {
+				t.Fatalf("stream %s packet %d plays %.3fs off an uninterrupted download", s, i, d)
+			}
+		}
+	}
+}
+
+// resumeFrom downloads src twice, once uninterrupted and once resumed from
+// a part that makePart writes, and checks that both play the same packets
+// at the same times.
+func resumeFrom(t *testing.T, f realFFmpeg, src string, makePart func(part string)) {
+	t.Helper()
+	dir := t.TempDir()
+	whole, resumed := filepath.Join(dir, "Whole.mkv"), filepath.Join(dir, "Film.mkv")
+	stream := &media.Stream{URL: src}
+	if _, err := runFFmpegDownload(f.path, stream, "Film", "", whole); err != nil {
+		t.Fatal(err)
+	}
+	makePart(resumed + partSuffix)
+	if err := os.Remove(f.log); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runFFmpegDownload(f.path, stream, "Film", "", resumed); err != nil {
+		t.Fatal(err)
+	}
+	assertSamePlayback(t, resumed, whole)
+	assertOnly(t, dir, "Film.mkv", "Whole.mkv")
+}
+
+func cutAt(t *testing.T, f realFFmpeg, src, seconds string) func(string) {
+	return func(part string) {
+		f.run(t, "-i", src, "-c:v", "copy", "-c:a", "copy", "-t", seconds, "-f", "matroska", part)
+	}
+}
+
+func TestResumedDownloadPlaysLikeAnUninterruptedOne(t *testing.T) {
+	f := requireFFmpeg(t)
+	ts := []string{"-hls_time", "4", "-hls_list_size", "0"}
+	fmp4 := append([]string{"-hls_segment_type", "fmp4"}, ts...)
+	clips := []struct {
+		name, src string
+	}{
+		{"keyframe every second", f.clip(t, "a.mp4", 25)},
+		{"keyframes ten seconds apart", f.clip(t, "a.mkv", 250)},
+		{"open GOP", f.clip(t, "open.mkv", 125, "-x264-params", "open-gop=1")},
+		{"HLS", f.clip(t, "ts.m3u8", 100, ts...)},
+		{"fragmented MP4 HLS", f.clip(t, "fmp4.m3u8", 100, fmp4...)},
+		{"variable frame rate", f.clip(t, "vfr.mkv", 100, "-vf", "select='not(eq(mod(n,7),3))'", "-vsync", "vfr")},
+		{"no audio", f.clip(t, "silent.mp4", 125, "-an")},
+		{"still picture and silence", f.clipOf(t, "still.mp4", "color=black:s=160x90:r=25:d=30", "anullsrc=d=30", 50, "-t", "30")},
+	}
+	for _, clip := range clips {
+		for _, seconds := range []string{"11.9", "20", "23.37"} {
+			t.Run(clip.name+" cut at "+seconds, func(t *testing.T) {
+				resumeFrom(t, f, clip.src, cutAt(t, f, clip.src, seconds))
+				if f.countRuns(t, "-ss ") != 1 || f.countRuns(t, "-i "+clip.src) != 1 {
+					t.Fatal("the video was downloaded again from the start")
+				}
+			})
+		}
+	}
+}
+
+func TestResumedDownloadReplacesAPacketThePartHoldsCutShort(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := f.clip(t, "a.ts", 25, "-b:v", "2M")
+	resumeFrom(t, f, src, func(part string) {
+		whole, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		short := filepath.Join(t.TempDir(), "short.ts")
+		if err := os.WriteFile(short, whole[:len(whole)/2/188*188], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.run(t, "-i", short, "-c", "copy", "-f", "matroska", part)
+	})
+	if f.countRuns(t, "-ss ") != 1 || f.countRuns(t, "-i "+src) != 1 {
+		t.Fatal("the video was downloaded again from the start")
+	}
+}
+
+func TestDownloadStartsOverWhenTheRemainderBeginsAfterThePartEnds(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := f.clip(t, "sparse.ts", 130)
+	resumeFrom(t, f, src, cutAt(t, f, src, "20"))
+	if f.countRuns(t, "-i "+src) != 2 {
+		t.Fatal("want the remainder and then the whole video downloaded")
+	}
+}
+
+func TestDownloadStartsOverWhenThePartIsOfAnotherVideo(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := f.clip(t, "a.mp4", 50)
+	other := f.clipOf(t, "b.mp4", "testsrc=s=160x90:r=25:d=30", "sine=f=880:d=30", 50)
+	resumeFrom(t, f, src, cutAt(t, f, other, "20"))
+}
+
+func TestDownloadStartsOverAPartWithASubtitleStream(t *testing.T) {
+	f := requireFFmpeg(t)
+	dir := t.TempDir()
+	captions := filepath.Join(dir, "c.srt")
+	if err := os.WriteFile(captions, []byte("1\n00:00:15,000 --> 00:00:19,000\nhello\n\n2\n00:00:25,000 --> 00:00:26,000\nbye\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "subs.mkv")
+	f.run(t, "-i", f.clip(t, "a.mkv", 50), "-i", captions, "-c", "copy", src)
+	resumeFrom(t, f, src, cutAt(t, f, src, "20"))
+	if f.countRuns(t, "-ss ") != 0 {
+		t.Fatal("a remainder was downloaded for a part that cannot be joined")
+	}
+}
+
+func TestDownloadStartsOverWhenTheJoinedPacketsAreNotThePlannedOnes(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	t.Setenv("FAKE_JOINED", "8=a 10=b 12=d")
+	dir := t.TempDir()
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, out, "video")
+	if n := len(tools.calls(t)); n != 4 {
+		t.Fatalf("ffmpeg ran %d times, want the failed attempt, the remainder, the join and the whole video", n)
+	}
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestDownloadDoesNotResumeWithAnFFmpegThatCannotDropPackets(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	t.Setenv("FAKE_NOISE_HELP", "  -dropamount <int>")
+	dir := t.TempDir()
+
+	out, err := Download(testStream(), "Film", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, out, "video")
+	calls := tools.calls(t)
+	if len(calls) != 2 || argAfter(calls[1], "-ss") != "" {
+		t.Fatalf("ffmpeg calls = %q, want the failed attempt and a download from the start", calls)
+	}
+	assertOnly(t, dir, "Film.mkv")
+}
+
+func TestDownloadResumeRefusesAJoinedStageSwappedWhileFFmpegRan(t *testing.T) {
+	installFakeTools(t)
+	failFirstAttempt(t)
+	dir := t.TempDir()
+	victim := plantVictim(t, dir)
+	t.Setenv("FAKE_VICTIM", victim)
+	t.Setenv("FAKE_SWAP", filepath.Join(dir, "Film.mkv.join.dpart"))
+	t.Setenv("FAKE_JOINED", "8=other")
+
+	if _, err := Download(testStream(), "Film", dir, ""); !errors.Is(err, safefile.ErrChanged) {
+		t.Fatalf("Download = %v, want ErrChanged", err)
+	}
+	assertIntact(t, victim)
+}

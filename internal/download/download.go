@@ -244,13 +244,11 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 	args = append(args, ffmpegHeaderArgs(stream)...)
 
 	// If resuming, seek past already-downloaded content on the input side.
+	var seekArg string
 	if resumeFromSec > 0 {
-		// Back up 2 seconds to avoid missing frames at the boundary.
-		seekSec := resumeFromSec - 2
-		if seekSec < 0 {
-			seekSec = 0
-		}
-		args = append(args, "-ss", strconv.FormatFloat(seekSec, 'f', 3, 64))
+		// Back up 2 seconds so that the join finds where the two parts overlap.
+		seekArg = strconv.FormatFloat(max(resumeFromSec-2, 0), 'f', 3, 64)
+		args = append(args, "-ss", seekArg)
 	}
 
 	args = append(args, "-i", stream.URL)
@@ -276,6 +274,10 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 		)
 	}
 
+	if seekArg != "" {
+		args = append(args, "-output_ts_offset", seekArg)
+	}
+
 	// Add metadata
 	return append(args,
 		"-metadata", fmt.Sprintf("title=%s", title),
@@ -289,7 +291,8 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 // runFFmpegDownload runs a single download attempt and replaces outputPath
 // only when it succeeds. It resumes from outputPath+partSuffix when an earlier
 // attempt of this run kept one with a readable duration: ffmpeg seeks past
-// that duration with -ss and the remainder is joined to it. Otherwise ffmpeg
+// that duration with -ss and the remainder is joined to it. When the two
+// cannot be joined exactly, the same attempt starts over. Otherwise ffmpeg
 // writes that file, which is kept after a failure, for the next attempt,
 // only if its duration can be read. A download with a subtitle file never
 // resumes and starts again from the beginning: the seek moves the video's
@@ -308,11 +311,19 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 			return nil, fmt.Errorf("keeping the earlier partial: %w", err)
 		}
 		finished, err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath, sec)
-		if err != nil {
+		if err == nil {
+			os.Remove(partPath)
+			return nil, nil
+		}
+		if !errors.Is(err, errCannotJoin) {
 			return finished, err
 		}
-		os.Remove(partPath)
-		return nil, nil
+		fmt.Fprintf(os.Stderr, "Starting over: %v\n", err)
+		part, _, err = safefile.ResumeAs(outputPath, partSuffix, 0o666)
+		if err != nil {
+			return nil, fmt.Errorf("creating download target: %w", err)
+		}
+		defer part.Abort()
 	}
 
 	if err := part.Truncate(); err != nil {
@@ -335,13 +346,18 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 // joins it to base and replaces outputPath with the result. base is not
 // modified. Both stages have fixed names and are kept no wider than base. The
 // join is refused if the remainder's name no longer names the file ffmpeg
-// was given.
+// was given. It returns errCannotJoin when the two do not join exactly.
 func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) (*unpublished, error) {
 	rest, err := safefile.BeginAt(outputPath, restSuffix, 0o666, base)
 	if err != nil {
 		return nil, fmt.Errorf("creating download target: %w", err)
 	}
 	defer rest.Abort()
+
+	basePackets, err := readJoinable(ffmpegPath, base)
+	if err != nil {
+		return nil, err
+	}
 
 	fmt.Fprintf(os.Stderr, "Resuming download from %s: %s\n",
 		formatProgressTime(int64(resumeFromSec*1_000_000)), outputPath)
@@ -351,7 +367,15 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 	if err := rest.Verify(); err != nil {
 		return nil, fmt.Errorf("checking the downloaded remainder: %w", err)
 	}
-	finished, err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name())
+	restPackets, err := readPackets(rest.File().Name())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCannotJoin, err)
+	}
+	plan, err := planJoin(basePackets, restPackets)
+	if err != nil {
+		return nil, err
+	}
+	finished, err := concatMKVFiles(ffmpegPath, outputPath, base, rest.File().Name(), plan)
 	if err != nil {
 		return finished, fmt.Errorf("concatenating resume parts: %w", err)
 	}
@@ -428,20 +452,23 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 	return nil
 }
 
-// concatMKVFiles joins first and second with ffmpeg's concat demuxer into a
-// stage kept no wider than first and replaces dest with the result. When
-// only that last rename fails, the joined video stays in its working file,
-// which is returned.
-func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error) {
+// concatMKVFiles joins first and second as plan says with ffmpeg's concat
+// demuxer into a stage kept no wider than first, checks its packets against
+// the plan and replaces dest with the result. When only that last rename
+// fails, the joined video stays in its working file, which is returned.
+func concatMKVFiles(ffmpegPath, dest, first, second string, plan joinPlan) (*unpublished, error) {
 	concatList := safefile.WorkName(dest, listSuffix)
 	os.Remove(concatList)
 	var content strings.Builder
-	for _, input := range []string{first, second} {
+	for i, input := range []string{first, second} {
 		line, err := concatlist.Entry(input)
 		if err != nil {
 			return nil, fmt.Errorf("writing concat list: %w", err)
 		}
 		content.WriteString(line + "\n")
+		if i == 0 {
+			fmt.Fprintf(&content, "duration %.6f\n", plan.restStart)
+		}
 	}
 	if err := safefile.WritePrivate(concatList, []byte(content.String())); err != nil {
 		return nil, fmt.Errorf("writing concat list: %w", err)
@@ -466,13 +493,24 @@ func concatMKVFiles(ffmpegPath, dest, first, second string) (*unpublished, error
 		"-y",
 		"-f", "concat",
 		"-safe", "0",
+		"-auto_convert", "0", // the concat demuxer otherwise rewrites H.264 packets
 		"-i", concatList,
 		"-c", "copy",
-		"-f", "matroska",
-		mergedArg,
 	)
+	cmd.Args = append(cmd.Args, plan.filterArgs()...)
+	cmd.Args = append(cmd.Args, "-f", "matroska", mergedArg)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("ffmpeg concat: %w\n%s", err, string(out))
+	}
+	if err := merged.Verify(); err != nil {
+		return nil, fmt.Errorf("checking the joined video: %w", err)
+	}
+	joined, err := readPackets(merged.File().Name())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCannotJoin, err)
+	}
+	if err := plan.check(joined); err != nil {
+		return nil, err
 	}
 	if err := merged.Commit(); err != nil {
 		return &unpublished{suffix: joinSuffix, file: merged.Info(), mode: merged.Mode(), noWiderThan: []string{first}}, fmt.Errorf("publishing concat output: %w", err)

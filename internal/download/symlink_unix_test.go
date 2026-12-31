@@ -19,6 +19,7 @@ import (
 )
 
 const guardFakeFFmpeg = `#!/bin/sh
+case " $* " in *" -h "*) echo "${FAKE_NOISE_HELP:-  -drop <string>}"; exit ;; esac
 printf '%s\n' "$@" >> "$FAKE_ARGS"
 printf -- '--\n' >> "$FAKE_ARGS"
 for a; do out=$a; done
@@ -45,12 +46,14 @@ fi
 case " $* " in
 *" concat "*)
 	if [ -n "$FAKE_CONCAT_FAIL" ]; then exit 1; fi
+	list=$(printf '%s\n' "$@" | sed -n '/^-i$/{n;p;}')
 	while read -r line; do
+		case "$line" in "duration "*) continue ;; esac
 		eval "input=${line#file }"
 		cat "$input" > /dev/null || exit 1
-	done < "$7" || exit 1
+	done < "$list" || exit 1
 	printf merged > "$last"
-	if [ -n "$FAKE_KEEP" ]; then cp -p "$7" "$FAKE_KEEP"; fi
+	if [ -n "$FAKE_KEEP" ]; then cp -p "$list" "$FAKE_KEEP"; fi
 	;;
 *) printf video > "$last" ;;
 esac
@@ -58,6 +61,20 @@ esac
 
 const guardFakeFFprobe = `#!/bin/sh
 for a; do file=$a; done
+case " $* " in
+*" -show_data_hash "*)
+	case "$file" in
+	*.rest.dpart) packets="10=b 11=c 12=d" ;;
+	*.join.dpart) packets=${FAKE_JOINED:-"8=a 10=b 11=c 12=d"} ;;
+	*) packets="8=a 10=b 11=c" ;;
+	esac
+	echo "index=0|codec_type=video"
+	for p in $packets; do echo "stream_index=0|pts_time=${p%=*}|data_hash=MD5:${p#*=}"; done
+	first=${packets%% *}
+	echo "start_time=${first%=*}"
+	exit
+	;;
+esac
 case "$file" in
 *.dpart) d=$FAKE_PART_DURATION ;;
 *.part) d=$FAKE_QUEUE_DURATION ;;
@@ -91,6 +108,8 @@ func installFakeTools(t *testing.T) fakeTools {
 	t.Setenv("FAKE_LS_DIR", "")
 	t.Setenv("FAKE_VICTIM", "")
 	t.Setenv("FAKE_KEEP", "")
+	t.Setenv("FAKE_JOINED", "")
+	t.Setenv("FAKE_NOISE_HELP", "")
 	t.Setenv("FAKE_DURATION", "")
 	return fakeTools{args: args}
 }
@@ -1503,7 +1522,7 @@ func TestDownloadResumesATitleWithAnApostrophe(t *testing.T) {
 		t.Fatal(err)
 	}
 	quoted := filepath.Join(dir, `Schindler'\''s List.mkv`)
-	if want := "file '" + quoted + ".dpart'\nfile '" + quoted + ".rest.dpart'\n"; string(listed) != want {
+	if want := "file '" + quoted + ".dpart'\nduration 2.000000\nfile '" + quoted + ".rest.dpart'\n"; string(listed) != want {
 		t.Fatalf("concat list = %q, want %q", listed, want)
 	}
 	assertContent(t, out, "merged")
