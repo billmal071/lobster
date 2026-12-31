@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,6 +169,7 @@ func TestHTTPSecondWriterDoesNotLeaveAHoleInTheFirstOnesFile(t *testing.T) {
 	data := bytes.Repeat([]byte("0123456789abcdef"), 4096)
 	half := len(data) / 2
 	finishFirst := make(chan struct{})
+	letFirstFinish := sync.OnceFunc(func() { close(finishFirst) })
 	firstDone := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/first", func(w http.ResponseWriter, r *http.Request) {
@@ -187,6 +189,7 @@ func TestHTTPSecondWriterDoesNotLeaveAHoleInTheFirstOnesFile(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+	defer letFirstFinish()
 
 	out := filepath.Join(t.TempDir(), "out.mkv")
 	if err := os.WriteFile(out+".part", data[:half], 0o644); err != nil {
@@ -229,7 +232,7 @@ func TestHTTPSecondWriterDoesNotLeaveAHoleInTheFirstOnesFile(t *testing.T) {
 			return partSize() < int64(half)
 		}
 	})
-	close(finishFirst)
+	letFirstFinish()
 
 	if err := <-first; err != nil {
 		t.Fatalf("first writer = %v, want it to finish", err)

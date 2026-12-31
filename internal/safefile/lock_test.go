@@ -15,12 +15,22 @@ import (
 	"testing"
 )
 
-const lockHelperEnv = "LOBSTER_TEST_LOCK_OUTPUT"
+const (
+	lockHelperEnv  = "LOBSTER_TEST_LOCK_OUTPUT"
+	lockContendEnv = "LOBSTER_TEST_CONTEND"
+)
 
 func TestLockHelperProcess(t *testing.T) {
 	dest := os.Getenv(lockHelperEnv)
 	if dest == "" {
 		t.Skip("run by the tests that need a second process")
+	}
+	if os.Getenv(lockContendEnv) != "" {
+		if err := lockRepeatedly(dest); err != nil {
+			fmt.Println("helper:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	if _, err := LockOutput(dest); err != nil {
 		fmt.Println("helper:", err)
@@ -29,6 +39,44 @@ func TestLockHelperProcess(t *testing.T) {
 	fmt.Println("helper: locked")
 	io.Copy(io.Discard, os.Stdin)
 	os.Exit(0)
+}
+
+func lockRepeatedly(dest string) error {
+	for taken := 0; taken < 300; {
+		l, err := LockOutput(dest)
+		if errors.Is(err, ErrInUse) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		marker, err := os.OpenFile(dest+".holder", os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("another process holds the lock too: %w", err)
+		}
+		marker.Close()
+		if err := os.Remove(marker.Name()); err != nil {
+			return err
+		}
+		l.Unlock()
+		taken++
+	}
+	return nil
+}
+
+func TestLockOutputHasOneHolderAtATimeAcrossProcesses(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestLockHelperProcess$")
+			cmd.Env = append(os.Environ(), lockHelperEnv+"="+dest, lockContendEnv+"=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%v: %s", err, out)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func lockInAnotherProcess(t *testing.T, dest string) (kill func()) {
