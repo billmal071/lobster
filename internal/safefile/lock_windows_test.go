@@ -7,7 +7,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestLockFileExError(t *testing.T) {
+func TestLockErrorsOfLockFileEx(t *testing.T) {
 	for _, tc := range []struct{ err, want error }{
 		{nil, nil},
 		{windows.ERROR_LOCK_VIOLATION, ErrInUse},

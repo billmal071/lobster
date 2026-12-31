@@ -24,7 +24,7 @@ func setLockWait(t *testing.T, d time.Duration) {
 	lockWait = d
 }
 
-func eachEngine(t *testing.T, status int, run func(t *testing.T, download func(ctx context.Context, out string) error, requests *atomic.Int32)) {
+func eachEngine(t *testing.T, status int, run func(t *testing.T, download func(ctx context.Context, out string, progress ProgressFunc) error, requests *atomic.Int32)) {
 	t.Helper()
 	for _, kind := range []string{"http", "hls"} {
 		t.Run(kind, func(t *testing.T) {
@@ -45,8 +45,8 @@ func eachEngine(t *testing.T, status int, run func(t *testing.T, download func(c
 				e = &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
 				url = srv.URL + "/list.m3u8"
 			}
-			run(t, func(ctx context.Context, out string) error {
-				return e.Resume(ctx, url, out, Headers{}, nil)
+			run(t, func(ctx context.Context, out string, progress ProgressFunc) error {
+				return e.Resume(ctx, url, out, Headers{}, progress)
 			}, &requests)
 		})
 	}
@@ -76,12 +76,12 @@ func assertOutputFree(t *testing.T, out string) {
 }
 
 func TestEnginesTouchNothingOfAnOutputAnotherDownloadHolds(t *testing.T) {
-	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string) error, requests *atomic.Int32) {
+	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string, ProgressFunc) error, requests *atomic.Int32) {
 		setLockWait(t, 20*time.Millisecond)
 		out := filepath.Join(t.TempDir(), "out.mkv")
 		defer holdOutput(t, out).Unlock()
 
-		if err := download(context.Background(), out); !errors.Is(err, safefile.ErrInUse) {
+		if err := download(context.Background(), out, nil); !errors.Is(err, safefile.ErrInUse) {
 			t.Errorf("download = %v, want ErrInUse", err)
 		}
 		if n := requests.Load(); n != 0 {
@@ -98,7 +98,7 @@ func TestEnginesTouchNothingOfAnOutputAnotherDownloadHolds(t *testing.T) {
 }
 
 func TestEnginesWaitForADownloadThatIsStopping(t *testing.T) {
-	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string) error, _ *atomic.Int32) {
+	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string, ProgressFunc) error, _ *atomic.Int32) {
 		out := filepath.Join(t.TempDir(), "out.mkv")
 		held := holdOutput(t, out)
 		var released atomic.Bool
@@ -107,7 +107,7 @@ func TestEnginesWaitForADownloadThatIsStopping(t *testing.T) {
 			held.Unlock()
 		})
 
-		if err := download(context.Background(), out); err != nil {
+		if err := download(context.Background(), out, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !released.Load() {
@@ -119,13 +119,13 @@ func TestEnginesWaitForADownloadThatIsStopping(t *testing.T) {
 }
 
 func TestEnginesStopWaitingForTheOutputWhenCancelled(t *testing.T) {
-	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string) error, requests *atomic.Int32) {
+	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string, ProgressFunc) error, requests *atomic.Int32) {
 		out := filepath.Join(t.TempDir(), "out.mkv")
 		defer holdOutput(t, out).Unlock()
 		ctx, cancel := context.WithCancel(context.Background())
 		time.AfterFunc(20*time.Millisecond, cancel)
 
-		if err := download(ctx, out); !errors.Is(err, context.Canceled) {
+		if err := download(ctx, out, nil); !errors.Is(err, context.Canceled) {
 			t.Errorf("download = %v, want context.Canceled", err)
 		}
 		if n := requests.Load(); n != 0 {
@@ -134,10 +134,30 @@ func TestEnginesStopWaitingForTheOutputWhenCancelled(t *testing.T) {
 	})
 }
 
+func TestEnginesHoldTheOutputUntilTheVideoIsDownloaded(t *testing.T) {
+	eachEngine(t, http.StatusOK, func(t *testing.T, download func(context.Context, string, ProgressFunc) error, _ *atomic.Int32) {
+		out := filepath.Join(t.TempDir(), "out.mkv")
+		reports := 0
+		err := download(context.Background(), out, func(int64, int64) {
+			reports++
+			if l, err := safefile.LockOutput(out); !errors.Is(err, safefile.ErrInUse) {
+				t.Errorf("lock during the download = %v, %v, want ErrInUse", l, err)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reports == 0 {
+			t.Fatal("no progress was reported")
+		}
+		assertOutputFree(t, out)
+	})
+}
+
 func TestEnginesReleaseTheOutputAfterAFailedDownload(t *testing.T) {
-	eachEngine(t, http.StatusInternalServerError, func(t *testing.T, download func(context.Context, string) error, _ *atomic.Int32) {
+	eachEngine(t, http.StatusInternalServerError, func(t *testing.T, download func(context.Context, string, ProgressFunc) error, _ *atomic.Int32) {
 		out := filepath.Join(t.TempDir(), "show", "out.mkv")
-		if err := download(context.Background(), out); err == nil {
+		if err := download(context.Background(), out, nil); err == nil {
 			t.Fatal("download = nil, want the server's failure")
 		}
 		assertOutputFree(t, out)
