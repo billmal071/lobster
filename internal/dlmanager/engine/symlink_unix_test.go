@@ -466,9 +466,8 @@ func TestHLSDirectConcatKeepsThePreviousOutputWhenCancelled(t *testing.T) {
 	assertNoStage(t, filepath.Dir(out))
 }
 
-// overlapServer answers /full with full at once. A request for /held waits
-// until release is closed, after reporting itself on arrived, and is then
-// answered by late; held counts those requests.
+// overlapServer holds each request until release is closed, after reporting
+// it on arrived, and then has late answer it; held counts the requests.
 type overlapServer struct {
 	*httptest.Server
 	arrived chan struct{}
@@ -479,14 +478,10 @@ type overlapServer struct {
 
 func (o *overlapServer) letGo() { o.once.Do(func() { close(o.release) }) }
 
-func newOverlapServer(t *testing.T, full []byte, late func(n int32, w http.ResponseWriter, r *http.Request)) *overlapServer {
+func newOverlapServer(t *testing.T, late func(n int32, w http.ResponseWriter, r *http.Request)) *overlapServer {
 	t.Helper()
 	o := &overlapServer{arrived: make(chan struct{}, 8), release: make(chan struct{})}
 	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/full" {
-			w.Write(full)
-			return
-		}
 		n := o.held.Add(1)
 		o.arrived <- struct{}{}
 		<-o.release
@@ -500,17 +495,17 @@ func newOverlapServer(t *testing.T, full []byte, late func(n int32, w http.Respo
 }
 
 // publishWhileAnotherWorkerHoldsThePart starts a Resume that opens the .part
-// and waits on its request, lets a second worker download and publish the
-// same output, then lets the first request be answered. It returns the
-// first worker's error.
-func publishWhileAnotherWorkerHoldsThePart(t *testing.T, o *overlapServer, out string) error {
+// and waits on its request, publishes full through the same .part as a worker
+// that takes no output lock would, then lets the request be answered. It
+// returns the first worker's error.
+func publishWhileAnotherWorkerHoldsThePart(t *testing.T, o *overlapServer, out string, full []byte) error {
 	t.Helper()
 	if err := os.WriteFile(out+".part", []byte("0123456789"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := &HTTPEngine{Client: o.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
 	done := make(chan error, 1)
-	go func() { done <- e.Resume(context.Background(), o.URL+"/held", out, Headers{}, nil) }()
+	go func() { done <- e.Resume(context.Background(), o.URL, out, Headers{}, nil) }()
 	select {
 	case <-o.arrived:
 	case err := <-done:
@@ -518,7 +513,17 @@ func publishWhileAnotherWorkerHoldsThePart(t *testing.T, o *overlapServer, out s
 	case <-time.After(10 * time.Second):
 		t.Fatal("the worker's request did not reach the server")
 	}
-	if err := e.Download(context.Background(), o.URL+"/full", out, Headers{}, nil); err != nil {
+	other, _, err := safefile.Resume(out, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Truncate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.File().Write(full); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	o.letGo()
@@ -544,12 +549,12 @@ func assertPublishedFileUntouched(t *testing.T, out string, full []byte, err err
 
 func TestHTTPWorkerDoesNotTruncateAFileAnotherWorkerPublished(t *testing.T) {
 	full := bytes.Repeat([]byte("v"), 8000)
-	o := newOverlapServer(t, full, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+	o := newOverlapServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("short"))
 	})
 	out := filepath.Join(t.TempDir(), "out.mkv")
 
-	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out, full)
 
 	assertPublishedFileUntouched(t, out, full, err)
 	if n := o.held.Load(); n != 1 {
@@ -559,14 +564,14 @@ func TestHTTPWorkerDoesNotTruncateAFileAnotherWorkerPublished(t *testing.T) {
 
 func TestHTTPWorkerDoesNotAppendToAFileAnotherWorkerPublished(t *testing.T) {
 	full := bytes.Repeat([]byte("v"), 8000)
-	o := newOverlapServer(t, full, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+	o := newOverlapServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Range", "bytes 10-13/14")
 		w.WriteHeader(http.StatusPartialContent)
 		w.Write([]byte("tail"))
 	})
 	out := filepath.Join(t.TempDir(), "out.mkv")
 
-	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out, full)
 
 	assertPublishedFileUntouched(t, out, full, err)
 	if n := o.held.Load(); n != 1 {
@@ -576,7 +581,7 @@ func TestHTTPWorkerDoesNotAppendToAFileAnotherWorkerPublished(t *testing.T) {
 
 func TestHTTPWorkerDoesNotRetryIntoAFileAnotherWorkerPublished(t *testing.T) {
 	full := bytes.Repeat([]byte("v"), 8000)
-	o := newOverlapServer(t, full, func(n int32, w http.ResponseWriter, _ *http.Request) {
+	o := newOverlapServer(t, func(n int32, w http.ResponseWriter, _ *http.Request) {
 		if n == 1 {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -586,7 +591,7 @@ func TestHTTPWorkerDoesNotRetryIntoAFileAnotherWorkerPublished(t *testing.T) {
 	})
 	out := filepath.Join(t.TempDir(), "out.mkv")
 
-	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out, full)
 
 	assertPublishedFileUntouched(t, out, full, err)
 	if n := o.held.Load(); n != 1 {
@@ -596,7 +601,7 @@ func TestHTTPWorkerDoesNotRetryIntoAFileAnotherWorkerPublished(t *testing.T) {
 
 func TestHTTPWorkerLeavesTheModeOfAFileAnotherWorkerPublished(t *testing.T) {
 	full := bytes.Repeat([]byte("v"), 8000)
-	o := newOverlapServer(t, full, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+	o := newOverlapServer(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("short"))
 	})
 	out := filepath.Join(t.TempDir(), "out.mkv")
@@ -607,7 +612,7 @@ func TestHTTPWorkerLeavesTheModeOfAFileAnotherWorkerPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := publishWhileAnotherWorkerHoldsThePart(t, o, out)
+	err := publishWhileAnotherWorkerHoldsThePart(t, o, out, full)
 
 	fi, statErr := os.Stat(out)
 	if statErr != nil {
