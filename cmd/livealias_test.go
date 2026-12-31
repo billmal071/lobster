@@ -221,3 +221,63 @@ func TestMergeLiveSourcesKeepsACatalogHostThatOnlyLowercasesToAConfiguredOne(t *
 		t.Fatalf("aliases = %v, want none", aliases)
 	}
 }
+
+func TestLiveTVSourcesContextListsARepeatedConfiguredPlaylistOnce(t *testing.T) {
+	upper := "http://LAN.example/list.m3u"
+	lower := "http://lan.example/list.m3u"
+	other := "http://other.example/list.m3u"
+	catalogSpelling := "http://Lan.example/list.m3u"
+	for _, tc := range []struct {
+		name       string
+		configured []string
+		catalog    *tbcpl.Catalog
+		want       []string
+		minted     string
+	}{
+		{
+			name:       "catalog drops a duplicate spelling",
+			configured: []string{upper, other, upper},
+			catalog: &tbcpl.Catalog{Sites: []tbcpl.Site{
+				{URL: lower, Category: "livetv", Enabled: true, Status: "trusted"},
+			}},
+			want:   []string{upper, other},
+			minted: lower,
+		},
+		{
+			name:       "no catalog",
+			configured: []string{upper, other, upper},
+			want:       []string{upper, other},
+			minted:     upper,
+		},
+		{
+			name:       "distinct configured spellings are both kept",
+			configured: []string{upper, lower, upper, lower},
+			catalog: &tbcpl.Catalog{Sites: []tbcpl.Site{
+				{URL: catalogSpelling, Category: "livetv", Enabled: true, Status: "trusted"},
+			}},
+			want:   []string{upper, lower},
+			minted: lower,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedTBCPLCatalog(t, &config.Config{
+				TBCPLFeed: true,
+				LiveTV:    config.LiveTVConfig{Playlists: tc.configured},
+			}, tc.catalog)
+			t.Cleanup(func() { setLiveSourceAliases(nil) })
+
+			sources := liveTVSourcesContext(context.Background())
+			if !reflect.DeepEqual(sources, tc.want) {
+				t.Errorf("sources = %v, want %v", sources, tc.want)
+			}
+			var chs []provider.Channel
+			for _, s := range sources {
+				chs = append(chs, provider.Channel{Name: "News", TVGID: "n", Source: s})
+			}
+			r := playRef{Title: "News", TVGID: "n", Source: displaySource(tc.minted), SrcKey: sourceKey(tc.minted)}
+			if got := filterBySource(chs, r); len(got) != 1 {
+				t.Fatalf("ref minted from %q matched %d channels, want 1", tc.minted, len(got))
+			}
+		})
+	}
+}

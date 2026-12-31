@@ -78,40 +78,38 @@ func liveTVSources() []string { return liveTVSourcesContext(context.Background()
 // bounds the playlist load, so the deadline they advertise covers discovering
 // the sources as well as loading them.
 func liveTVSourcesContext(ctx context.Context) []string {
-	sources := configuredLiveSources()
-	cat := tbcplCatalogContext(ctx)
-	if cat == nil {
-		setLiveSourceAliases(nil)
-		return sources
+	var catalog []string
+	if cat := tbcplCatalogContext(ctx); cat != nil {
+		catalog = cat.LivePlaylists(cfg != nil && cfg.TBCPLIncludeUntrusted)
 	}
-	include := cfg != nil && cfg.TBCPLIncludeUntrusted
-	merged, aliases := mergeLiveSources(sources, cat.LivePlaylists(include))
+	merged, aliases := mergeLiveSources(configuredLiveSources(), catalog)
 	setLiveSourceAliases(aliases)
 	return merged
 }
 
-// mergeLiveSources appends the catalog playlists that no configured source
-// already names (compared by provider.LiveSourceKey). The second result maps a
-// retained source, by its exact spelling, to the catalog spellings dropped as
-// its duplicates, so refs minted from a dropped spelling still match. A
-// spelling that is itself retained is never an alias, and a dropped spelling
-// is recorded only when exactly one retained source shares its key: with
-// several case-variants configured, no single one can own it, so refs minted
-// from it stop matching and the caller is told to re-run 'lobster channels'.
+// mergeLiveSources lists each exact configured source once, then appends the
+// catalog playlists that no configured source already names (compared by
+// provider.LiveSourceKey). The second result maps a retained source, by its
+// exact spelling, to the catalog spellings dropped as its duplicates, so refs
+// minted from a dropped spelling still match. A spelling that is itself
+// retained is never an alias, and a dropped spelling is recorded only when
+// exactly one retained source shares its key: with several case-variants
+// configured, no single one can own it, so refs minted from it stop matching
+// and the caller is told to re-run 'lobster channels'.
 func mergeLiveSources(configured, catalog []string) ([]string, map[string][]string) {
-	sources := append([]string(nil), configured...)
+	var sources []string
 	retained := map[string][]string{}
 	exact := map[string]bool{}
 	note := func(s string) {
-		if exact[s] {
-			return
-		}
 		exact[s] = true
 		key := provider.LiveSourceKey(s)
 		retained[key] = append(retained[key], s)
 	}
-	for _, s := range sources {
-		note(s)
+	for _, s := range configured {
+		if !exact[s] {
+			sources = append(sources, s)
+			note(s)
+		}
 	}
 	var dropped []string
 	for _, pl := range catalog {
