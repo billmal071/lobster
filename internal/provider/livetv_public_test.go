@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1116,4 +1117,32 @@ func TestProxiedRedirectToANonASCIIHostCarriesTheCheckedHost(t *testing.T) {
 	if !reflect.DeepEqual(targets, want) {
 		t.Fatalf("proxy saw %v, want %v", targets, want)
 	}
+}
+
+func TestNewPublicOnlyDialerReachesAThirdAddressWithinTheLoadBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, peer := net.Pipe()
+		defer conn.Close()
+		defer peer.Close()
+		g := newPublicOnlyDialer()
+		g.resolver = fakeResolver{"three.example": {"93.184.216.1", "93.184.216.2", "93.184.216.3"}}
+		g.proxyFor = func(*http.Request) (*url.URL, error) { return nil, nil }
+		g.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == "93.184.216.3:80" && ctx.Err() == nil {
+				return conn, nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), LiveLoadBudget)
+		defer cancel()
+		got, err := g.dialContext(ctx, "tcp", "three.example:80")
+		if err != nil {
+			t.Fatalf("two stalled addresses used up the %v load budget: %v", LiveLoadBudget, err)
+		}
+		if got != conn {
+			t.Fatal("dial returned a different connection than the third address's")
+		}
+		synctest.Wait()
+	})
 }
