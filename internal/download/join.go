@@ -225,8 +225,9 @@ func planJoin(base, rest packetIndex) (joinPlan, error) {
 }
 
 // repeatedFrom returns the one index of base from which rest repeats base up
-// to its end, at times that differ by shift give or take tolerance. The last
-// packet of base may differ when others match.
+// to its end with the same spacing, starting at a time that differs by shift
+// give or take tolerance. The data of the last packet of base may differ when
+// others match.
 func repeatedFrom(base, rest []packet, shift, tolerance float64) (int, bool) {
 	found := -1
 	for i := range base {
@@ -248,6 +249,9 @@ func repeatedFrom(base, rest []packet, shift, tolerance float64) (int, bool) {
 func samePackets(base, rest []packet) bool {
 	for i := range base {
 		if base[i].hash != rest[i].hash && (i == 0 || i < len(base)-1) {
+			return false
+		}
+		if math.Abs((base[i].at-base[0].at)-(rest[i].at-rest[0].at)) > timestampError {
 			return false
 		}
 	}

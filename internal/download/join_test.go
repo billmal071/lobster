@@ -107,6 +107,12 @@ func TestPlanJoinRefusesPartsItCannotLineUp(t *testing.T) {
 				rest.streams[0].packets[i].at += 1
 			}
 		},
+		"the video drifts inside the overlap": func(_, rest *packetIndex) {
+			for i := range rest.streams[0].packets[1:] {
+				rest.streams[0].packets[i+1].at += 0.4
+			}
+		},
+		"the last repeated packet is late": func(_, rest *packetIndex) { rest.streams[0].packets[2].at += 0.04 },
 		"the audio matches at another time": func(_, rest *packetIndex) {
 			for i := range rest.streams[1].packets {
 				rest.streams[1].packets[i].at += 0.02
