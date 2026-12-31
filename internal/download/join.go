@@ -180,6 +180,16 @@ func (x packetIndex) video() (int, bool) {
 	return video, found && !math.IsNaN(x.start)
 }
 
+// firstStreamEnd returns the time of the last packet of the stream that ends
+// first. Streams delivered in separate fragments can end a segment apart.
+func (x packetIndex) firstStreamEnd() float64 {
+	end := math.Inf(1)
+	for _, s := range x.streams {
+		end = min(end, s.packets[len(s.packets)-1].at)
+	}
+	return end
+}
+
 // planJoin finds where rest begins in base by comparing the packets
 // themselves. It fails unless every stream has exactly one place where rest
 // repeats the end of base.

@@ -64,9 +64,9 @@ for a; do file=$a; done
 case " $* " in
 *" -show_data_hash "*)
 	case "$file" in
-	*.rest.dpart) packets="10=b 11=c 12=d" ;;
-	*.join.dpart) packets=${FAKE_JOINED:-"8=a 10=b 11=c 12=d"} ;;
-	*) packets="8=a 10=b 11=c" ;;
+	*.rest.dpart) packets="10=b 12=c 13=d" ;;
+	*.join.dpart) packets=${FAKE_JOINED:-"8=a 10=b 12=c 13=d"} ;;
+	*) packets="8=a 10=b 12=c" ;;
 	esac
 	echo "index=0|codec_type=video"
 	for p in $packets; do echo "stream_index=0|pts_time=${p%=*}|data_hash=MD5:${p#*=}"; done
@@ -863,7 +863,7 @@ func TestDownloadRemainderFailsBeforeFFmpegWhenItsBaseIsGone(t *testing.T) {
 	dir := t.TempDir()
 	output := filepath.Join(dir, "Film.mkv")
 
-	_, err := downloadRemainder(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output, output+".dpart", 30)
+	_, err := downloadRemainder(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output, output+".dpart")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}

@@ -200,6 +200,26 @@ func TestResumedDownloadPlaysLikeAnUninterruptedOne(t *testing.T) {
 	}
 }
 
+func TestResumedDownloadKeepsAPartWhoseAudioAndVideoEndASegmentApart(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := f.clip(t, "fmp4.m3u8", 100, "-hls_segment_type", "fmp4", "-hls_time", "4", "-hls_list_size", "0")
+	for name, ends := range map[string]struct{ video, audio string }{
+		"audio ends first": {"20", "15.5"},
+		"video ends first": {"15.5", "20"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resumeFrom(t, f, src, func(part string) {
+				f.run(t, "-i", src, "-c", "copy",
+					"-bsf:v", "noise=drop='gt(dts*tb,"+ends.video+")'",
+					"-bsf:a", "noise=drop='gt(dts*tb,"+ends.audio+")'", "-f", "matroska", part)
+			})
+			if f.countRuns(t, "-i "+src+" -c:v copy") != 1 {
+				t.Fatal("the video was downloaded again from the start")
+			}
+		})
+	}
+}
+
 func TestResumedDownloadReplacesAPacketThePartHoldsCutShort(t *testing.T) {
 	f := requireFFmpeg(t)
 	src := f.clip(t, "a.ts", 25, "-b:v", "2M")
@@ -253,7 +273,7 @@ func TestDownloadStartsOverAPartWithASubtitleStream(t *testing.T) {
 func TestDownloadStartsOverWhenTheJoinedPacketsAreNotThePlannedOnes(t *testing.T) {
 	tools := installFakeTools(t)
 	failFirstAttempt(t)
-	t.Setenv("FAKE_JOINED", "8=a 10=b 12=d")
+	t.Setenv("FAKE_JOINED", "8=a 10=b 13=d")
 	dir := t.TempDir()
 
 	out, err := Download(testStream(), "Film", dir, "")
@@ -298,4 +318,23 @@ func TestDownloadResumeRefusesAJoinedStageSwappedWhileFFmpegRan(t *testing.T) {
 		t.Fatalf("Download = %v, want ErrChanged", err)
 	}
 	assertIntact(t, victim)
+}
+
+func TestDownloadDoesNotStartOverWhenFFmpegFailsToJoin(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	t.Setenv("FAKE_CONCAT_FAIL", "1")
+
+	if _, err := Download(testStream(), "Film", t.TempDir(), ""); err == nil || !strings.Contains(err.Error(), "ffmpeg concat") {
+		t.Fatalf("Download = %v, want the failed join", err)
+	}
+	calls := tools.calls(t)
+	if len(calls) != 5 {
+		t.Fatalf("ffmpeg ran %d times, want the failed attempt and two remainders and joins", len(calls))
+	}
+	for _, call := range calls[1:] {
+		if argAfter(call, "-ss") == "" && argAfter(call, "-safe") == "" {
+			t.Fatalf("the video was downloaded from the start: %q", call)
+		}
+	}
 }

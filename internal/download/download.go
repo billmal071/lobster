@@ -306,11 +306,11 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	defer part.Abort()
 	partPath := part.File().Name()
 
-	if sec := probeDuration(partPath); subFile == "" && sec > 0 {
+	if subFile == "" && probeDuration(partPath) > 0 {
 		if err := part.Keep(); err != nil {
 			return nil, fmt.Errorf("keeping the earlier partial: %w", err)
 		}
-		finished, err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath, sec)
+		finished, err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath)
 		if err == nil {
 			os.Remove(partPath)
 			return nil, nil
@@ -342,12 +342,12 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	return nil, nil
 }
 
-// downloadRemainder downloads the stream from resumeFromSec on into a stage,
-// joins it to base and replaces outputPath with the result. base is not
+// downloadRemainder downloads what base does not hold yet into a stage, joins
+// it to base and replaces outputPath with the result. base is not
 // modified. Both stages have fixed names and are kept no wider than base. The
 // join is refused if the remainder's name no longer names the file ffmpeg
 // was given. It returns errCannotJoin when the two do not join exactly.
-func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, resumeFromSec float64) (*unpublished, error) {
+func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string) (*unpublished, error) {
 	rest, err := safefile.BeginAt(outputPath, restSuffix, 0o666, base)
 	if err != nil {
 		return nil, fmt.Errorf("creating download target: %w", err)
@@ -359,6 +359,7 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 		return nil, err
 	}
 
+	resumeFromSec := basePackets.firstStreamEnd()
 	fmt.Fprintf(os.Stderr, "Resuming download from %s: %s\n",
 		formatProgressTime(int64(resumeFromSec*1_000_000)), outputPath)
 	if err := runFFmpeg(ffmpegPath, rest, stream, title, subFile, resumeFromSec); err != nil {
