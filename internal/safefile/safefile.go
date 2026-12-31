@@ -76,7 +76,7 @@ func Begin(dest string, perm os.FileMode) (*Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return beginNamed(dest, name, perm, false, nil)
+	return beginNamed(dest, name, perm, false, false, nil)
 }
 
 // BeginAt is Begin with the fixed stage name WorkName(dest, suffix).
@@ -85,10 +85,13 @@ func Begin(dest string, perm os.FileMode) (*Stage, error) {
 // each regular file named in noWiderThan, in mode and in group as for dest,
 // when it is created and again at Commit.
 func BeginAt(dest, suffix string, perm os.FileMode, noWiderThan ...string) (*Stage, error) {
-	return beginNamed(dest, WorkName(dest, suffix), perm, true, noWiderThan)
+	return beginNamed(dest, WorkName(dest, suffix), perm, true, false, noWiderThan)
 }
 
-func beginNamed(dest, name string, perm os.FileMode, replace bool, limits []string) (*Stage, error) {
+// beginNamed creates the stage name for dest. With exact its final mode is
+// perm without the umask, still no wider than the file at dest and each of
+// limits.
+func beginNamed(dest, name string, perm os.FileMode, replace, exact bool, limits []string) (*Stage, error) {
 	readers, err := readersOf(dest, limits)
 	if err != nil {
 		return nil, err
@@ -103,6 +106,9 @@ func beginNamed(dest, name string, perm os.FileMode, replace bool, limits []stri
 	s, err := newStage(f, name, dest, perm, readers, false, false)
 	if err != nil {
 		return nil, err
+	}
+	if exact {
+		s.mode = publishMode(createMode(perm, readers), s.id, readers)
 	}
 	s.limits = limits
 	return s, nil
@@ -601,20 +607,22 @@ func WriteFile(name string, data []byte, perm os.FileMode) error {
 }
 
 // WritePrivate is WriteFile for a file only this user's processes read: its
-// mode is 0600 whatever the umask, and no wider than a file already at name.
+// mode is 0600 whatever the umask, and no wider than a file at name when
+// the write starts or when it is committed.
 func WritePrivate(name string, data []byte) error {
 	return writeStaged(name, data, 0o600, true)
 }
 
 func writeStaged(name string, data []byte, perm os.FileMode, exact bool) error {
-	s, err := Begin(name, perm)
+	stage, err := stageName(name)
+	if err != nil {
+		return err
+	}
+	s, err := beginNamed(name, stage, perm, false, exact, nil)
 	if err != nil {
 		return err
 	}
 	defer s.Abort()
-	if exact {
-		s.mode = perm
-	}
 	if _, err := s.f.Write(data); err != nil {
 		return err
 	}

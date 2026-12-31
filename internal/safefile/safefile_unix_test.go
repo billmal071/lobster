@@ -1675,3 +1675,29 @@ func TestWriteFileKeepsItsModeUnderTheUmask(t *testing.T) {
 	}
 	assertMode(t, name, 0o640)
 }
+
+func TestWritePrivateKeepsTheLimitOfAFileRemovedBeforeCommit(t *testing.T) {
+	for _, mask := range []int{0o022, 0o444} {
+		dir := t.TempDir()
+		name := filepath.Join(dir, "list.txt")
+		writeFile(t, name, "old")
+		chmod(t, name, 0o400)
+		prev := BeforeCommit
+		BeforeCommit = func(_, dest string) {
+			if err := os.Remove(dest); err != nil {
+				t.Fatal(err)
+			}
+		}
+		old := syscall.Umask(mask)
+		err := WritePrivate(name, []byte("lines"))
+		syscall.Umask(old)
+		BeforeCommit = prev
+		if err != nil {
+			t.Fatalf("umask %o: %v", mask, err)
+		}
+		assertMode(t, name, 0o400)
+		if got := readFile(t, name); got != "lines" {
+			t.Fatalf("umask %o: content = %q", mask, got)
+		}
+	}
+}
