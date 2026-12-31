@@ -12,6 +12,10 @@ import (
 // ErrInUse is returned by LockOutput while another holder has the lock.
 var ErrInUse = errors.New("another lobster download is writing this file")
 
+// ErrNotLockFile is returned by LockOutput when the file at the lock's name
+// is not empty, so not one LockOutput made.
+var ErrNotLockFile = errors.New("not a lobster lock file: it has content")
+
 var errLockUnsupported = errors.New("the filesystem does not support file locks")
 
 const maxLockTries = 100
@@ -32,8 +36,9 @@ type OutputLock struct {
 // when this or another process holds it. The lock is an operating system
 // lock on the empty file WorkName(dest, ".lock"), so it ends with the
 // process that holds it: a file a killed run left there is locked and used.
-// A symlink or other non-regular file there is refused and left alone. On a
-// filesystem without file locks only this process is kept out.
+// A symlink or other non-regular file there is refused and left alone, as is
+// a file with content. On a filesystem without file locks only this process
+// is kept out.
 func LockOutput(dest string) (*OutputLock, error) {
 	name := WorkName(dest, ".lock")
 	var removing error
@@ -106,6 +111,9 @@ func lockOpened(f *os.File, name string) (*OutputLock, error) {
 	if !l.named() {
 		return nil, ErrChanged
 	}
+	if id.Size() > 0 {
+		return nil, ErrNotLockFile
+	}
 	held[l] = true
 	return l, nil
 }
@@ -115,18 +123,19 @@ func (l *OutputLock) named() bool {
 	return err == nil && os.SameFile(l.id, cur)
 }
 
-// Unlock removes the lock file, while its name still names it, and releases
-// the lock. Call it once.
+// Unlock removes the lock file, while its name still names it and it is
+// empty, and releases the lock. Call it once.
 func (l *OutputLock) Unlock() {
 	heldMu.Lock()
 	defer heldMu.Unlock()
 	delete(held, l)
-	named := l.named()
+	cur, err := os.Lstat(l.name)
+	ours := err == nil && os.SameFile(l.id, cur) && cur.Size() == 0
 	// Windows cannot remove an open file; elsewhere removing it after the unlock could take a file another process has locked.
 	if runtime.GOOS == "windows" {
 		l.f.Close()
 	}
-	if named {
+	if ours {
 		os.Remove(l.name)
 	}
 	unlockFile(l.f)

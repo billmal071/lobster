@@ -351,3 +351,32 @@ func TestLockOutputHasOneHolderAtATimeUnderContention(t *testing.T) {
 		t.Fatal("nobody took the lock")
 	}
 }
+
+func TestLockOutputRefusesAFileWithContentAtItsNameAndKeepsIt(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	if err := os.WriteFile(dest+".lock", []byte("someone's notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LockOutput(dest)
+	if err == nil {
+		l.Unlock()
+	}
+	if !errors.Is(err, ErrNotLockFile) {
+		t.Errorf("lock = %v, want ErrNotLockFile", err)
+	}
+	if got := readFile(t, dest+".lock"); got != "someone's notes" {
+		t.Errorf("file = %q, want it untouched", got)
+	}
+}
+
+func TestUnlockKeepsALockFileThatWasWrittenTo(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "out.mkv")
+	l := mustLock(t, dest)
+	if _, err := l.f.WriteString("someone's notes"); err != nil {
+		t.Fatal(err)
+	}
+	l.Unlock()
+	if got := readFile(t, dest+".lock"); got != "someone's notes" {
+		t.Errorf("file = %q, want it untouched", got)
+	}
+}
