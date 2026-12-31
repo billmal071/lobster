@@ -1,0 +1,124 @@
+package safefile
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"runtime"
+	"sync"
+)
+
+// ErrInUse is returned by LockOutput while another holder has the lock.
+var ErrInUse = errors.New("another lobster download is writing this file")
+
+var errLockUnsupported = errors.New("the filesystem does not support file locks")
+
+const maxLockTries = 100
+
+var (
+	heldMu sync.Mutex
+	held   = map[*OutputLock]bool{}
+)
+
+// OutputLock is the right to write one destination and its working files.
+type OutputLock struct {
+	f    *os.File
+	name string
+	id   os.FileInfo
+}
+
+// LockOutput takes the lock on dest without waiting and returns ErrInUse
+// when this or another process holds it. The lock is an operating system
+// lock on the empty file WorkName(dest, ".lock"), so it ends with the
+// process that holds it: a file a killed run left there is locked and used.
+// A symlink or other non-regular file there is refused and left alone. On a
+// filesystem without file locks only this process is kept out.
+func LockOutput(dest string) (*OutputLock, error) {
+	name := WorkName(dest, ".lock")
+	for range maxLockTries {
+		f, err := openLockFile(name)
+		if errors.Is(err, ErrChanged) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		l, err := lockOpened(f, name)
+		if err == nil {
+			return l, nil
+		}
+		f.Close()
+		if !errors.Is(err, ErrChanged) {
+			return nil, &os.PathError{Op: "lock", Path: dest, Err: err}
+		}
+	}
+	return nil, &os.PathError{Op: "lock", Path: dest, Err: ErrInUse}
+}
+
+// openLockFile opens the lock file at name, creating it when there is none.
+// It returns ErrChanged when a file appeared or went away meanwhile.
+func openLockFile(name string) (*os.File, error) {
+	there, err := regularOrAbsent(name)
+	if err != nil {
+		return nil, err
+	}
+	if there == nil {
+		return createExclusive(name, 0o666)
+	}
+	f, err := os.OpenFile(name, os.O_RDWR|existingNoFollow, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		f, err = os.OpenFile(name, os.O_RDONLY|existingNoFollow, 0)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, &os.PathError{Op: "open", Path: name, Err: ErrChanged}
+	}
+	return f, refuseSymlink(err)
+}
+
+// lockOpened locks f and returns ErrChanged when name does not name f once
+// it is locked, as after its last holder removed it.
+func lockOpened(f *os.File, name string) (*OutputLock, error) {
+	id, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	for other := range held {
+		if os.SameFile(other.id, id) {
+			return nil, ErrInUse
+		}
+	}
+	if err := lockFile(f); err != nil && !errors.Is(err, errLockUnsupported) {
+		return nil, err
+	}
+	l := &OutputLock{f: f, name: name, id: id}
+	if !l.named() {
+		return nil, ErrChanged
+	}
+	held[l] = true
+	return l, nil
+}
+
+func (l *OutputLock) named() bool {
+	cur, err := os.Lstat(l.name)
+	return err == nil && os.SameFile(l.id, cur)
+}
+
+// Unlock removes the lock file, while its name still names it, and releases
+// the lock. Call it once.
+func (l *OutputLock) Unlock() {
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	delete(held, l)
+	named := l.named()
+	// Windows cannot remove an open file; elsewhere removing it after the unlock could take a file another process has locked.
+	if runtime.GOOS == "windows" {
+		l.f.Close()
+	}
+	if named {
+		os.Remove(l.name)
+	}
+	unlockFile(l.f)
+	l.f.Close()
+}
