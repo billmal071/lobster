@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"lobster/internal/dlmanager/engine"
 )
 
 var hostileTitles = []string{
@@ -164,7 +162,7 @@ func TestEpisodeOutputPathKeepsEpisodeTitleTextBeforeSlash(t *testing.T) {
 	}
 }
 
-const longestStagingName = 255 - len(engine.StagingSuffix)
+const longestStagingName = 255 - len(".parts")
 
 func assertFitsStagingBudget(t *testing.T, path string) {
 	t.Helper()
@@ -240,7 +238,7 @@ func TestLongestOutputPathsCanHoldStagingFiles(t *testing.T) {
 			t.Fatalf("creating .part: %v", err)
 		}
 		f.Close()
-		if err := os.Mkdir(engine.StagingDir(path), 0o755); err != nil {
+		if err := os.Mkdir(path+".parts", 0o755); err != nil {
 			t.Fatalf("creating staging directory: %v", err)
 		}
 	}
@@ -313,5 +311,41 @@ func TestEmptyTitleOutputPaths(t *testing.T) {
 	}
 	if got, want := EpisodeOutputPath("/downloads", "", "", 1, 2, ""), filepath.Join("/downloads", "untitled", "Season 01", "S01E02.mkv"); got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestOutputPathFoldersHaveNoTwoDotsInARowAndFilesEndInMkv(t *testing.T) {
+	titles := append([]string{
+		"Heat.mkv..parts",
+		"Heat.mkv.\x00.parts",
+		".\x00.",
+		"./.parts",
+		".\\.parts",
+		".:.parts",
+		". .parts",
+		".\x01.parts",
+		"a..b",
+		"...",
+		"trailing..",
+		"trailing. ",
+		strings.Repeat(".", 5000),
+		strings.Repeat(".\x00", 5000),
+		strings.Repeat("a", 240) + "..parts",
+	}, hostileTitles...)
+	for _, title := range titles {
+		for _, year := range []string{"", "1995", "TBA"} {
+			for _, path := range []string{
+				MovieOutputPath("/downloads", title, year),
+				EpisodeOutputPath("/downloads", title, year, 1, 1, ""),
+				EpisodeOutputPath("/downloads", "Show", year, 1, 1, title),
+			} {
+				if dir := filepath.Dir(path); strings.Contains(dir, "..") {
+					t.Errorf("title %.40q year %q: folder %.80q contains \"..\"", title, year, dir)
+				}
+				if !strings.HasSuffix(path, ".mkv") {
+					t.Errorf("title %.40q year %q: file %.80q does not end in .mkv", title, year, filepath.Base(path))
+				}
+			}
+		}
 	}
 }

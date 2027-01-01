@@ -69,7 +69,7 @@ type Manager struct {
 	wg     sync.WaitGroup
 
 	mu      sync.Mutex
-	cancels map[int]context.CancelFunc // per-download cancel funcs
+	cancels map[int]*context.CancelFunc // the latest worker's cancel func per download
 }
 
 // New creates a Manager. Call Start to begin processing.
@@ -87,7 +87,7 @@ func New(s *store.Store, httpEng engine.Engine, hlsEng *engine.HLSEngine, worker
 		pollRate:     500 * time.Millisecond,
 		progress:     make(chan ProgressUpdate, 100),
 		notify:       make(chan struct{}, 1),
-		cancels:      make(map[int]context.CancelFunc),
+		cancels:      make(map[int]*context.CancelFunc),
 	}
 }
 
@@ -155,7 +155,7 @@ func (m *Manager) Pause(id int) error {
 	m.mu.Unlock()
 
 	if ok {
-		cancelFn()
+		(*cancelFn)()
 	}
 	return m.store.UpdateStatus(id, "paused", "")
 }
@@ -176,7 +176,7 @@ func (m *Manager) Cancel(id int) error {
 	m.mu.Unlock()
 
 	if ok {
-		cancelFn()
+		(*cancelFn)()
 	}
 	return m.store.UpdateStatus(id, "failed", "cancelled by user")
 }
@@ -201,7 +201,7 @@ func (m *Manager) Remove(id int) error {
 	m.mu.Unlock()
 
 	if ok {
-		cancelFn()
+		(*cancelFn)()
 	}
 	return m.store.DeleteDownload(id)
 }
@@ -242,13 +242,15 @@ func (m *Manager) worker() {
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancel(m.ctx)
 	m.mu.Lock()
-	m.cancels[dl.ID] = dlCancel
+	m.cancels[dl.ID] = &dlCancel
 	m.mu.Unlock()
 
 	defer func() {
 		dlCancel()
 		m.mu.Lock()
-		delete(m.cancels, dl.ID)
+		if m.cancels[dl.ID] == &dlCancel {
+			delete(m.cancels, dl.ID)
+		}
 		m.mu.Unlock()
 	}()
 

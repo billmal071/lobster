@@ -49,7 +49,7 @@ func searchRun(cmd *cobra.Command, args []string) error {
 		}
 
 		for {
-			selected, lineup, startIdx, selectedProvider, err := tui.StartApp(p, cfg, liveTVSources(), mgr, fallbackSearchProviders(p)...)
+			selected, lineup, startIdx, selectedProvider, err := tui.StartApp(p, cfg, newLiveTV(liveTVSources()), mgr, fallbackSearchProviders(p)...)
 			if err != nil {
 				return err
 			}
@@ -1336,7 +1336,7 @@ func initDownloadManager(c *config.Config) (*dlmanager.Manager, func(), error) {
 
 	client := httputil.NewClient()
 	httpEng := &engine.HTTPEngine{Client: client, MaxRetries: c.MaxRetries}
-	hlsEng := &engine.HLSEngine{Client: client, Store: s, MaxRetries: c.MaxRetries, Logf: debugf}
+	hlsEng := &engine.HLSEngine{Client: client, Store: s, MaxRetries: c.MaxRetries}
 
 	workers := c.MaxConcurrentDownloads
 	if workers < 1 {
