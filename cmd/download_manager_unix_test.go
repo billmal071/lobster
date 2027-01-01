@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"lobster/internal/config"
 	"lobster/internal/dlmanager/engine"
@@ -24,7 +24,6 @@ func TestDebugLogNamesAStagedFileTheDownloadQueueCouldNotRemove(t *testing.T) {
 		t.Skip("root ignores directory permissions")
 	}
 	dir := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "#EXTM3U\n#EXTINF:10.0,\nseg.ts\n#EXT-X-ENDLIST\n")
 	}))
@@ -43,14 +42,11 @@ func TestDebugLogNamesAStagedFileTheDownloadQueueCouldNotRemove(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(staging, 0o755) })
 
-	dbPath, err := config.DownloadsDBPath()
+	s, err := store.Open(filepath.Join(dir, "downloads.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := store.Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { s.Close() })
 	id, err := s.InsertDownload(&store.Download{
 		Title: "T", MediaTitle: "T", MediaType: "movie", OutputPath: out,
 		StreamURL: srv.URL + "/playlist.m3u8", StreamType: "hls", Status: "queued",
@@ -64,33 +60,19 @@ func TestDebugLogNamesAStagedFileTheDownloadQueueCouldNotRemove(t *testing.T) {
 	if err := s.MarkSegmentDone(id, 0); err != nil {
 		t.Fatal(err)
 	}
-	s.Close()
 
 	oldCfg := cfg
 	cfg = config.Default()
 	cfg.Debug = true
-	cfg.APIURL = srv.URL
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { cfg = oldCfg; log.SetOutput(os.Stderr) })
 
-	mgr, stop, err := initDownloadManager(cfg)
-	if err != nil {
-		t.Fatal(err)
+	_, hlsEng := newQueueEngines(cfg, s)
+	hlsEng.Client = srv.Client()
+	if err := hlsEng.ResumeWithID(context.Background(), id, srv.URL+"/playlist.m3u8", out, engine.Headers{}, nil); err != nil {
+		t.Fatalf("download failed: %v", err)
 	}
-	deadline := time.After(5 * time.Second)
-	for status := ""; status != "completed"; {
-		select {
-		case p := <-mgr.Progress():
-			if status = p.Status; status == "failed" {
-				stop()
-				t.Fatalf("download failed: %s", p.Error)
-			}
-		case <-deadline:
-			t.Fatal("the download did not complete")
-		}
-	}
-	stop()
 
 	if got := logged.String(); !strings.Contains(got, "removing staged files") || !strings.Contains(got, "seg_00000.ts") {
 		t.Errorf("debug log = %q, want the staged file that could not be removed", got)
