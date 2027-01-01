@@ -504,3 +504,58 @@ func TestHLSDownloadResolvesPlaylistURIsAgainstTheURLAfterRedirects(t *testing.T
 		t.Fatalf("output = %q, want seg0seg1", got)
 	}
 }
+
+func TestParseM3U8IgnoresALeadingBOM(t *testing.T) {
+	for _, body := range []string{"\ufeff#EXTM3U\n#EXTINF:5,\ns0.ts\n", "\ufeff\n#EXTM3U\n#EXTINF:5,\ns0.ts\n"} {
+		urls, isMaster := parseM3U8(body, "https://cdn.example.com/p/a")
+		if isMaster || len(urls) != 1 || urls[0] != "https://cdn.example.com/p/s0.ts" {
+			t.Errorf("parseM3U8(%q) = %v, master %v; want only s0.ts", body, urls, isMaster)
+		}
+	}
+}
+
+func TestHLSDownloadRefusesAMasterWhoseAudioIsASeparateRendition(t *testing.T) {
+	const (
+		separate = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",URI="audio.m3u8"` + "\n"
+		muxed    = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Original",DEFAULT=YES` + "\n"
+		subs     = `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="a",NAME="English",URI="subs.m3u8"` + "\n"
+		withA    = `#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO="a"` + "\nvideo.m3u8\n"
+		plain    = "#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n"
+	)
+	for _, tc := range []struct {
+		name, master string
+		refuse       bool
+	}{
+		{"every rendition separate", separate + withA, true},
+		{"declared after the variant", withA + separate, true},
+		{"one rendition muxed into the video", separate + muxed + withA, false},
+		{"muxed rendition declared first", muxed + separate + withA, false},
+		{"variant names no audio group", separate + plain, false},
+		{"only an unused variant names the group", separate + withA + plain, false},
+		{"group is not declared", withA, false},
+		{"group of subtitles", subs + withA, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/master", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n"+tc.master) })
+			mux.HandleFunc("/video.m3u8", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n#EXTINF:5,\ns0.ts\n") })
+			mux.HandleFunc("/s0.ts", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "video") })
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+			err := e.Download(context.Background(), srv.URL+"/master", out, Headers{}, nil)
+			_, statErr := os.Stat(out)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), "separate audio") || !os.IsNotExist(statErr) {
+					t.Fatalf("err = %v, output stat = %v; want a separate-audio refusal and no file", err, statErr)
+				}
+				return
+			}
+			if err != nil || statErr != nil {
+				t.Fatalf("err = %v, output stat = %v; want a completed download", err, statErr)
+			}
+		})
+	}
+}

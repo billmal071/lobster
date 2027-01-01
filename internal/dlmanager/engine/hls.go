@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -277,7 +279,7 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 	return seg.Commit()
 }
 
-// fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its last variant.
+// fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its last variant. It refuses a master whose last variant has separate audio.
 func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr Headers) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playlistURL, nil)
 	if err != nil {
@@ -299,6 +301,9 @@ func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr H
 	segments, isMaster := parseM3U8(string(body), resp.Request.URL.String())
 
 	if isMaster && len(segments) > 0 {
+		if lastVariantHasSeparateAudio(string(body)) {
+			return nil, errSeparateAudio
+		}
 		// segments contains variant playlist URLs; fetch the best one (last = highest bandwidth).
 		return e.fetchPlaylist(ctx, segments[len(segments)-1], hdr)
 	}
@@ -306,11 +311,42 @@ func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr H
 	return segments, nil
 }
 
+var errSeparateAudio = errors.New("this stream keeps its sound in a separate audio playlist, which the download queue cannot join: play it instead, or download it with -d, which goes through ffmpeg")
+
+var (
+	audioGroupRe = regexp.MustCompile(`[:,]AUDIO="([^"]*)"`)
+	groupIDRe    = regexp.MustCompile(`[:,]GROUP-ID="([^"]*)"`)
+	audioTypeRe  = regexp.MustCompile(`[:,]TYPE=AUDIO(?:,|$)`)
+	mediaURIRe   = regexp.MustCompile(`[:,]URI="[^"]`)
+)
+
+// lastVariantHasSeparateAudio reports whether the master playlist's last variant, the one fetchPlaylist follows, names an audio group whose every rendition has its own playlist. A rendition without one is carried in the variant itself.
+func lastVariantHasSeparateAudio(master string) bool {
+	lastGroup := ""
+	separate := map[string]bool{}
+	for _, line := range strings.Split(master, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
+			lastGroup = ""
+			if m := audioGroupRe.FindStringSubmatch(line); m != nil {
+				lastGroup = m[1]
+			}
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && audioTypeRe.MatchString(line):
+			if m := groupIDRe.FindStringSubmatch(line); m != nil {
+				prev, seen := separate[m[1]]
+				separate[m[1]] = mediaURIRe.MatchString(line) && (prev || !seen)
+			}
+		}
+	}
+	return separate[lastGroup]
+}
+
 // parseM3U8 parses an HLS playlist. Returns segment/variant URLs and whether it's a master playlist.
 func parseM3U8(body string, baseURL string) (urls []string, isMaster bool) {
 	base, _ := url.Parse(baseURL)
 
-	scanner := bufio.NewScanner(strings.NewReader(body))
+	scanner := bufio.NewScanner(strings.NewReader(strings.TrimPrefix(body, "\ufeff")))
 	isMaster = false
 
 	for scanner.Scan() {
