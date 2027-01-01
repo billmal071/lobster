@@ -485,7 +485,7 @@ func TestUpdateStreamInfoPersistsOrigin(t *testing.T) {
 	}
 }
 
-func TestDeleteSegmentsLeavesOtherDownloadsAlone(t *testing.T) {
+func TestResetSegmentsTouchesOnlyItsDownload(t *testing.T) {
 	s, err := Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -502,12 +502,17 @@ func TestDeleteSegmentsLeavesOtherDownloadsAlone(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	if err := s.DeleteSegments(ids[0]); err != nil {
+	if err := s.ResetSegments(ids[0], "src"); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []int{0, 2} {
-		if total, _, err := s.CountSegments(ids[i]); err != nil || total != want {
-			t.Errorf("download %d has %d segments (%v), want %d", i, total, err, want)
+	for i, want := range []struct {
+		total  int
+		source string
+	}{{0, "src"}, {2, ""}} {
+		total, _, err := s.CountSegments(ids[i])
+		source, srcErr := s.SegmentsSource(ids[i])
+		if err != nil || srcErr != nil || total != want.total || source != want.source {
+			t.Errorf("download %d: %d segments (%v), source %q (%v); want %+v", i, total, err, source, srcErr, want)
 		}
 	}
 }

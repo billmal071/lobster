@@ -72,6 +72,9 @@ func TestOpenMigratesThePreviousReleaseSchemaKeepingRows(t *testing.T) {
 	if list[0].Title != "Old" || list[0].Referer != "https://ref/" || list[0].Year != "" || list[0].UserAgent != "" || list[0].Origin != "" {
 		t.Fatalf("row = %+v", list[0])
 	}
+	if source, err := s.SegmentsSource(list[0].ID); err != nil || source != "" {
+		t.Fatalf("SegmentsSource = %q, %v; want none", source, err)
+	}
 }
 
 // TestConcurrentOpenOfAnOldSchemaDatabaseBothSucceed checks that several concurrent opens of an old-schema database all succeed.

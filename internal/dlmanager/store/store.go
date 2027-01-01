@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS downloads (
     done_bytes     INTEGER DEFAULT 0,
     total_segments INTEGER DEFAULT 0,
     done_segments  INTEGER DEFAULT 0,
+    segments_source TEXT NOT NULL DEFAULT '',
     created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at     DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -159,6 +160,7 @@ func migrate(db *sql.DB) error {
 		{"user_agent", "ALTER TABLE downloads ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''"},
 		{"from_catalogue", "ALTER TABLE downloads ADD COLUMN from_catalogue INTEGER NOT NULL DEFAULT 0"},
 		{"origin", "ALTER TABLE downloads ADD COLUMN origin TEXT NOT NULL DEFAULT ''"},
+		{"segments_source", "ALTER TABLE downloads ADD COLUMN segments_source TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := hasColumn(db, "downloads", col.name)
 		if err != nil {
@@ -448,12 +450,29 @@ func (s *Store) GetSegments(downloadID int) ([]Segment, error) {
 	return result, rows.Err()
 }
 
-// DeleteSegments removes every segment recorded for a download.
-func (s *Store) DeleteSegments(downloadID int) error {
-	if _, err := s.db.Exec(`DELETE FROM segments WHERE download_id = ?`, downloadID); err != nil {
+// ResetSegments removes every segment recorded for a download and records the source its next ones come from.
+func (s *Store) ResetSegments(downloadID int, source string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM segments WHERE download_id = ?`, downloadID); err != nil {
 		return fmt.Errorf("deleting segments: %w", err)
 	}
-	return nil
+	if _, err := tx.Exec(`UPDATE downloads SET segments_source = ? WHERE id = ?`, source, downloadID); err != nil {
+		return fmt.Errorf("recording segments source: %w", err)
+	}
+	return tx.Commit()
+}
+
+// SegmentsSource returns the source recorded for a download's segments, empty when they were recorded by a release that kept none.
+func (s *Store) SegmentsSource(downloadID int) (string, error) {
+	var source string
+	if err := s.db.QueryRow(`SELECT segments_source FROM downloads WHERE id = ?`, downloadID).Scan(&source); err != nil {
+		return "", fmt.Errorf("getting segments source: %w", err)
+	}
+	return source, nil
 }
 
 // MarkSegmentDone marks a specific segment as completed.

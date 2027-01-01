@@ -579,24 +579,41 @@ func TestHLSDownloadRefusesAnEncryptedPlaylist(t *testing.T) {
 	const aes = `#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x0` + "\n"
 	const none = "#EXT-X-KEY:METHOD=NONE\n"
 	const s0, s1 = "#EXTINF:5,\ns0.ts\n", "#EXTINF:5,\ns1.ts\n"
+	const (
+		clear = iota
+		useFFmpeg
+		unsupported
+	)
+	key := func(attrs string) string { return "#EXTM3U\n#EXT-X-KEY:" + attrs + "\n" + s0 + s1 }
 	for _, tc := range []struct {
 		name, body string
-		refuse     bool
+		want       int
 	}{
-		{"AES-128", "#EXTM3U\n" + aes + s0 + s1, true},
-		{"SAMPLE-AES", "#EXTM3U\n" + `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://k"` + "\n" + s0 + s1, true},
-		{"METHOD not first", "#EXTM3U\n" + `#EXT-X-KEY:URI="k?METHOD=NONE",METHOD=AES-128` + "\n" + s0 + s1, true},
-		{"CRLF line endings", strings.ReplaceAll("#EXTM3U\n"+aes+s0+s1, "\n", "\r\n"), true},
-		{"key tag right after a BOM", "\ufeff" + aes + s0 + s1, true},
-		{"clear lead then encrypted", "#EXTM3U\n" + none + s0 + aes + s1, true},
-		{"encrypted then clear", "#EXTM3U\n" + aes + s0 + none + s1, true},
-		{"no METHOD", "#EXTM3U\n" + `#EXT-X-KEY:URI="key.bin"` + "\n" + s0 + s1, true},
-		{"empty key tag", "#EXTM3U\n#EXT-X-KEY:\n" + s0 + s1, true},
-		{"key line over 64 KiB", "#EXTM3U\n" + s0 + `#EXT-X-KEY:METHOD=AES-128,URI="data:,` + strings.Repeat("A", 70_000) + "\"\n" + s1, true},
-		{"METHOD=NONE", "#EXTM3U\n" + none + s0 + s1, false},
-		{"METHOD=NONE with CRLF", strings.ReplaceAll("#EXTM3U\n"+none+s0+s1, "\n", "\r\n"), false},
-		{"METHOD=NONE twice", "#EXTM3U\n" + none + s0 + none + s1, false},
-		{"another tag that starts the same", "#EXTM3U\n#EXT-X-KEYFRAMES:METHOD=AES-128\n" + s0 + s1, false},
+		{"AES-128", "#EXTM3U\n" + aes + s0 + s1, useFFmpeg},
+		{"AES-128 identity key format", key(`METHOD=AES-128,URI="k",KEYFORMAT="identity"`), useFFmpeg},
+		{"METHOD not first", key(`URI="k?METHOD=NONE",METHOD=AES-128`), useFFmpeg},
+		{"CRLF line endings", strings.ReplaceAll("#EXTM3U\n"+aes+s0+s1, "\n", "\r\n"), useFFmpeg},
+		{"key tag right after a BOM", "\ufeff" + aes + "#EXTM3U\n" + s0 + s1, useFFmpeg},
+		{"clear lead then encrypted", "#EXTM3U\n" + none + s0 + aes + s1, useFFmpeg},
+		{"encrypted then clear", "#EXTM3U\n" + aes + s0 + none + s1, useFFmpeg},
+		{"key line over 64 KiB", "#EXTM3U\n" + s0 + `#EXT-X-KEY:METHOD=AES-128,URI="data:,` + strings.Repeat("A", 70_000) + "\"\n" + s1, useFFmpeg},
+		{"SAMPLE-AES", key(`METHOD=SAMPLE-AES,URI="skd://k"`), unsupported},
+		{"SAMPLE-AES-CTR", key(`METHOD=SAMPLE-AES-CTR,URI="k"`), unsupported},
+		{"AES-128 with a DRM key format", key(`METHOD=AES-128,URI="k",KEYFORMAT="com.microsoft.playready"`), unsupported},
+		{"AES-128 and a DRM key", "#EXTM3U\n" + aes + `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"` + "\n" + s0 + s1, unsupported},
+		{"no METHOD", key(`URI="key.bin"`), unsupported},
+		{"empty key tag", key(""), unsupported},
+		{"METHOD twice, NONE last", key(`METHOD=AES-128,URI="k",METHOD=NONE`), unsupported},
+		{"METHOD twice, NONE first", key(`METHOD=NONE,METHOD=AES-128,URI="k"`), unsupported},
+		{"METHOD inside an unterminated quote", key(`URI="k,METHOD=NONE`), unsupported},
+		{"unterminated quote after METHOD=NONE", key(`METHOD=NONE,URI="k`), unsupported},
+		{"METHOD=NONE", "#EXTM3U\n" + none + s0 + s1, clear},
+		{"METHOD=NONE with CRLF", strings.ReplaceAll("#EXTM3U\n"+none+s0+s1, "\n", "\r\n"), clear},
+		{"METHOD=NONE twice", "#EXTM3U\n" + none + s0 + none + s1, clear},
+		{"METHOD=NONE with spaces", key(" METHOD = NONE , URI=\"\""), clear},
+		{"METHOD=NONE with a trailing comma", key("METHOD=NONE,"), clear},
+		{"lower-case none", key("METHOD=none"), clear},
+		{"another tag that starts the same", "#EXTM3U\n#EXT-X-KEYFRAMES:METHOD=AES-128\n" + s0 + s1, clear},
 	} {
 		for _, entry := range []string{"/media", "/master"} {
 			t.Run(tc.name+entry, func(t *testing.T) {
@@ -604,22 +621,131 @@ func TestHLSDownloadRefusesAnEncryptedPlaylist(t *testing.T) {
 					"/master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmedia\n",
 					"/media":  tc.body, "/s0.ts": "seg0", "/s1.ts": "seg1",
 				})
-				out := filepath.Join(t.TempDir(), "o.mkv")
-				e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
-				err := e.Download(context.Background(), srv.URL+entry, out, Headers{}, nil)
-				got, readErr := os.ReadFile(out)
-				if tc.refuse {
-					if err == nil || !strings.Contains(err.Error(), "encrypted") || !strings.Contains(err.Error(), "play it") ||
-						!strings.Contains(err.Error(), "-d") || !os.IsNotExist(readErr) {
-						t.Fatalf("err = %v, output = %q (%v); want an encryption refusal naming play and -d, and no file", err, got, readErr)
+				err, got := downloadHLSFrom(t, srv, entry)
+				if tc.want == clear {
+					if err != nil || got != "seg0seg1" {
+						t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
 					}
 					return
 				}
-				if err != nil || string(got) != "seg0seg1" {
-					t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
+				if err == nil || got != "" || !strings.Contains(err.Error(), "encrypt") {
+					t.Fatalf("err = %v, output = %q; want an encryption refusal and no file", err, got)
+				}
+				if suggests := strings.Contains(err.Error(), "play it") && strings.Contains(err.Error(), "-d"); suggests != (tc.want == useFFmpeg) {
+					t.Fatalf("err = %v; suggests play and -d: %v, want %v", err, suggests, tc.want == useFFmpeg)
 				}
 			})
 		}
+	}
+}
+
+func downloadHLSFrom(t *testing.T, srv *httptest.Server, path string) (error, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+	err := e.Download(ctx, srv.URL+path, out, Headers{}, nil)
+	got, readErr := os.ReadFile(out)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	return err, string(got)
+}
+
+func TestHLSDownloadRefusesAPlaylistItCannotAssemble(t *testing.T) {
+	const s0, s1 = "#EXTINF:5,\ns0.ts\n", "#EXTINF:5,\ns1.ts\n"
+	for _, tc := range []struct{ name, body, refusal string }{
+		{"init section", "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n" + s0 + s1, "play it"},
+		{"init section after a segment", "#EXTM3U\n" + s0 + "#EXT-X-MAP:URI=\"init.mp4\"\n" + s1, "play it"},
+		{"byte ranges of one file", "#EXTM3U\n#EXT-X-BYTERANGE:4@0\n" + s0 + "#EXT-X-BYTERANGE:4@4\n" + s0, "play it"},
+		{"byte range without an offset", "#EXTM3U\n#EXT-X-BYTERANGE:4@0\n" + s0 + "#EXT-X-BYTERANGE:4\n" + s0, "play it"},
+		{"byte range and the whole of one file", "#EXTM3U\n" + s0 + "#EXT-X-BYTERANGE:4@0\n" + s0, "play it"},
+		{"one byte range past the start", "#EXTM3U\n#EXT-X-BYTERANGE:4@4\n" + s0 + s1, "play it"},
+		{"malformed byte range", "#EXTM3U\n#EXT-X-BYTERANGE:4@x\n" + s0 + s1, "play it"},
+		{"byte range from the start of each file", "#EXTM3U\n#EXT-X-BYTERANGE:4@0\n" + s0 + "#EXT-X-BYTERANGE: 4 @ 0\n" + s1, ""},
+		{"byte range without an offset on separate files", "#EXTM3U\n#EXT-X-BYTERANGE:4\n" + s0 + "#EXT-X-BYTERANGE:4\n" + s1, ""},
+		{"a file listed twice whole", "#EXTM3U\n" + s0 + s1 + s0, ""},
+		{"no header", s0 + s1, "not an HLS playlist"},
+		{"HTML page", "<html>\ns0.ts\n</html>\n", "not an HLS playlist"},
+		{"header after a segment", s0 + "#EXTM3U\n" + s1, "not an HLS playlist"},
+		{"empty body", "", "not an HLS playlist"},
+		{"header after a BOM and a blank line", "\ufeff\r\n#EXTM3U\r\n" + s0 + s1, ""},
+		{"header after another tag", "#EXT-X-VERSION:3\n#EXTM3U\n" + s0 + s1, ""},
+		{"header with attributes", "#EXTM3U url-tvg=\"\"\n" + s0 + s1, ""},
+	} {
+		for _, entry := range []string{"/media", "/master"} {
+			t.Run(tc.name+entry, func(t *testing.T) {
+				srv := servePaths(t, map[string]string{
+					"/master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmedia\n",
+					"/media":  tc.body, "/s0.ts": "seg0", "/s1.ts": "seg1",
+					"/<html>": "x", "/</html>": "x", "/html%3E": "x",
+				})
+				err, got := downloadHLSFrom(t, srv, entry)
+				if tc.refusal == "" {
+					if err != nil || !strings.HasPrefix(got, "seg0seg1") {
+						t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
+					}
+					return
+				}
+				if err == nil || got != "" || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("err = %v, output = %q; want a refusal with %q and no file", err, got, tc.refusal)
+				}
+			})
+		}
+	}
+}
+
+func TestHLSDownloadRefusesAPlaylistOverTheSizeLimit(t *testing.T) {
+	const head, tail = "#EXTM3U\n#EXTINF:5,\ns0.ts\n#", "\n#EXTINF:5,\ns1.ts\n"
+	for _, tc := range []struct {
+		name string
+		size int
+		ok   bool
+	}{{"at the limit", maxPlaylistBytes, true}, {"one byte over", maxPlaylistBytes + 1, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := head + strings.Repeat("x", tc.size-len(head)-len(tail)) + tail
+			srv := servePaths(t, map[string]string{"/media": body, "/s0.ts": "seg0", "/s1.ts": "seg1"})
+			err, got := downloadHLSFrom(t, srv, "/media")
+			if tc.ok {
+				if err != nil || got != "seg0seg1" {
+					t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
+				}
+				return
+			}
+			if err == nil || got != "" || !strings.Contains(err.Error(), "larger than") {
+				t.Fatalf("err = %v, output = %q; want a size refusal and no file", err, got)
+			}
+		})
+	}
+}
+
+func TestHLSDownloadBoundsNestedMasterPlaylists(t *testing.T) {
+	to := func(uri string) string { return "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n" + uri + "\n" }
+	bodies := map[string]string{
+		"/self": to("self"), "/a": to("b"), "/b": to("a"),
+		"/m0": "#EXTM3U\n#EXTINF:5,\ns0.ts\n", "/s0.ts": "seg0",
+	}
+	for i := 1; i <= maxMasterDepth+1; i++ {
+		bodies[fmt.Sprintf("/m%d", i)] = to(fmt.Sprintf("m%d", i-1))
+	}
+	srv := servePaths(t, bodies)
+	for _, tc := range []struct {
+		path string
+		ok   bool
+	}{{"/self", false}, {"/a", false}, {fmt.Sprintf("/m%d", maxMasterDepth), true}, {fmt.Sprintf("/m%d", maxMasterDepth+1), false}} {
+		t.Run(tc.path, func(t *testing.T) {
+			err, got := downloadHLSFrom(t, srv, tc.path)
+			if tc.ok {
+				if err != nil || got != "seg0" {
+					t.Fatalf("err = %v, output = %q; want seg0", err, got)
+				}
+				return
+			}
+			if err == nil || got != "" || !strings.Contains(err.Error(), "nested") {
+				t.Fatalf("err = %v, output = %q; want a nesting refusal and no file", err, got)
+			}
+		})
 	}
 }
 
@@ -635,6 +761,8 @@ func TestHLSDownloadPicksTheVariantWithTheHighestBandwidth(t *testing.T) {
 		{"equal keeps the last", variant("BANDWIDTH=5", "a") + variant("BANDWIDTH=5", "b"), "b"},
 		{"none advertised keeps the last", variant("RESOLUTION=1x1", "a") + variant("RESOLUTION=2x2", "b"), "b"},
 		{"missing ranks below any", variant("BANDWIDTH=1", "a") + variant("RESOLUTION=2x2", "b"), "a"},
+		{"spaces around the value", variant("BANDWIDTH= 9 ,RESOLUTION=1x1", "a") + variant("BANDWIDTH=2", "b"), "a"},
+		{"spaces around the name", variant("RESOLUTION=1x1, BANDWIDTH = 9", "a") + variant("BANDWIDTH=2", "b"), "a"},
 		{"malformed ranks below any", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=9x", "b"), "a"},
 		{"negative ranks below any", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=-9", "b"), "a"},
 		{"overflow ranks below any", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=99999999999999999999999", "b"), "a"},
@@ -734,34 +862,197 @@ func TestHLSDownloadFailsWhenAPlaylistStatusIsNot2xx(t *testing.T) {
 	}
 }
 
-func TestHLSResumeKeepsOnlySegmentsOfTheSamePlaylist(t *testing.T) {
+type playlistServer struct {
+	mu      sync.Mutex
+	bodies  map[string]string
+	fetched map[string]int
+}
+
+func (p *playlistServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fetched[r.RequestURI]++
+	body, ok := p.bodies[r.RequestURI]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	fmt.Fprint(w, body)
+}
+
+func (p *playlistServer) serve(bodies map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bodies, p.fetched = bodies, map[string]int{}
+}
+
+func TestHLSResumeNeverJoinsTwoVariants(t *testing.T) {
+	master := func(lines ...string) string { return "#EXTM3U\n" + strings.Join(lines, "\n") + "\n" }
+	media := func(uris ...string) string {
+		return "#EXTM3U\n#EXTINF:5,\n" + strings.Join(uris, "\n#EXTINF:5,\n") + "\n"
+	}
+	const lo, hi = "#EXT-X-STREAM-INF:BANDWIDTH=1", "#EXT-X-STREAM-INF:BANDWIDTH=9"
+	const same = "#EXT-X-STREAM-INF:BANDWIDTH=5"
+	for _, tc := range []struct {
+		name          string
+		first, second map[string]string
+		secondURL     string
+		want          string
+		keeps         bool
+	}{
+		{
+			name:   "nothing changed",
+			first:  map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0"},
+			second: map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0", "/1.ts": "A1"},
+			want:   "A0A1", keeps: true,
+		},
+		{
+			name:   "new token on the variant and its segments",
+			first:  map[string]string{"/m": master(hi, "v?t=1"), "/v?t=1": media("0.ts?t=1", "1.ts?t=1"), "/0.ts?t=1": "A0"},
+			second: map[string]string{"/m": master(hi, "v?t=2"), "/v?t=2": media("0.ts?t=2", "1.ts?t=2"), "/0.ts?t=2": "A0", "/1.ts?t=2": "A1"},
+			want:   "A0A1", keeps: true,
+		},
+		{
+			name:   "new token on segments that share a path",
+			first:  map[string]string{"/m": master(hi, "v"), "/v": media("ts?u=0&t=1", "ts?u=1&t=1"), "/ts?u=0&t=1": "A0"},
+			second: map[string]string{"/m": master(hi, "v"), "/v": media("ts?u=0&t=2", "ts?u=1&t=2"), "/ts?u=0&t=2": "A0", "/ts?u=1&t=2": "A1"},
+			want:   "A0A1", keeps: true,
+		},
+		{
+			name:   "segments moved to another host",
+			first:  map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0"},
+			second: map[string]string{"/m": master(hi, "v"), "/v": media("OTHER/0.ts", "OTHER/1.ts"), "/0.ts": "A0", "/1.ts": "A1"},
+			want:   "A0A1", keeps: true,
+		},
+		{
+			name:   "media playlist without a master, new token",
+			first:  map[string]string{"/m": media("0.ts?t=1", "1.ts?t=1"), "/0.ts?t=1": "A0"},
+			second: map[string]string{"/m": media("0.ts?t=2", "1.ts?t=2"), "/0.ts?t=2": "A0", "/1.ts?t=2": "A1"},
+			want:   "A0A1", keeps: true,
+		},
+		{
+			name:  "a higher variant that differs only in the query",
+			first: map[string]string{"/m": master(lo, "v?u=lo"), "/v?u=lo": media("ts?u=lo0", "ts?u=lo1"), "/ts?u=lo0": "L0"},
+			second: map[string]string{"/m": master(hi, "v?u=hi", lo, "v?u=lo"), "/v?u=hi": media("ts?u=hi0", "ts?u=hi1"),
+				"/ts?u=hi0": "H0", "/ts?u=hi1": "H1"},
+			want: "H0H1",
+		},
+		{
+			name: "two variants told apart by nothing but the query, now in another order",
+			first: map[string]string{"/m": master(same, "v?u=hi", same, "v?u=lo"), "/v?u=lo": media("ts?u=lo0", "ts?u=lo1"),
+				"/ts?u=lo0": "L0"},
+			second: map[string]string{"/m": master(same, "v?u=lo", same, "v?u=hi"), "/v?u=hi": media("ts?u=hi0", "ts?u=hi1"),
+				"/ts?u=hi0": "H0", "/ts?u=hi1": "H1"},
+			want: "H0H1",
+		},
+		{
+			name:  "a higher variant on another host",
+			first: map[string]string{"/m": master(lo, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "L0"},
+			second: map[string]string{"/m": master(hi, "OTHER/v"), "/v": media("0.ts?hi", "1.ts?hi"),
+				"/0.ts?hi": "H0", "/1.ts?hi": "H1"},
+			want: "H0H1",
+		},
+		{
+			name:      "another stream with the same paths",
+			first:     map[string]string{"/m": master(hi, "v"), "/v": media("ts?u=a0", "ts?u=a1"), "/ts?u=a0": "A0"},
+			second:    map[string]string{"/m?id=2": master(hi, "v"), "/v": media("ts?u=b0", "ts?u=b1"), "/ts?u=b0": "B0", "/ts?u=b1": "B1"},
+			secondURL: "/m?id=2",
+			want:      "B0B1",
+		},
+		{
+			name:   "other segment paths",
+			first:  map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0"},
+			second: map[string]string{"/m": master(hi, "v"), "/v": media("x0.ts", "x1.ts"), "/x0.ts": "X0", "/x1.ts": "X1"},
+			want:   "X0X1",
+		},
+		{
+			name:   "fewer segments",
+			first:  map[string]string{"/m": master(hi, "v"), "/v": media("ts?0", "ts?1", "ts?2"), "/ts?0": "A0"},
+			second: map[string]string{"/m": master(hi, "v"), "/v": media("ts?x", "ts?y"), "/ts?x": "X", "/ts?y": "Y"},
+			want:   "XY",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &playlistServer{}
+			srv, other := httptest.NewServer(h), httptest.NewServer(h)
+			defer srv.Close()
+			defer other.Close()
+			s, id := storeWithDownload(t)
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			e := &HLSEngine{Client: http.DefaultClient, Store: s, RetryDelay: time.Millisecond, MaxRetries: 1, SegmentWorkers: 1}
+
+			h.serve(tc.first)
+			if err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil); err == nil {
+				t.Fatal("the first run completed, want it to stop after segment 0")
+			}
+			if _, done, err := s.CountSegments(id); err != nil || done != 1 {
+				t.Fatalf("segments done after the first run = %d (%v), want 1", done, err)
+			}
+
+			for k, v := range tc.second {
+				tc.second[k] = strings.ReplaceAll(v, "OTHER", other.URL)
+			}
+			h.serve(tc.second)
+			if tc.secondURL == "" {
+				tc.secondURL = "/m"
+			}
+			var last int64
+			err := e.ResumeWithID(context.Background(), id, srv.URL+tc.secondURL, out, Headers{}, func(done, _ int64) { last = done })
+			got, _ := os.ReadFile(out)
+			if err != nil || string(got) != tc.want || last != 2 {
+				t.Fatalf("err = %v, output = %q, progress %d; want %q and 2", err, got, last, tc.want)
+			}
+			if total, done, err := s.CountSegments(id); err != nil || total != 2 || done != 2 {
+				t.Fatalf("recorded segments = %d of %d done (%v), want 2 of 2", done, total, err)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			segmentFetches := 0
+			for uri, n := range h.fetched {
+				if !strings.HasPrefix(uri, "/m") && !strings.HasPrefix(uri, "/v") {
+					segmentFetches += n
+				}
+			}
+			if kept := segmentFetches == 1; kept != tc.keeps {
+				t.Fatalf("the second run fetched %d segments; kept segment 0: %v, want %v", segmentFetches, kept, tc.keeps)
+			}
+		})
+	}
+}
+
+func storeWithDownload(t *testing.T) (*store.Store, int) {
+	t.Helper()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	id, err := s.InsertDownload(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", StreamType: "hls", Status: "downloading"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, id
+}
+
+func TestHLSResumeOfADownloadFromBeforeVariantsWereRecorded(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		recorded []string
 		want     string
 	}{
-		{"same playlist", []string{"/hi/0.ts", "/hi/1.ts"}, "saved,hi1"},
-		{"same playlist with a new token", []string{"/hi/0.ts?token=old", "/hi/1.ts?token=old"}, "saved,hi1"},
-		{"another variant", []string{"/lo/0.ts", "/lo/1.ts"}, "hi0,hi1"},
-		{"another variant with more segments", []string{"/hi/0.ts", "/hi/1.ts", "/hi/2.ts"}, "hi0,hi1"},
+		{"same URLs", []string{"/ts?u=hi0", "/ts?u=hi1"}, "saved,hi1"},
+		{"the other variant", []string{"/ts?u=lo0", "/ts?u=lo1"}, "hi0,hi1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := servePaths(t, map[string]string{
-				"/master":  "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhi/p\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlo/p\n",
-				"/hi/p":    "#EXTM3U\n#EXTINF:5,\n0.ts\n#EXTINF:5,\n1.ts\n",
-				"/lo/p":    "#EXTM3U\n#EXTINF:5,\n0.ts\n#EXTINF:5,\n1.ts\n",
-				"/hi/0.ts": "hi0,", "/hi/1.ts": "hi1", "/lo/0.ts": "lo0,", "/lo/1.ts": "lo1",
+			h := &playlistServer{}
+			h.serve(map[string]string{
+				"/m":        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9\nv?u=hi\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv?u=lo\n",
+				"/v?u=hi":   "#EXTM3U\n#EXTINF:5,\nts?u=hi0\n#EXTINF:5,\nts?u=hi1\n",
+				"/ts?u=hi0": "hi0,", "/ts?u=hi1": "hi1",
 			})
-			out := filepath.Join(t.TempDir(), "o.mkv")
-			s, err := store.Open(":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			id, err := s.InsertDownload(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", OutputPath: out, StreamType: "hls", Status: "downloading"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			s, id := storeWithDownload(t)
 			var segs []store.Segment
 			for i, p := range tc.recorded {
 				segs = append(segs, store.Segment{Idx: i, URL: srv.URL + p})
@@ -772,23 +1063,17 @@ func TestHLSResumeKeepsOnlySegmentsOfTheSamePlaylist(t *testing.T) {
 			if err := s.MarkSegmentDone(id, 0); err != nil {
 				t.Fatal(err)
 			}
+			out := filepath.Join(t.TempDir(), "o.mkv")
 			if err := os.MkdirAll(out+".parts", 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(out+".parts", "seg_00000.ts"), []byte("saved,"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-
-			var last int64
-			e := &HLSEngine{Client: srv.Client(), Store: s, RetryDelay: time.Millisecond, SegmentWorkers: 1}
-			err = e.ResumeWithID(context.Background(), id, srv.URL+"/master", out, Headers{}, func(done, _ int64) { last = done })
-			got, _ := os.ReadFile(out)
-			if err != nil || string(got) != tc.want || last != 2 {
-				t.Fatalf("err = %v, output = %q, progress %d; want %q and 2", err, got, last, tc.want)
-			}
-			total, done, err := s.CountSegments(id)
-			if err != nil || total != 2 || done != 2 {
-				t.Fatalf("recorded segments = %d of %d done (%v), want 2 of 2", done, total, err)
+			e := &HLSEngine{Client: srv.Client(), Store: s, RetryDelay: time.Millisecond, MaxRetries: 1}
+			err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil)
+			if got, _ := os.ReadFile(out); err != nil || string(got) != tc.want {
+				t.Fatalf("err = %v, output = %q; want %q", err, got, tc.want)
 			}
 		})
 	}

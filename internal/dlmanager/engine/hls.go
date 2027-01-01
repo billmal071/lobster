@@ -76,7 +76,7 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 	}
 
 	// Fetch and parse the m3u8 playlist.
-	segmentURLs, err := e.fetchPlaylist(ctx, streamURL, hdr)
+	segmentURLs, variant, err := e.fetchPlaylist(ctx, streamURL, hdr)
 	if err != nil {
 		return fmt.Errorf("fetching playlist: %w", err)
 	}
@@ -90,13 +90,15 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 	var completedSet map[int]bool
 	if downloadID > 0 {
 		existingSegs, err := e.Store.GetSegments(downloadID)
-		if err == nil && !recordedFrom(existingSegs, segmentURLs) {
-			if err := e.Store.DeleteSegments(downloadID); err != nil {
-				return fmt.Errorf("discarding segments of another playlist: %w", err)
-			}
-			existingSegs = nil
+		if err != nil {
+			return err
 		}
-		if err == nil && len(existingSegs) > 0 {
+		recordedSource, err := e.Store.SegmentsSource(downloadID)
+		if err != nil {
+			return err
+		}
+		source := streamURL + "\n" + variant
+		if len(existingSegs) > 0 && canReuse(existingSegs, segmentURLs, recordedSource == source) {
 			completedSet = make(map[int]bool)
 			for _, seg := range existingSegs {
 				if seg.Completed {
@@ -104,7 +106,9 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 				}
 			}
 		} else {
-			// First time: insert segments into store.
+			if err := e.Store.ResetSegments(downloadID, source); err != nil {
+				return err
+			}
 			segs := make([]store.Segment, totalSegments)
 			for i, u := range segmentURLs {
 				segs[i] = store.Segment{Idx: i, URL: u}
@@ -284,10 +288,13 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 	return seg.Commit()
 }
 
-// recordedFrom reports whether every recorded segment has the path of the segment at its index in segmentURLs. Hosts and queries are not compared: a CDN can change them between two fetches of one playlist.
-func recordedFrom(recorded []store.Segment, segmentURLs []string) bool {
-	for _, seg := range recorded {
-		if seg.Idx >= len(segmentURLs) || urlPath(seg.URL) != urlPath(segmentURLs[seg.Idx]) {
+// canReuse reports whether the recorded segments belong to the playlist segmentURLs came from. Within the same source only the paths must match, so a new token or host keeps them; otherwise the whole URLs must.
+func canReuse(recorded []store.Segment, segmentURLs []string, sameSource bool) bool {
+	if len(recorded) != len(segmentURLs) {
+		return false
+	}
+	for i, seg := range recorded {
+		if seg.URL != segmentURLs[i] && !(sameSource && urlPath(seg.URL) == urlPath(segmentURLs[i])) {
 			return false
 		}
 	}
@@ -302,58 +309,101 @@ func urlPath(raw string) string {
 	return u.Path
 }
 
-// fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its variant with the highest BANDWIDTH. It refuses a status other than 2xx, a master whose picked variant has separate audio, and a playlist with encrypted segments.
-func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr Headers) ([]string, error) {
+const (
+	maxPlaylistBytes = 10 << 20
+	maxMasterDepth   = 5
+)
+
+// fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its variant with the highest BANDWIDTH, and an identity for the variants it followed. It refuses a playlist whose segments the queue cannot fetch and join into a playable file.
+func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr Headers) (segments []string, variant string, err error) {
+	for range maxMasterDepth + 1 {
+		body, base, err := e.fetchPlaylistBody(ctx, playlistURL, hdr)
+		if err != nil {
+			return nil, "", err
+		}
+		segments, isMaster := parseM3U8(body, base.String())
+		if !isMaster {
+			if err := unsupportedMedia(body, base); err != nil {
+				return nil, "", err
+			}
+			return segments, variant, nil
+		}
+		variants := masterVariants(body, base)
+		if len(variants) == 0 {
+			return nil, "", errors.New("master playlist lists no variant")
+		}
+		best := bestVariant(variants)
+		if hasSeparateAudio(body, best.audioGroup) {
+			return nil, "", errSeparateAudio
+		}
+		variant += variantIdentity(variants, best) + "\n"
+		playlistURL = best.url
+	}
+	return nil, "", fmt.Errorf("master playlists are nested more than %d deep", maxMasterDepth)
+}
+
+// fetchPlaylistBody returns the playlist at playlistURL and the URL it was served from after redirects.
+func (e *HLSEngine) fetchPlaylistBody(ctx context.Context, playlistURL string, hdr Headers) (string, *url.URL, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playlistURL, nil)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	hdr.apply(req)
 
 	resp, err := e.Client.Do(req)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("playlist status %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("playlist status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPlaylistBytes+1))
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-
-	segments, isMaster := parseM3U8(string(body), resp.Request.URL.String())
-
-	if isMaster {
-		variant, ok := bestVariant(string(body))
-		if !ok {
-			return nil, errors.New("master playlist lists no variant")
-		}
-		if hasSeparateAudio(string(body), variant.audioGroup) {
-			return nil, errSeparateAudio
-		}
-		return e.fetchPlaylist(ctx, resolveURL(resp.Request.URL, variant.uri), hdr)
+	if len(body) > maxPlaylistBytes {
+		return "", nil, fmt.Errorf("playlist is larger than %d bytes", maxPlaylistBytes)
 	}
-	if hasEncryptedSegments(string(body)) {
-		return nil, errEncrypted
+	if !isPlaylist(string(body)) {
+		return "", nil, errors.New("the server's answer is not an HLS playlist")
 	}
-
-	return segments, nil
+	return string(body), resp.Request.URL, nil
 }
 
-var errEncrypted = errors.New("this stream is encrypted, which the download queue cannot decrypt: play it instead, or download it with -d, which goes through ffmpeg")
+// isPlaylist reports whether body has an #EXTM3U line with only blank lines and # lines before it.
+func isPlaylist(body string) bool {
+	for _, line := range playlistLines(body) {
+		if strings.HasPrefix(line, "#EXTM3U") {
+			return true
+		}
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return false
+		}
+	}
+	return false
+}
+
+var (
+	errEncrypted             = errors.New("this stream is encrypted, which the download queue cannot decrypt: play it instead, or download it with -d, which goes through ffmpeg")
+	errUnsupportedEncryption = errors.New("this stream is encrypted in a way lobster does not support (DRM, or a key tag it cannot read): choose another source")
+	errInitSection           = errors.New("this stream keeps its header in a separate init section, which the download queue cannot join: play it instead, or download it with -d, which goes through ffmpeg")
+	errByteRanges            = errors.New("this stream's segments are byte ranges of a larger file, which the download queue cannot cut: play it instead, or download it with -d, which goes through ffmpeg")
+)
 
 var errSeparateAudio = errors.New("this stream keeps its sound in a separate audio playlist, which the download queue cannot join: play it instead, or download it with -d, which goes through ffmpeg")
 
-var hlsAttrRe = regexp.MustCompile(`([A-Z0-9-]+)=("[^"]*"|[^,"]*)`)
+var (
+	hlsAttrRe     = regexp.MustCompile(`([A-Z0-9-]+)\s*=\s*("[^"]*"|[^,"]*)`)
+	hlsAttrListRe = regexp.MustCompile(`^(?:[^=,"]+=\s*(?:"[^"]*"|[^,"]*)\s*(?:,|$))*\s*$`)
+)
 
 func hlsAttrs(list string) map[string]string {
 	attrs := map[string]string{}
 	for _, m := range hlsAttrRe.FindAllStringSubmatch(list, -1) {
-		attrs[m[1]] = strings.Trim(m[2], `"`)
+		attrs[m[1]] = strings.Trim(strings.TrimSpace(m[2]), `"`)
 	}
 	return attrs
 }
@@ -368,17 +418,18 @@ func playlistLines(body string) []string {
 }
 
 type hlsVariant struct {
-	uri, audioGroup string
-	bandwidth       uint64
+	url, attrs, audioGroup string
+	bandwidth              uint64
 }
 
-// bestVariant returns the master playlist's variant with the highest BANDWIDTH, the last of them when several are equal. A missing or malformed BANDWIDTH counts as 0.
-func bestVariant(master string) (best hlsVariant, ok bool) {
+// masterVariants returns the variants of a master playlist served from base. A missing or malformed BANDWIDTH counts as 0.
+func masterVariants(master string, base *url.URL) []hlsVariant {
+	var variants []hlsVariant
 	var pending *hlsVariant
 	for _, line := range playlistLines(master) {
 		if list, isVariant := strings.CutPrefix(line, "#EXT-X-STREAM-INF:"); isVariant {
 			attrs := hlsAttrs(list)
-			pending = &hlsVariant{audioGroup: attrs["AUDIO"]}
+			pending = &hlsVariant{attrs: list, audioGroup: attrs["AUDIO"]}
 			if n, err := strconv.ParseUint(attrs["BANDWIDTH"], 10, 64); err == nil {
 				pending.bandwidth = n
 			}
@@ -387,13 +438,32 @@ func bestVariant(master string) (best hlsVariant, ok bool) {
 		if line == "" || strings.HasPrefix(line, "#") || pending == nil {
 			continue
 		}
-		pending.uri = line
-		if !ok || pending.bandwidth >= best.bandwidth {
-			best, ok = *pending, true
-		}
+		pending.url = resolveURL(base, line)
+		variants = append(variants, *pending)
 		pending = nil
 	}
-	return best, ok
+	return variants
+}
+
+// bestVariant returns the variant with the highest BANDWIDTH, the last of them when several are equal.
+func bestVariant(variants []hlsVariant) hlsVariant {
+	best := variants[0]
+	for _, v := range variants[1:] {
+		if v.bandwidth >= best.bandwidth {
+			best = v
+		}
+	}
+	return best
+}
+
+// variantIdentity names v by its attributes and URL path, which a new token leaves alone, or by its whole URL when another variant shares both.
+func variantIdentity(variants []hlsVariant, v hlsVariant) string {
+	for _, other := range variants {
+		if other.url != v.url && other.attrs == v.attrs && urlPath(other.url) == urlPath(v.url) {
+			return v.attrs + " " + v.url
+		}
+	}
+	return v.attrs + " " + urlPath(v.url)
 }
 
 // hasSeparateAudio reports whether every rendition of the master playlist's audio group has its own playlist. A rendition without one is carried in the variant itself.
@@ -414,12 +484,77 @@ func hasSeparateAudio(master, group string) bool {
 	return separate
 }
 
-// hasEncryptedSegments reports whether the media playlist has a key tag with any METHOD but NONE, a missing one included.
-func hasEncryptedSegments(playlist string) bool {
+// unsupportedMedia returns why the queue cannot fetch and join the segments of a media playlist served from base, or nil.
+func unsupportedMedia(playlist string, base *url.URL) error {
+	if err := encryption(playlist); err != nil {
+		return err
+	}
 	for _, line := range playlistLines(playlist) {
-		if list, isKey := strings.CutPrefix(line, "#EXT-X-KEY:"); isKey && hlsAttrs(list)["METHOD"] != "NONE" {
+		if strings.HasPrefix(line, "#EXT-X-MAP:") {
+			return errInitSection
+		}
+	}
+	if hasPartialFiles(playlist, base) {
+		return errByteRanges
+	}
+	return nil
+}
+
+// encryption returns errEncrypted for a playlist whose keys ffmpeg can use, errUnsupportedEncryption when any key tag is of another kind or malformed, and nil when every key tag says NONE.
+func encryption(playlist string) error {
+	var found error
+	for _, line := range playlistLines(playlist) {
+		list, isKey := strings.CutPrefix(line, "#EXT-X-KEY:")
+		if !isKey {
+			continue
+		}
+		methods := 0
+		for _, m := range hlsAttrRe.FindAllStringSubmatch(list, -1) {
+			if m[1] == "METHOD" {
+				methods++
+			}
+		}
+		attrs := hlsAttrs(list)
+		format := attrs["KEYFORMAT"]
+		switch {
+		case methods != 1 || !hlsAttrListRe.MatchString(list):
+			return errUnsupportedEncryption
+		case strings.EqualFold(attrs["METHOD"], "NONE"):
+		case attrs["METHOD"] == "AES-128" && (format == "" || format == "identity"):
+			found = errEncrypted
+		default:
+			return errUnsupportedEncryption
+		}
+	}
+	return found
+}
+
+// hasPartialFiles reports whether a segment of the media playlist is only part of its file: a byte range that starts past 0 or cannot be read, or a file with a byte range that is listed again.
+func hasPartialFiles(playlist string, base *url.URL) bool {
+	rangedByURL := map[string]bool{}
+	ranged := false
+	for _, line := range playlistLines(playlist) {
+		if spec, isRange := strings.CutPrefix(line, "#EXT-X-BYTERANGE:"); isRange {
+			length, offset, hasOffset := strings.Cut(spec, "@")
+			if _, err := strconv.ParseUint(strings.TrimSpace(length), 10, 64); err != nil {
+				return true
+			}
+			if n, err := strconv.ParseUint(strings.TrimSpace(offset), 10, 64); hasOffset && (err != nil || n != 0) {
+				return true
+			}
+			ranged = true
+			continue
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		file := resolveURL(base, line)
+		earlier, seen := rangedByURL[file]
+		if seen && (earlier || ranged) {
 			return true
 		}
+		rangedByURL[file] = ranged
+		ranged = false
 	}
 	return false
 }
