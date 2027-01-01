@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os/exec"
 	"sort"
@@ -12,6 +13,8 @@ import (
 )
 
 var errCannotJoin = errors.New("the remainder cannot be joined to the partial without a repeat or a gap")
+
+var errNoHash = errors.New("packet without a hash")
 
 // Both measured in seconds. Matroska rounds every timestamp to a
 // millisecond; the partial as a whole can be shifted by the encoder delay.
@@ -101,6 +104,19 @@ func readPackets(path string) (packetIndex, error) {
 	if err := cmd.Start(); err != nil {
 		return packetIndex{}, err
 	}
+	index, err := parsePackets(stdout)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return packetIndex{}, fmt.Errorf("reading the packets of %s: %w", path, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		return packetIndex{}, fmt.Errorf("reading the packets of %s: %w", path, err)
+	}
+	return index, nil
+}
+
+func parsePackets(r io.Reader) (packetIndex, error) {
 	index := packetIndex{start: math.NaN(), streams: map[int]*packetStream{}}
 	stream := func(id string) (*packetStream, error) {
 		n, err := strconv.Atoi(id)
@@ -128,7 +144,7 @@ func readPackets(path string) (packetIndex, error) {
 				return err
 			}
 			if field["data_hash"] == "" {
-				return errors.New("packet without a hash")
+				return errNoHash
 			}
 			s.packets = append(s.packets, packet{at: at, hash: field["data_hash"]})
 		} else if id, ok := field["index"]; ok {
@@ -144,22 +160,32 @@ func readPackets(path string) (packetIndex, error) {
 		}
 		return nil
 	}
-	var parseErr error
-	scanner := bufio.NewScanner(stdout)
-	for parseErr == nil && scanner.Scan() {
-		if line := scanner.Text(); line != "" {
-			parseErr = parse(line)
+	scanner := bufio.NewScanner(r)
+	var unhashed string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+		// ffprobe before 6.0 ends the line after a packet's side data and prints the hash on the next.
+		isHash := strings.HasPrefix(line, "|data_hash=")
+		if isHash != (unhashed != "") {
+			return packetIndex{}, errNoHash
+		}
+		line = unhashed + line
+		unhashed = ""
+		if strings.HasPrefix(line, "stream_index=") && !strings.Contains(line, "|data_hash=") {
+			unhashed = line
+			continue
+		}
+		if err := parse(line); err != nil {
+			return packetIndex{}, err
 		}
 	}
-	if err := errors.Join(parseErr, scanner.Err()); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return packetIndex{}, fmt.Errorf("reading the packets of %s: %w", path, err)
+	if unhashed != "" {
+		return packetIndex{}, errNoHash
 	}
-	if err := cmd.Wait(); err != nil {
-		return packetIndex{}, fmt.Errorf("reading the packets of %s: %w", path, err)
-	}
-	return index, nil
+	return index, scanner.Err()
 }
 
 // video returns the index of the only video stream, or false when the file

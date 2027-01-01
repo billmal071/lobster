@@ -184,7 +184,7 @@ func TestResumedDownloadPlaysLikeAnUninterruptedOne(t *testing.T) {
 		{"open GOP", f.clip(t, "open.mkv", 125, "-x264-params", "open-gop=1")},
 		{"HLS", f.clip(t, "ts.m3u8", 100, ts...)},
 		{"fragmented MP4 HLS", f.clip(t, "fmp4.m3u8", 100, fmp4...)},
-		{"variable frame rate", f.clip(t, "vfr.mkv", 100, "-vf", "select='not(eq(mod(n,7),3))'", "-vsync", "vfr")},
+		{"variable frame rate", f.clip(t, "vfr.mkv", 100, "-vf", "select='not(eq(mod(n,7),3))'", "-fps_mode", "vfr")},
 		{"no audio", f.clip(t, "silent.mp4", 125, "-an")},
 		{"still picture and silence", f.clipOf(t, "still.mp4", "color=black:s=160x90:r=25:d=30", "anullsrc=d=30", 50, "-t", "30")},
 	}

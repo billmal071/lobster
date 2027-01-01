@@ -3,6 +3,7 @@ package download
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -137,6 +138,53 @@ func TestPlanJoinRefusesPartsItCannotLineUp(t *testing.T) {
 			spoil(&base, &rest)
 			if plan, err := planJoin(base, rest); !errors.Is(err, errCannotJoin) {
 				t.Fatalf("planJoin = %v, %v, want errCannotJoin", plan.drop, err)
+			}
+		})
+	}
+}
+
+func TestParsePacketsReadsAHashAfterSideData(t *testing.T) {
+	want := packetIndex{start: 0, streams: map[int]*packetStream{
+		0: video(packet{0, "MD5:a"}, packet{0.04, "MD5:b"}),
+		1: audio(packet{0.02, "MD5:c"}),
+	}}
+	for name, packets := range map[string]string{
+		"no side data": "stream_index=0|pts_time=0.0|data_hash=MD5:a\n" +
+			"stream_index=1|pts_time=0.02|data_hash=MD5:c\n" +
+			"stream_index=0|pts_time=0.04|data_hash=MD5:b\n",
+		"hash before side data": "stream_index=0|pts_time=0.0|data_hash=MD5:a|\n\n" +
+			"stream_index=1|pts_time=0.02|data_hash=MD5:c|\n\n\n" +
+			"stream_index=0|pts_time=0.04|data_hash=MD5:b\n",
+		"side data before the hash": "stream_index=0|pts_time=0.0|\n|data_hash=MD5:a\n" +
+			"stream_index=1|pts_time=0.02|\n\n|data_hash=MD5:c\n" +
+			"stream_index=0|pts_time=0.04|data_hash=MD5:b\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := parsePackets(strings.NewReader(packets + "index=0|codec_type=video\nindex=1|codec_type=audio\nstart_time=0.0\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("packets = %+v %+v, want %+v %+v", got.streams[0], got.streams[1], want.streams[0], want.streams[1])
+			}
+		})
+	}
+}
+
+func TestParsePacketsRefusesAPacketWithoutItsOwnHash(t *testing.T) {
+	for name, out := range map[string]string{
+		"no hash before the next packet":  "stream_index=0|pts_time=0.0|\nstream_index=0|pts_time=0.04|data_hash=MD5:b\n",
+		"no hash before the streams":      "stream_index=0|pts_time=0.0|\nindex=0|codec_type=video\n",
+		"no hash before the end":          "stream_index=0|pts_time=0.0|\n",
+		"empty hash":                      "stream_index=0|pts_time=0.0|data_hash=\n",
+		"empty hash after side data":      "stream_index=0|pts_time=0.0|\n|data_hash=\n",
+		"a hash that follows no packet":   "|data_hash=MD5:a\n",
+		"two hashes for one packet":       "stream_index=0|pts_time=0.0|\n|data_hash=MD5:a\n|data_hash=MD5:b\n",
+		"no time, and a hash on its line": "stream_index=0|pts_time=N/A|\n|data_hash=MD5:a\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := parsePackets(strings.NewReader(out)); err == nil {
+				t.Fatalf("parsePackets accepted %q as %+v", out, got.streams[0])
 			}
 		})
 	}
