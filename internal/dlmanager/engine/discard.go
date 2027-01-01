@@ -16,13 +16,13 @@ var savedInPartsDir = regexp.MustCompile(`^(seg_\d{5,}\.ts|concat\.txt|\.(seg_\d
 // WithOutputLocked runs fn while no download writes outputPath, waiting for
 // one that is stopping as the engines do. It returns safefile.ErrInUse,
 // without running fn, when one keeps writing it.
-func WithOutputLocked(ctx context.Context, outputPath string, fn func() error) error {
+func WithOutputLocked(ctx context.Context, outputPath string, fn func(*safefile.OutputLock) error) error {
 	lock, err := lockOutput(ctx, outputPath)
 	if err != nil {
 		return err
 	}
 	defer lock.Unlock()
-	return fn()
+	return fn(lock)
 }
 
 // DiscardParts removes what the engines saved of an unfinished download of

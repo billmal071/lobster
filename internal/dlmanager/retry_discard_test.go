@@ -285,6 +285,100 @@ func TestRetryIsRefusedWhileAnUnfinishedDownloadHasTheSameOutput(t *testing.T) {
 	}
 }
 
+func sameFileNames(t *testing.T, a, b string) bool {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, a), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Lstat(filepath.Join(dir, b))
+	return err == nil
+}
+
+func TestRetryJudgesAnotherSpellingOfTheOutputAsTheFilesystemDoes(t *testing.T) {
+	for name, names := range map[string][2]string{
+		"letter case":         {"Film.mkv", "film.mkv"},
+		"unicode composition": {"Caf\u00e9.mkv", "Cafe\u0301.mkv"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newRenditionServer(t)
+			mgr := newRetryManager(t, srv)
+			dir := t.TempDir()
+			id := insertWithParts(t, mgr.Store(), srv, filepath.Join(dir, names[0]), "failed", "hls")
+			insertWithParts(t, mgr.Store(), srv, filepath.Join(dir, names[1]), "paused", "hls")
+
+			err := mgr.Retry(id)
+			if sameFileNames(t, names[0], names[1]) {
+				if !errors.Is(err, ErrOutputShared) {
+					t.Errorf("err %v, want ErrOutputShared: both names are one file here", err)
+				}
+			} else if err != nil {
+				t.Errorf("err %v, want none: the names are two files here", err)
+			}
+			assertFile(t, filepath.Join(dir, names[1]+".parts", "seg_00001.ts"), "[low/1]")
+		})
+	}
+}
+
+func TestRetryIsRefusedWhenTheOtherDownloadReachesTheOutputThroughALinkedDirectory(t *testing.T) {
+	srv := newRenditionServer(t)
+	mgr := newRetryManager(t, srv)
+	dir := t.TempDir()
+	shows, linked := filepath.Join(dir, "shows"), filepath.Join(dir, "linked")
+	if err := os.Mkdir(shows, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shows, linked); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	id := insertWithParts(t, mgr.Store(), srv, filepath.Join(shows, "film.mkv"), "failed", "hls")
+	insertWithParts(t, mgr.Store(), srv, filepath.Join(linked, "film.mkv"), "paused", "hls")
+
+	if err := mgr.Retry(id); !errors.Is(err, ErrOutputShared) {
+		t.Errorf("err %v, want ErrOutputShared", err)
+	}
+	assertFile(t, filepath.Join(linked, "film.mkv.parts", "seg_00001.ts"), "[low/1]")
+}
+
+func TestRetryIsRefusedWhenAnotherOutputCannotBeCompared(t *testing.T) {
+	srv := newRenditionServer(t)
+	mgr := newRetryManager(t, srv)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "film.mkv")
+	id := insertWithParts(t, mgr.Store(), srv, out, "failed", "hls")
+	if _, err := mgr.Store().InsertDownload(&store.Download{Title: "Odd", MediaType: "movie", Status: "paused", OutputPath: filepath.Join(dir, "odd\x00name")}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.Retry(id); err == nil {
+		t.Error("retry was accepted")
+	}
+	assertFile(t, filepath.Join(out+".parts", "seg_00001.ts"), "[low/1]")
+}
+
+func TestRetryOfADownloadThatHasNotFailedDoesNotWaitForTheOutput(t *testing.T) {
+	srv := newRenditionServer(t)
+	mgr := newRetryManager(t, srv)
+	out := filepath.Join(t.TempDir(), "film.mkv")
+	id := insertWithParts(t, mgr.Store(), srv, out, "downloading", "hls")
+	lock, err := safefile.LockOutput(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+
+	retried := make(chan error, 1)
+	go func() { retried <- mgr.Retry(id) }()
+	select {
+	case err := <-retried:
+		if !errors.Is(err, store.ErrNotFailed) {
+			t.Errorf("err %v, want ErrNotFailed", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("retry waited for the output of a running download")
+	}
+}
+
 func TestRetryIsAcceptedWhenTheOtherDownloadOfTheOutputIsOver(t *testing.T) {
 	for _, status := range []string{"completed", "failed"} {
 		t.Run(status, func(t *testing.T) {

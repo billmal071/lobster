@@ -331,7 +331,7 @@ func (s *Store) UpdateStreamInfo(id int, streamURL, streamType, referer, userAge
 	return nil
 }
 
-// ErrNotFailed is returned by ResetFailed for a download that has not failed.
+// ErrNotFailed is returned for a retry of a download that has not failed.
 var ErrNotFailed = errors.New("only a failed download can be retried")
 
 // ResetFailed clears a failed download's stream, progress and segments, so

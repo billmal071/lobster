@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"lobster/internal/dlmanager/engine"
 	"lobster/internal/dlmanager/store"
+	"lobster/internal/safefile"
 )
 
 // ProgressUpdate carries download progress from a worker to the TUI.
@@ -194,8 +194,11 @@ func (m *Manager) Retry(id int) error {
 	if err != nil {
 		return err
 	}
-	err = engine.WithOutputLocked(context.Background(), dl.OutputPath, func() error {
-		if err := m.checkOutputNotShared(dl); err != nil {
+	if dl.Status != "failed" {
+		return fmt.Errorf("download %d: %w", id, store.ErrNotFailed)
+	}
+	err = engine.WithOutputLocked(context.Background(), dl.OutputPath, func(lock *safefile.OutputLock) error {
+		if err := m.checkOutputNotShared(dl, lock); err != nil {
 			return err
 		}
 		if err := m.store.ResetFailed(id); err != nil {
@@ -213,7 +216,7 @@ func (m *Manager) Retry(id int) error {
 	return nil
 }
 
-func (m *Manager) checkOutputNotShared(dl *store.Download) error {
+func (m *Manager) checkOutputNotShared(dl *store.Download, lock *safefile.OutputLock) error {
 	downloads, err := m.store.ListDownloads()
 	if err != nil {
 		return err
@@ -222,7 +225,11 @@ func (m *Manager) checkOutputNotShared(dl *store.Download) error {
 		if other.ID == dl.ID || other.Status == "completed" || other.Status == "failed" {
 			continue
 		}
-		if filepath.Clean(other.OutputPath) == filepath.Clean(dl.OutputPath) {
+		shared, err := lock.Covers(other.OutputPath)
+		if err != nil {
+			return fmt.Errorf("checking whether download %d (%s) writes the same file: %w", other.ID, other.Title, err)
+		}
+		if shared {
 			return fmt.Errorf("download %d (%s): %w; wait for it or remove it, then retry", other.ID, other.Title, ErrOutputShared)
 		}
 	}

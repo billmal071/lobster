@@ -126,6 +126,23 @@ func (l *OutputLock) named() bool {
 	return err == nil && os.SameFile(l.id, cur)
 }
 
+// Covers reports whether dest is the locked output, however its path is
+// spelled: whether dest's lock file is the one held. It returns ErrChanged
+// when the lock file no longer has its name, as nothing can be judged then.
+func (l *OutputLock) Covers(dest string) (bool, error) {
+	if !l.named() {
+		return false, &os.PathError{Op: "compare", Path: l.name, Err: ErrChanged}
+	}
+	cur, err := os.Lstat(WorkName(dest, ".lock"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(l.id, cur), nil
+}
+
 // Unlock removes the lock file, while its name still names it and it is
 // empty, and releases the lock. Call it once.
 func (l *OutputLock) Unlock() {

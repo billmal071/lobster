@@ -74,6 +74,15 @@ func TestDiscardPartsKeepsFilesInThePartsDirectoryTheEnginesDidNotSave(t *testin
 	}
 }
 
+func TestDiscardPartsLeavesARegularFileAtThePartsDirectoryName(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "film.mkv")
+	writeFile(t, out+".parts", "keep")
+	if err := DiscardParts(out); err != nil {
+		t.Fatal(err)
+	}
+	assertOutput(t, out+".parts", "keep")
+}
+
 func TestDiscardPartsFollowsNoLinks(t *testing.T) {
 	dir := t.TempDir()
 	out, outside := filepath.Join(dir, "film.mkv"), filepath.Join(dir, "outside")
@@ -109,7 +118,7 @@ func TestWithOutputLockedRunsNothingWhileADownloadHoldsTheOutput(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "film.mkv")
 	held := holdOutput(t, out)
 	ran := false
-	run := func() error { ran = true; return nil }
+	run := func(*safefile.OutputLock) error { ran = true; return nil }
 
 	if err := WithOutputLocked(context.Background(), out, run); !errors.Is(err, safefile.ErrInUse) {
 		t.Errorf("err %v, want ErrInUse", err)

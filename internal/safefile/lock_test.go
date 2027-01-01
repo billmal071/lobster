@@ -383,3 +383,41 @@ func TestUnlockKeepsALockFileThatWasWrittenTo(t *testing.T) {
 		t.Errorf("file = %q, want it untouched", got)
 	}
 }
+
+func TestLockCoversOnlyOtherNamesOfItsOutput(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "video.mkv")
+	l, err := LockOutput(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Unlock()
+	for dest, want := range map[string]bool{
+		out:                                     true,
+		dir + "/./video.mkv":                    true,
+		filepath.Join(dir, "other.mkv"):         false,
+		filepath.Join(dir, "none", "video.mkv"): false,
+	} {
+		if got, err := l.Covers(dest); err != nil || got != want {
+			t.Errorf("Covers(%s) = %v, %v, want %v", dest, got, err, want)
+		}
+	}
+	if _, err := l.Covers(filepath.Join(dir, "bad\x00name")); err == nil {
+		t.Error("a name that cannot be looked up was judged")
+	}
+}
+
+func TestLockCoversFailsOnceItsFileIsGone(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "video.mkv")
+	l, err := LockOutput(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Unlock()
+	if err := os.Remove(out + ".lock"); err != nil {
+		t.Skipf("the lock file cannot be removed while open: %v", err)
+	}
+	if _, err := l.Covers(out); !errors.Is(err, ErrChanged) {
+		t.Errorf("err %v, want ErrChanged", err)
+	}
+}
