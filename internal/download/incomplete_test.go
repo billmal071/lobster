@@ -30,3 +30,29 @@ func TestInputLogReadsALineHoweverItIsWritten(t *testing.T) {
 		})
 	}
 }
+
+func TestPacketsAreUnbrokenOnlyWithoutAGapInVideoOrAudio(t *testing.T) {
+	steady := func() []packet {
+		return []packet{{0, "a"}, {1, "b"}, {2, "c"}, {3, "d"}, {4, "e"}}
+	}
+	captions := &packetStream{kind: "subtitle", packets: []packet{{3, "hello"}}}
+	for name, tt := range map[string]struct {
+		packets packetIndex
+		want    bool
+	}{
+		"video and audio":      {indexOf(video(steady()...), audio(steady()...)), true},
+		"sparse captions":      {indexOf(video(steady()...), captions), true},
+		"reordered frames":     {indexOf(video(packet{0, "a"}, packet{0.8, "b"}, packet{0.4, "c"}, packet{1.2, "d"}, packet{2, "e"}, packet{3, "f"}, packet{4, "g"})), true},
+		"a gap in the video":   {indexOf(video(packet{0, "a"}, packet{1, "b"}, packet{3, "d"}, packet{4, "e"}), audio(steady()...)), false},
+		"a gap in the audio":   {indexOf(video(steady()...), audio(packet{0, "a"}, packet{2, "c"}, packet{3, "d"}, packet{4, "e"})), false},
+		"the start is missing": {indexOf(video(steady()[2:]...)), false},
+		"audio with no packet": {packetIndex{streams: map[int]*packetStream{0: video(steady()...), 1: audio()}}, false},
+		"no stream":            {packetIndex{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.packets.unbroken(5); got != tt.want {
+				t.Fatalf("unbroken = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

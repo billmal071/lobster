@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -106,7 +105,7 @@ func (l *inputLog) check(ffmpegPath, downloaded string) error {
 	if l.segmented {
 		skipped := l.skipped || l.unopened && !retriesSegments(ffmpegPath)
 		// A master playlist's skipped segment can be of a variant that is not saved.
-		if l.short || skipped && (l.programs < 2 || !unbroken(downloaded, l.duration)) {
+		if l.short || skipped && (l.programs < 2 || !holdsAll(downloaded, l.duration)) {
 			return errHole
 		}
 		return nil
@@ -122,30 +121,27 @@ func (l *inputLog) check(ffmpegPath, downloaded string) error {
 	return nil
 }
 
-func unbroken(path string, duration float64) bool {
-	index, err := readPackets(path)
-	if err != nil {
-		return false
-	}
-	for _, s := range index.streams {
+func holdsAll(path string, duration float64) bool {
+	packets, err := readPackets(path)
+	return err == nil && packets.unbroken(duration)
+}
+
+func (x packetIndex) unbroken(duration float64) bool {
+	for _, s := range x.streams {
 		if s.kind != "video" && s.kind != "audio" {
 			continue
 		}
-		var times []float64
-		for _, p := range s.packets {
-			times = append(times, p.at)
-		}
-		sort.Float64s(times)
-		if len(times) == 0 || times[len(times)-1]-times[0] < duration-maxShortfallSeconds {
+		last := len(s.packets) - 1
+		if last < 0 || s.packets[last].at-s.packets[0].at < duration-maxShortfallSeconds {
 			return false
 		}
-		for i := range times[1:] {
-			if times[i+1]-times[i] > maxShortfallSeconds {
+		for i := range last {
+			if s.packets[i+1].at-s.packets[i].at > maxShortfallSeconds {
 				return false
 			}
 		}
 	}
-	return len(index.streams) > 0
+	return len(x.streams) > 0
 }
 
 // Before 6.0 ffmpeg does not retry segments, nor log that it gave up on one.
