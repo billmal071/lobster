@@ -16,25 +16,30 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"lobster/internal/httputil"
 	"lobster/internal/media"
 )
 
 var (
-	ErrCut     = errors.New("the source stopped before the end of the video")
-	ErrSegment = errors.New("the download is missing a segment of the video")
+	ErrCut         = errors.New("the source stopped before the end of the video")
+	ErrUnavailable = errors.New("the video could not be fetched")
+	ErrHole        = errors.New("the download is missing part of the video")
 )
 
 var (
-	errEmpty    = errors.New("the segment is empty")
-	errWebPage  = errors.New("the segment is a web page")
+	errEmpty    = errors.New("the server sent nothing")
+	errMessage  = errors.New("the server sent a message instead of video")
+	errBadKey   = errors.New("the decryption key is not 16 bytes long")
 	errStalled  = errors.New("the server stopped sending")
 	errCutShort = errors.New("the connection ended early")
 	errShort    = errors.New("the server sent less than was asked for")
 )
 
 const (
+	keyBytes     = 16
 	sniffBytes   = 1024
 	stallTimeout = 30 * time.Second
 )
@@ -45,6 +50,7 @@ var (
 	extensionRe    = regexp.MustCompile(`^\.[A-Za-z0-9]{1,8}$`)
 	contentRangeRe = regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+|\*)$`)
 	sequenceRe     = regexp.MustCompile(`(?m)^#EXT-X-MEDIA-SEQUENCE:(\d{1,18})\s*$`)
+	endListRe      = regexp.MustCompile(`(?m)^#EXT-X-ENDLIST\s*$`)
 	byteRangeRe    = regexp.MustCompile(`^bytes=(\d+)-(\d*)$`)
 )
 
@@ -56,15 +62,19 @@ type Download struct {
 	stall       time.Duration
 
 	mu        sync.Mutex
+	opened    bool
 	cut       error
+	readOn    bool // ffmpeg asked for more of the file after the cut
 	unread    map[string]error
 	playlists []*playlist
 }
 
 type playlist struct {
-	url      string
+	source   string
+	growing  bool
 	last     string
 	finished bool
+	reload   error
 	lost     map[string]error
 	parts    map[string]error
 }
@@ -106,7 +116,7 @@ func (d *Download) Close() {
 	}
 }
 
-// Missing returns ErrCut or ErrSegment when the video lacks something. ffmpeg
+// Missing returns ErrUnavailable, ErrCut or ErrHole when the video lacks something. ffmpeg
 // reads the start of every variant and then only those it saves to the end, so
 // once it has finished, losses in a playlist it left early do not count.
 func (d *Download) Missing(finished bool) error {
@@ -115,7 +125,12 @@ func (d *Download) Missing(finished bool) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.cut != nil {
+	switch {
+	case d.cut != nil && !d.opened:
+		return fmt.Errorf("%w: %w", ErrUnavailable, d.cut)
+	case d.cut != nil && d.readOn:
+		return fmt.Errorf("%w: %w: %w", ErrHole, ErrCut, d.cut)
+	case d.cut != nil:
 		return fmt.Errorf("%w: %w", ErrCut, d.cut)
 	}
 	anyFinished := false
@@ -124,18 +139,21 @@ func (d *Download) Missing(finished bool) error {
 	}
 	if !finished || !anyFinished {
 		for _, err := range d.unread {
-			return fmt.Errorf("%w: %w", ErrSegment, err)
+			return fmt.Errorf("%w: %w", ErrHole, err)
 		}
 	}
 	for _, p := range d.playlists {
 		for _, err := range p.parts {
-			return fmt.Errorf("%w: %w", ErrSegment, err)
+			return fmt.Errorf("%w: %w", ErrHole, err)
 		}
 		if finished && anyFinished && !p.finished {
 			continue
 		}
+		if p.reload != nil && p.growing {
+			return fmt.Errorf("%w: reloading the playlist: %w", ErrHole, p.reload)
+		}
 		for _, err := range p.lost {
-			return fmt.Errorf("%w: %w", ErrSegment, err)
+			return fmt.Errorf("%w: %w", ErrHole, err)
 		}
 	}
 	return nil
@@ -143,7 +161,7 @@ func (d *Download) Missing(finished bool) error {
 
 type piece struct {
 	playlist *playlist
-	part     bool
+	kind     linkKind
 	child    bool
 	key      string
 }
@@ -159,10 +177,14 @@ func (d *Download) piece(q url.Values) piece {
 		return piece{}
 	}
 	p := piece{playlist: d.playlists[n], key: q.Get("i")}
-	if p.part = p.key == ""; p.part {
-		p.key = q.Get("u")
-	} else if p.key == p.playlist.last {
-		p.playlist.finished = true
+	switch {
+	case p.key != "":
+		p.kind = segmentLink
+		p.playlist.finished = p.playlist.finished || p.key == p.playlist.last
+	case q.Has("k"):
+		p.kind, p.key = keyLink, q.Get("u")
+	default:
+		p.kind, p.key = initLink, q.Get("u")
 	}
 	return p
 }
@@ -174,32 +196,63 @@ func (d *Download) lose(p piece, err error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if p.playlist == nil && !p.child && len(d.playlists) == 0 {
+	if d.isFile(p) {
 		d.cut = err
 		return
+	}
+	if p.playlist == nil {
+		for _, known := range d.playlists {
+			if known.source == p.key {
+				known.reload = err
+				return
+			}
+		}
 	}
 	if lost := d.losses(p); !errors.Is(lost[p.key], errCutShort) {
 		lost[p.key] = err
 	}
 }
 
+func (d *Download) isFile(p piece) bool {
+	return p.playlist == nil && !p.child && len(d.playlists) == 0
+}
+
 func (d *Download) losses(p piece) map[string]error {
 	switch {
 	case p.playlist == nil:
 		return d.unread
-	case p.part:
+	case p.kind != segmentLink:
 		return p.playlist.parts
 	default:
 		return p.playlist.lost
 	}
 }
 
-// delivered forgets an earlier refusal of p. A cut stays: ffmpeg has already gone on without the rest.
+// delivered forgets an earlier refusal of p. A cut stays, and so does a bad key or initialization
+// section: ffmpeg has already gone on without it.
 func (d *Download) delivered(p piece) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if p.kind == keyLink || p.kind == initLink {
+		return
+	}
 	if lost := d.losses(p); !errors.Is(lost[p.key], errCutShort) {
 		delete(lost, p.key)
+	}
+}
+
+func (d *Download) canSeekPastTheEnd(p piece) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.opened && d.isFile(p)
+}
+
+func (d *Download) reading(p piece) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.isFile(p) {
+		d.opened = true
+		d.readOn = d.readOn || d.cut != nil
 	}
 }
 
@@ -242,7 +295,7 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && d.canSeekPastTheEnd(p) {
 		copyHeader(w, resp, "Content-Range")
 		w.WriteHeader(resp.StatusCode)
 		return
@@ -265,14 +318,27 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadGateway, err)
 			return
 		}
-		servePlaylist(w, r, d.rewrite(body, resp.Request.URL))
+		servePlaylist(w, r, d.rewrite(p, body, servedFrom(resp, req)))
 		d.delivered(p)
 	case p.playlist == nil && dashRe.Match(head):
-		http.Redirect(w, r, resp.Request.URL.String(), http.StatusTemporaryRedirect)
-	case p.playlist != nil && !p.part && len(head) == 0:
+		http.Redirect(w, r, servedFrom(resp, req).String(), http.StatusTemporaryRedirect)
+	case p.kind == keyLink:
+		key, err := readBody(src)
+		if err == nil && d.deobfuscate {
+			key = stripPNG(key)
+		}
+		if err == nil && len(key) != keyBytes {
+			err = errBadKey
+		}
+		if err != nil {
+			fail(http.StatusBadGateway, err)
+			return
+		}
+		_, _ = w.Write(key)
+	case p.playlist != nil && len(head) == 0:
 		fail(http.StatusBadGateway, errEmpty)
-	case p.playlist != nil && !p.part && webPageRe.Match(head):
-		fail(http.StatusBadGateway, errWebPage)
+	case p.playlist != nil && isMessage(head):
+		fail(http.StatusBadGateway, errMessage)
 	case p.playlist != nil && d.deobfuscate:
 		body, err := readBody(src)
 		if err != nil {
@@ -282,6 +348,9 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 		serveSegment(w, r, body)
 		d.delivered(p)
 	default:
+		if len(head) > 0 {
+			d.reading(p)
+		}
 		d.stream(w, r, p, src)
 	}
 }
@@ -320,18 +389,19 @@ func (d *Download) stream(w http.ResponseWriter, r *http.Request, p piece, src *
 	}
 }
 
-func (d *Download) rewrite(body []byte, from *url.URL) []byte {
+func (d *Download) rewrite(p piece, body []byte, from *url.URL) []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	id, list := len(d.playlists), &playlist{url: from.String(), lost: map[string]error{}, parts: map[string]error{}}
+	id, list := len(d.playlists), &playlist{source: p.key, lost: map[string]error{}, parts: map[string]error{}}
 	for i, known := range d.playlists {
-		if known.url == list.url {
+		if known.source == list.source {
 			id, list = i, known
 		}
 	}
 	if id == len(d.playlists) {
 		d.playlists = append(d.playlists, list)
 	}
+	list.reload, list.growing = nil, !endListRe.Match(body)
 	n := int64(0)
 	if m := sequenceRe.FindSubmatch(body); m != nil {
 		n, _ = strconv.ParseInt(string(m[1]), 10, 64)
@@ -345,7 +415,9 @@ func (d *Download) rewrite(body []byte, from *url.URL) []byte {
 			list.last = strconv.FormatInt(n, 10)
 			n++
 			return strings.Replace(link, "?", d.extension(upstream)+"?", 1)
-		case partLink:
+		case keyLink:
+			return d.proxy.PlaylistURL(upstream) + fmt.Sprintf("&l=%d&k=", id)
+		case initLink:
 			return d.proxy.PlaylistURL(upstream) + fmt.Sprintf("&l=%d", id)
 		default:
 			return d.proxy.PlaylistURL(upstream) + "&c="
@@ -415,7 +487,28 @@ func (s *source) sniff() ([]byte, error) {
 
 func mayBeText(head []byte) bool {
 	text := bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xef\xbb\xbf")))
-	return len(text) == 0 || text[0] == '#' || text[0] == '<'
+	return len(text) == 0 || strings.IndexByte("#<{[", text[0]) >= 0
+}
+
+func isMessage(head []byte) bool {
+	text := bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xef\xbb\xbf")))
+	if len(text) == 0 || strings.IndexByte("<{[", text[0]) < 0 {
+		return false
+	}
+	if webPageRe.Match(head) {
+		return true
+	}
+	for len(text) > 0 {
+		c, n := utf8.DecodeRune(text)
+		if c == utf8.RuneError && n == 1 {
+			return len(head) == sniffBytes && !utf8.FullRune(text)
+		}
+		if c != '\t' && c != '\n' && c != '\r' && unicode.IsControl(c) {
+			return false
+		}
+		text = text[n:]
+	}
+	return true
 }
 
 type watched struct {

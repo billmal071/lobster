@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,17 +90,25 @@ var endings = []ending{
 }
 
 func (e ending) cut(w http.ResponseWriter, body []byte) {
+	e.cutRange(w, body, 0, len(body)*2/3)
+}
+
+func (e ending) cutRange(w http.ResponseWriter, body []byte, start, end int) {
 	conn, buf, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		panic(err)
 	}
-	_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
-	if e.chunked {
-		_, _ = fmt.Fprintf(buf, "Transfer-Encoding: chunked\r\n\r\n%x\r\n", len(body))
+	if start == 0 {
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
 	} else {
-		_, _ = fmt.Fprintf(buf, "Content-Length: %d\r\n\r\n", len(body))
+		_, _ = fmt.Fprintf(buf, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes %d-%d/%d\r\n", start, len(body)-1, len(body))
 	}
-	_, _ = buf.Write(body[:len(body)*2/3])
+	if e.chunked {
+		_, _ = fmt.Fprintf(buf, "Transfer-Encoding: chunked\r\n\r\n%x\r\n", len(body)-start)
+	} else {
+		_, _ = fmt.Fprintf(buf, "Content-Length: %d\r\n\r\n", len(body)-start)
+	}
+	_, _ = buf.Write(body[start:end])
 	_ = buf.Flush()
 	if e.reset {
 		time.Sleep(100 * time.Millisecond) // a reset discards what the peer has not read yet
@@ -264,7 +273,13 @@ func TestDownloadStartsOverWhenAnHLSSegmentWasLost(t *testing.T) {
 	f.onPath(t)
 	losses := map[string]func(http.ResponseWriter, *http.Request, []byte){
 		"missing": func(w http.ResponseWriter, r *http.Request, _ []byte) { http.NotFound(w, r) },
-		"empty":   func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.Header().Set("Content-Length", "0") },
+		"out of range": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		},
+		"an error in JSON": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			_, _ = w.Write([]byte(`{"error": "blocked"}`))
+		},
+		"empty": func(w http.ResponseWriter, _ *http.Request, _ []byte) { w.Header().Set("Content-Length", "0") },
 		"a web page": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
 			_, _ = w.Write([]byte("\n<!DOCTYPE html><html><body>blocked</body></html>"))
 		},
@@ -551,7 +566,58 @@ exit 1
 	}
 	defer stage.Abort()
 	err = runFFmpeg(mustLookPath(t, "ffmpeg"), stage, &media.Stream{URL: c.URL + "/master.m3u8"}, "Film", "", 0)
-	if !errors.Is(err, hlsproxy.ErrSegment) {
-		t.Fatalf("runFFmpeg = %v, want %v", err, hlsproxy.ErrSegment)
+	if !errors.Is(err, hlsproxy.ErrHole) {
+		t.Fatalf("runFFmpeg = %v, want %v", err, hlsproxy.ErrHole)
+	}
+}
+
+func TestDownloadStartsOverWhenFFmpegReadOnPastACut(t *testing.T) {
+	f := requireFFmpeg(t)
+	f.onPath(t)
+	src := f.clipOf(t, "a.mp4", "testsrc2=s=320x180:r=25:d=30,noise=alls=40:allf=t", "sine=d=30", 50,
+		"-qp", "30", "-chunk_duration", "60000000", "-max_interleave_delta", "0")
+	want := f.uninterrupted(t, src)
+	for _, e := range endings {
+		t.Run(e.name, func(t *testing.T) {
+			f.forgetRuns(t)
+			var lost atomic.Bool
+			c := serve(t, filepath.Dir(src), func(w http.ResponseWriter, r *http.Request, body []byte, nth int) {
+				from, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-"))
+				if nth > 20 && from < len(body)*9/10 && lost.CompareAndSwap(false, true) {
+					e.cutRange(w, body, from, from+2000)
+					return
+				}
+				whole(w, r, body, nth)
+			})
+			out, err := Download(&media.Stream{URL: c.URL + "/a.mp4"}, "Film", t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertSamePlayback(t, out, want)
+			if !lost.Load() || f.attempts(t) != 2 || f.resumes(t) != 0 {
+				t.Fatalf("lost %v, %d downloads, %d of them resumed, want the one with the hole and then the whole video", lost.Load(), f.attempts(t), f.resumes(t))
+			}
+		})
+	}
+}
+
+func TestDownloadNeverPublishesAGrowingPlaylistThatDisappears(t *testing.T) {
+	f := requireFFmpeg(t)
+	f.onPath(t)
+	src := f.clip(t, "a.m3u8", 50, "-hls_time", "2", "-hls_list_size", "0")
+	c := serve(t, filepath.Dir(src), func(w http.ResponseWriter, r *http.Request, body []byte, nth int) {
+		if filepath.Base(r.URL.Path) != "a.m3u8" {
+			whole(w, r, body, nth)
+			return
+		}
+		if f.attempts(t) < nth {
+			http.NotFound(w, r)
+			return
+		}
+		lines := strings.SplitAfter(string(body), "\n")
+		_, _ = w.Write([]byte(strings.Join(lines[:12], "")))
+	})
+	if out, err := Download(&media.Stream{URL: c.URL + "/a.m3u8"}, "Film", t.TempDir(), ""); err == nil {
+		t.Fatalf("published %d packets of a video that was still growing", len(packetsOf(t, out)["0"]))
 	}
 }

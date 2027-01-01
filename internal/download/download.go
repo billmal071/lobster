@@ -329,7 +329,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	}
 	fmt.Fprintf(os.Stderr, "Downloading to: %s\n", outputPath)
 	if err := runFFmpeg(ffmpegPath, part, stream, title, subFile, 0); err != nil {
-		if !errors.Is(err, hlsproxy.ErrSegment) && probeDuration(partPath) > 0 {
+		if !errors.Is(err, hlsproxy.ErrHole) && probeDuration(partPath) > 0 {
 			part.Keep()
 		}
 		return nil, err
@@ -382,7 +382,7 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 }
 
 // runFFmpeg runs ffmpeg writing to target and prints its progress. It fails
-// when ffmpeg succeeds without the whole video, with hlsproxy.ErrSegment when
+// when ffmpeg succeeds without the whole video, with hlsproxy.ErrHole when
 // target must not be resumed from. It does not commit, keep or remove target.
 func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, title, subFile string, resumeFromSec float64) error {
 	stream, relay, err := hlsproxy.ForDownload(stream)

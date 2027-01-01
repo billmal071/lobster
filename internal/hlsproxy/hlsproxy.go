@@ -90,7 +90,27 @@ func listen(referer, userAgent string, client *http.Client, opts []Option) (*Pro
 	for _, opt := range opts {
 		opt(p)
 	}
+	redirecting := *p.client
+	redirecting.CheckRedirect = p.checkRedirect(p.client.CheckRedirect)
+	p.client = &redirecting
 	return p, nil
+}
+
+func (p *Proxy) checkRedirect(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		// net/http has set the Referer to the previous URL, query included.
+		req.Header.Del("Referer")
+		if p.referer != "" {
+			req.Header.Set("Referer", p.referer)
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
 }
 
 func (p *Proxy) serve(handle http.HandlerFunc) {
@@ -291,7 +311,8 @@ type linkKind int
 const (
 	playlistLink linkKind = iota
 	segmentLink
-	partLink
+	keyLink
+	initLink
 )
 
 // rewritePlaylist resolves every child URI relative to the playlist's own URL
@@ -319,8 +340,10 @@ func rewritePlaylist(body []byte, base *url.URL, link func(linkKind, string) str
 			out.WriteString(line)
 		case strings.HasPrefix(trimmed, "#"):
 			kind := playlistLink
-			if strings.HasPrefix(trimmed, "#EXT-X-KEY") || strings.HasPrefix(trimmed, "#EXT-X-MAP") {
-				kind = partLink
+			if strings.HasPrefix(trimmed, "#EXT-X-KEY") {
+				kind = keyLink
+			} else if strings.HasPrefix(trimmed, "#EXT-X-MAP") {
+				kind = initLink
 			}
 			// Rewrite any URI="..." attribute (keys, media, maps).
 			out.WriteString(uriAttrRe.ReplaceAllStringFunc(line, func(m string) string {
@@ -341,17 +364,31 @@ func rewritePlaylist(body []byte, base *url.URL, link func(linkKind, string) str
 	return []byte(out.String())
 }
 
-// parseURL is url.Parse, except that a % that starts no escape stands for itself, as it does in ffmpeg.
+// parseURL accepts and encodes what ffmpeg does: spaces, control characters and a % that starts no
+// escape, and in the query everything else that a URL cannot hold.
 func parseURL(s string) (*url.URL, error) {
-	u, err := url.Parse(s)
-	var bad url.EscapeError
-	if errors.As(err, &bad) {
-		return url.Parse(percentRe.ReplaceAllStringFunc(s, func(m string) string {
-			if m == "%" {
-				return "%25"
-			}
-			return m
-		}))
+	s = percentRe.ReplaceAllStringFunc(s, func(m string) string {
+		if m == "%" {
+			return "%25"
+		}
+		return m
+	})
+	u, err := url.Parse(escape(s, func(c byte) bool { return c <= ' ' || c == 0x7f }))
+	if err != nil {
+		return nil, err
 	}
-	return u, err
+	u.RawQuery = escape(u.RawQuery, func(c byte) bool { return c > 0x7f || strings.IndexByte("\"<>\\^`{|}", c) >= 0 })
+	return u, nil
+}
+
+func escape(s string, needed func(byte) bool) string {
+	var out strings.Builder
+	for i := range len(s) {
+		if needed(s[i]) {
+			fmt.Fprintf(&out, "%%%02X", s[i])
+		} else {
+			out.WriteByte(s[i])
+		}
+	}
+	return out.String()
 }

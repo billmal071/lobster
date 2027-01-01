@@ -204,8 +204,8 @@ func TestDownloadNoticesACutFile(t *testing.T) {
 		"less than the total":      {response: "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/9\r\nContent-Length: 4\r\n\r\nabcd", want: ErrCut},
 		"an unknown total":         {response: "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/*\r\nContent-Length: 4\r\n\r\nabcd"},
 		"a malformed range":        {response: "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes x-3/9\r\nContent-Length: 4\r\n\r\nabcd"},
-		"an error":                 {response: "HTTP/1.1 503 Busy\r\nContent-Length: 4\r\n\r\nbusy", want: ErrCut},
-		"closed before the header": {response: "", want: ErrCut},
+		"an error":                 {response: "HTTP/1.1 503 Busy\r\nContent-Length: 4\r\n\r\nbusy", want: ErrUnavailable},
+		"closed before the header": {response: "", want: ErrUnavailable},
 	} {
 		for _, secure := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, TLS %v", name, secure), func(t *testing.T) {
@@ -231,20 +231,31 @@ func TestDownloadNoticesACutFile(t *testing.T) {
 
 func TestDownloadKeepsALossWhenALaterRequestCoversIt(t *testing.T) {
 	cut := "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-19/20\r\nContent-Length: 10\r\n\r\nabcd"
-	for name, lose := range map[string]http.HandlerFunc{"cut": raw(cut, false), "refused": http.NotFound} {
+	for name, tt := range map[string]struct {
+		lose, next http.HandlerFunc
+		want       error
+	}{
+		"cut, then read on":              {raw(cut, false), send(video), ErrHole},
+		"refused, then read on":          {http.NotFound, send(video), ErrHole},
+		"cut, then read on, then cut":    {raw(cut, false), raw(cut, false), ErrHole},
+		"cut, then refused":              {raw(cut, false), http.NotFound, ErrCut},
+		"cut, then nothing":              {raw(cut, false), raw("", false), ErrCut},
+		"cut, then past the end of file": {raw(cut, false), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(416) }, ErrCut},
+	} {
 		t.Run(name, func(t *testing.T) {
-			n := 0
+			answers := []http.HandlerFunc{send(video), tt.lose, tt.next}
 			s := start(t, origin{"/a.mp4": func(w http.ResponseWriter, r *http.Request) {
-				if n++; n == 1 {
-					lose(w, r)
-					return
-				}
-				send(video)(w, r)
+				next := answers[0]
+				answers = answers[1:]
+				next(w, r)
 			}})
 			local, d := relay(t, media.Stream{URL: s.URL + "/a.mp4"})
+			fetch(t, local.URL)
 			fetch(t, local.URL, "Range", "bytes=10-")
-			fetch(t, local.URL, "Range", "bytes=5-")
 			wantMissing(t, d, true, ErrCut)
+			fetch(t, local.URL, "Range", "bytes=5-")
+			wantMissing(t, d, true, tt.want)
+			wantMissing(t, d, false, tt.want)
 		})
 	}
 }
@@ -266,7 +277,7 @@ func TestDownloadKeepsACutSegmentLostWhenItIsFetchedAgain(t *testing.T) {
 	for range 3 {
 		fetch(t, link)
 	}
-	wantMissing(t, d, true, ErrSegment)
+	wantMissing(t, d, true, ErrHole)
 }
 
 func TestDownloadDoesNotCountWhatTheClientLeftUnread(t *testing.T) {
@@ -298,14 +309,20 @@ func TestDownloadNoticesALostSegment(t *testing.T) {
 		lose http.HandlerFunc
 		want error
 	}{
-		"whole":         {send(video), nil},
-		"missing":       {http.NotFound, ErrSegment},
-		"cut":           {raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcd", false), ErrSegment},
-		"reset":         {raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcd", true), ErrSegment},
-		"empty":         {send(""), ErrSegment},
-		"a web page":    {send("\r\n <!DocType HTML><p>blocked"), ErrSegment},
-		"a page no DTD": {send("<html><p>blocked"), ErrSegment},
-		"no length":     {raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcd", false), nil},
+		"whole":                          {send(video), nil},
+		"missing":                        {http.NotFound, ErrHole},
+		"cut":                            {raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcd", false), ErrHole},
+		"reset":                          {raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcd", true), ErrHole},
+		"empty":                          {send(""), ErrHole},
+		"a web page":                     {send("\r\n <!DocType HTML><p>blocked"), ErrHole},
+		"a page no DTD":                  {send("<html><p>blocked"), ErrHole},
+		"out of range":                   {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusRequestedRangeNotSatisfiable) }, ErrHole},
+		"JSON":                           {send("{\n  \"error\": \"geo-blocked\"\n}"), ErrHole},
+		"a JSON list":                    {send("[\"error\"]"), ErrHole},
+		"XML":                            {send("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"), ErrHole},
+		"a commented page":               {send("\xef\xbb\xbf<!-- caf\u00e9 -->\n<html><p>blocked"), ErrHole},
+		"binary that starts like a page": {send("<\x00\xff\x01binary"), nil},
+		"no length":                      {raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcd", false), nil},
 	} {
 		for _, disguised := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, disguised %v", name, disguised), func(t *testing.T) {
@@ -333,10 +350,10 @@ func TestDownloadForgetsALostSegmentThatArrivesLater(t *testing.T) {
 	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
 	l := links(fetch(t, local.URL).body)
 	fetch(t, l[1])
-	wantMissing(t, d, true, ErrSegment)
+	wantMissing(t, d, true, ErrHole)
 	fetch(t, l[0])
 	fetch(t, l[2])
-	wantMissing(t, d, true, ErrSegment)
+	wantMissing(t, d, true, ErrHole)
 	fetch(t, l[1])
 	wantMissing(t, d, true, nil)
 }
@@ -354,9 +371,9 @@ func TestDownloadIgnoresLossesOnlyInAPlaylistFFmpegLeft(t *testing.T) {
 		finished      error
 		failedPartWay error
 	}{
-		"b was left":           {3, 2, nil, ErrSegment},
-		"both were read":       {3, 3, ErrSegment, ErrSegment},
-		"neither was finished": {2, 2, ErrSegment, ErrSegment},
+		"b was left":           {3, 2, nil, ErrHole},
+		"both were read":       {3, 3, ErrHole, ErrHole},
+		"neither was finished": {2, 2, ErrHole, ErrHole},
 		"b was not touched":    {3, 0, nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -373,18 +390,42 @@ func TestDownloadIgnoresLossesOnlyInAPlaylistFFmpegLeft(t *testing.T) {
 	}
 }
 
-func TestDownloadCountsAKeyOrInitializationSegmentThatIsLost(t *testing.T) {
-	for _, tag := range []string{"#EXT-X-KEY:METHOD=AES-128,URI=\"x\"", "#EXT-X-MAP:URI=\"x\""} {
-		s := start(t, origin{"/a.m3u8": send("#EXTM3U\n" + tag + "\n#EXTINF:1,\ns.ts\n"), "/s.ts": send(video)})
-		local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
-		playlist := fetch(t, local.URL).body
-		fetch(t, links(playlist)[0])
-		wantMissing(t, d, true, nil)
-		fetch(t, uriAttrRe.FindStringSubmatch(playlist)[1])
-		wantMissing(t, d, true, ErrSegment)
-		s.Config.Handler.(origin)["/x"] = send("0123456789abcdef")
-		fetch(t, uriAttrRe.FindStringSubmatch(playlist)[1])
-		wantMissing(t, d, true, nil)
+func TestDownloadCountsAKeyOrInitializationSegmentThatIsNoGood(t *testing.T) {
+	key := strings.Repeat("k", 16)
+	page := send("<html>blocked</html>")
+	for name, tt := range map[string]struct {
+		tag    string
+		answer http.HandlerFunc
+		want   error
+	}{
+		"key":                 {"#EXT-X-KEY:METHOD=AES-128", send(key), nil},
+		"key refused":         {"#EXT-X-KEY:METHOD=AES-128", http.NotFound, ErrHole},
+		"key empty":           {"#EXT-X-KEY:METHOD=AES-128", send(""), ErrHole},
+		"key of 4 bytes":      {"#EXT-X-KEY:METHOD=AES-128", send("0123"), ErrHole},
+		"key of 17 bytes":     {"#EXT-X-KEY:METHOD=AES-128", send(key + "\n"), ErrHole},
+		"key that is a page":  {"#EXT-X-KEY:METHOD=AES-128", page, ErrHole},
+		"init":                {"#EXT-X-MAP:", send(video), nil},
+		"init refused":        {"#EXT-X-MAP:", http.NotFound, ErrHole},
+		"init empty":          {"#EXT-X-MAP:", send(""), ErrHole},
+		"init that is a page": {"#EXT-X-MAP:", page, ErrHole},
+	} {
+		for _, disguised := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, disguised %v", name, disguised), func(t *testing.T) {
+				s := start(t, origin{"/a.m3u8": send("#EXTM3U\n" + tt.tag + ",URI=\"x\"\n#EXTINF:1,\ns.ts\n"), "/s.ts": send(video), "/x": tt.answer})
+				local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8", Deobfuscate: disguised})
+				playlist := fetch(t, local.URL).body
+				fetch(t, links(playlist)[0])
+				wantMissing(t, d, true, nil)
+				got := fetch(t, uriAttrRe.FindStringSubmatch(playlist)[1])
+				wantMissing(t, d, true, tt.want)
+				if (got.status == http.StatusOK) != (tt.want == nil) {
+					t.Fatalf("status %d, body %q", got.status, got.body)
+				}
+				s.Config.Handler.(origin)["/x"] = send(key)
+				fetch(t, uriAttrRe.FindStringSubmatch(playlist)[1])
+				wantMissing(t, d, true, tt.want)
+			})
+		}
 	}
 }
 
@@ -540,7 +581,11 @@ func TestDownloadGivesUpOnASourceThatGoesSilent(t *testing.T) {
 				t.Fatalf("relayed %q, %v", got.body, got.err)
 			}
 			wantMissing(t, d, true, errStalled)
-			wantMissing(t, d, true, ErrCut)
+			if sent == "" {
+				wantMissing(t, d, true, ErrUnavailable)
+			} else {
+				wantMissing(t, d, true, ErrCut)
+			}
 		})
 	}
 }
@@ -561,7 +606,7 @@ func TestDownloadTellsSegmentsApartWhenALivePlaylistMoves(t *testing.T) {
 	for _, link := range links(fetch(t, local.URL).body) {
 		fetch(t, link)
 	}
-	wantMissing(t, d, true, ErrSegment)
+	wantMissing(t, d, true, ErrHole)
 }
 
 func TestDownloadIgnoresAVariantWhosePlaylistIsGoneOnceAnotherIsSaved(t *testing.T) {
@@ -573,10 +618,10 @@ func TestDownloadIgnoresAVariantWhosePlaylistIsGoneOnceAnotherIsSaved(t *testing
 	local, d := relay(t, media.Stream{URL: s.URL + "/master.m3u8"})
 	l := links(fetch(t, local.URL).body)
 	fetch(t, l[0])
-	wantMissing(t, d, true, ErrSegment)
+	wantMissing(t, d, true, ErrHole)
 	fetch(t, links(fetch(t, l[1]).body)[0])
 	wantMissing(t, d, true, nil)
-	wantMissing(t, d, false, ErrSegment)
+	wantMissing(t, d, false, ErrHole)
 }
 
 func TestDownloadCountsALiveVariantThatMovedOnAsLeftBehind(t *testing.T) {
@@ -591,7 +636,7 @@ func TestDownloadCountsALiveVariantThatMovedOnAsLeftBehind(t *testing.T) {
 	variants := links(fetch(t, local.URL).body)
 	fetch(t, links(fetch(t, variants[0]).body)[0])
 	fetch(t, links(fetch(t, variants[1]).body)[0])
-	wantMissing(t, d, true, ErrSegment)
+	wantMissing(t, d, true, ErrHole)
 	segments += "#EXTINF:1,\ns1.ts\n"
 	fetch(t, variants[0])
 	wantMissing(t, d, true, nil)
@@ -614,21 +659,148 @@ func TestDownloadDoesNotCountARequestTheClientGaveUpOn(t *testing.T) {
 	wantMissing(t, d, true, nil)
 }
 
-func TestDownloadReportsALivePlaylistThatCannotBeReloadedAsAPlaylist(t *testing.T) {
+func TestDownloadCountsAGrowingPlaylistThatCannotBeReloaded(t *testing.T) {
+	segments := "#EXTM3U\n#EXTINF:1,\ns0.ts\n#EXTINF:1,\ns1.ts\n"
+	for name, tt := range map[string]struct {
+		playlist string
+		child    bool
+		want     error
+	}{
+		"growing":             {segments, false, ErrHole},
+		"growing child":       {segments, true, ErrHole},
+		"ended":               {segments + "#EXT-X-ENDLIST\n", false, nil},
+		"ended child, no eol": {segments + "#EXT-X-ENDLIST", true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := 0
+			s := start(t, origin{
+				"/m.m3u8": send("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n"),
+				"/a.m3u8": func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, fmt.Sprintf("/signed/%d.m3u8", n), http.StatusFound)
+				},
+				"/signed/0.m3u8": send(tt.playlist), "/signed/2.m3u8": send(tt.playlist),
+				"/signed/s0.ts": send(video), "/signed/s1.ts": send(video),
+			})
+			first := "/a.m3u8"
+			if tt.child {
+				first = "/m.m3u8"
+			}
+			local, d := relay(t, media.Stream{URL: s.URL + first})
+			target := local.URL
+			if tt.child {
+				target = links(fetch(t, target).body)[0]
+			}
+			for _, link := range links(fetch(t, target).body) {
+				fetch(t, link)
+			}
+			wantMissing(t, d, true, nil)
+			n = 1
+			fetch(t, target)
+			wantMissing(t, d, true, tt.want)
+			n = 2
+			fetch(t, target)
+			wantMissing(t, d, true, nil)
+		})
+	}
+}
+
+func TestDownloadTellsPlaylistsApartByTheirOwnAddress(t *testing.T) {
 	n := 0
-	s := start(t, origin{"/a.m3u8": func(w http.ResponseWriter, r *http.Request) {
-		if n++; n == 2 {
-			http.NotFound(w, r)
-			return
-		}
-		send("#EXTM3U\n#EXTINF:1,\ns0.ts\n#EXTINF:1,\ns1.ts\n")(w, r)
-	}})
+	s := start(t, origin{
+		"/a.m3u8": func(w http.ResponseWriter, r *http.Request) {
+			n++
+			http.Redirect(w, r, fmt.Sprintf("/a%d.m3u8", n), http.StatusFound)
+		},
+		"/a1.m3u8": send(threeSegments), "/a2.m3u8": send(threeSegments),
+		"/s0.ts": send(video), "/s2.ts": send(video),
+	})
 	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
-	fetch(t, local.URL)
-	fetch(t, local.URL)
-	wantMissing(t, d, false, ErrSegment)
-	fetch(t, local.URL)
-	wantMissing(t, d, false, nil)
+	fetch(t, links(fetch(t, local.URL).body)[1])
+	fetch(t, links(fetch(t, local.URL).body)[2])
+	wantMissing(t, d, true, ErrHole)
+}
+
+func TestRedirectsCarryOnlyTheRefererOfTheStream(t *testing.T) {
+	var got []string
+	s := start(t, origin{
+		"/a.ts": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/b.ts", http.StatusFound) },
+		"/b.ts": func(w http.ResponseWriter, r *http.Request) {
+			got = r.Header.Values("Referer")
+			send(video)(w, r)
+		},
+	})
+	for _, referer := range []string{"", "https://r.example/"} {
+		want := fmt.Sprint([]string{referer})
+		if referer == "" {
+			want = "[]"
+		}
+		local, _ := relay(t, media.Stream{URL: s.URL + "/a.ts?token=secret", Referer: referer})
+		fetch(t, local.URL)
+		if fmt.Sprint(got) != want {
+			t.Errorf("download: Referer %q, want %s", got, want)
+		}
+		p, err := New(referer, "", localClient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		if status, _ := proxyGet(t, p, s.URL+"/a.ts?token=secret"); status != http.StatusOK || fmt.Sprint(got) != want {
+			t.Errorf("player: status %d, Referer %q, want %s", status, got, want)
+		}
+	}
+}
+
+func TestEndlessRedirectsAreGivenUpOn(t *testing.T) {
+	n := 0
+	s := start(t, origin{"/a.ts": func(w http.ResponseWriter, r *http.Request) {
+		n++
+		http.Redirect(w, r, "/a.ts", http.StatusFound)
+	}})
+	local, d := relay(t, media.Stream{URL: s.URL + "/a.ts"})
+	if got := fetch(t, local.URL); got.status != http.StatusBadGateway || n != 10 {
+		t.Fatalf("status %d after %d requests", got.status, n)
+	}
+	wantMissing(t, d, true, ErrUnavailable)
+}
+
+func TestQueriesAreEncodedAsFFmpegDoes(t *testing.T) {
+	var got string
+	s := start(t, origin{"/a b.ts": func(w http.ResponseWriter, r *http.Request) {
+		got = r.RequestURI
+		send(video)(w, r)
+	}})
+	target := s.URL + "/a b.ts?q=x y&z=\"\u00e9<|%&t=a+b%2F%41\t#frag ment"
+	const want = "/a%20b.ts?q=x%20y&z=%22%C3%A9%3C%7C%25&t=a+b%2F%41%09"
+	local, _ := relay(t, media.Stream{URL: target})
+	if status := fetch(t, local.URL).status; status != http.StatusOK || got != want {
+		t.Errorf("download: status %d, asked for %q, want %q", status, got, want)
+	}
+	got = ""
+	p, err := New("", "", localClient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if status, _ := proxyGet(t, p, target); status != http.StatusOK || got != want {
+		t.Errorf("player: status %d, asked for %q, want %q", status, got, want)
+	}
+}
+
+func TestDownloadSaysWhyTheFirstRequestFailed(t *testing.T) {
+	secure := httptest.NewTLSServer(origin{"/a.ts": send(video)})
+	defer secure.Close()
+	s := start(t, origin{"/a.ts": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }})
+	for target, want := range map[string]string{
+		s.URL + "/a.ts":      "the video could not be fetched: the server answered 403 Forbidden",
+		s.URL + "/gone.ts":   "the video could not be fetched: the server answered 404 Not Found",
+		secure.URL + "/a.ts": "the video could not be fetched: tls: failed to verify certificate",
+	} {
+		local, d := relay(t, media.Stream{URL: target})
+		fetch(t, local.URL)
+		if err := d.Missing(false); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("Missing = %v, want %s", err, want)
+		}
+	}
 }
 
 func TestParseURLTakesAPercentThatStartsNoEscapeLiterally(t *testing.T) {
