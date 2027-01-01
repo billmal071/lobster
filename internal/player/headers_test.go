@@ -2,6 +2,7 @@ package player
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestVLCHeaderArgs(t *testing.T) {
 }
 
 func TestGenericHeaderArgs(t *testing.T) {
-	args := genericHeaderArgs(&media.Stream{UserAgent: "UA/1.0"})
+	args := genericHeaderArgs("other", &media.Stream{UserAgent: "UA/1.0"})
 	if !has(args, "--user-agent=UA/1.0") {
 		t.Fatalf("generic UA missing: %v", args)
 	}
@@ -139,7 +140,7 @@ func TestMPVHeaderArgsDeliverTheHeadersVerbatim(t *testing.T) {
 	builders := []struct {
 		label string
 		build func(*media.Stream) []string
-	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", genericHeaderArgs}}
+	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", func(s *media.Stream) []string { return genericHeaderArgs("other", s) }}}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -175,7 +176,7 @@ func TestMPVHeaderArgsSetNoLavfDemuxerOptions(t *testing.T) {
 	for _, b := range []struct {
 		label string
 		build func(*media.Stream) []string
-	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", genericHeaderArgs}} {
+	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", func(s *media.Stream) []string { return genericHeaderArgs("other", s) }}} {
 		for _, a := range b.build(s) {
 			if strings.HasPrefix(a, "--demuxer-lavf-o") || strings.HasPrefix(a, "--stream-lavf-o") {
 				t.Errorf("%s emitted %q; the network options already carry both headers to "+
@@ -191,7 +192,7 @@ func TestMPVHeaderArgsSendTheOriginOnceAlongsideTheReferer(t *testing.T) {
 	for _, b := range []struct {
 		label string
 		build func(*media.Stream) []string
-	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", genericHeaderArgs}} {
+	}{{"mpvHeaderArgs", mpvHeaderArgs}, {"genericHeaderArgs", func(s *media.Stream) []string { return genericHeaderArgs("other", s) }}} {
 		args := b.build(s)
 		n := 0
 		for _, a := range args {
@@ -247,5 +248,28 @@ func TestVLCDoesNotWarnWithoutAnOrigin(t *testing.T) {
 	warnVLCOrigin(&buf, &media.Stream{Origin: "https://vidzee.example", Deobfuscate: true})
 	if buf.Len() != 0 {
 		t.Fatalf("warning = %q, want none when no usable Origin is set or the local proxy sends it", buf.String())
+	}
+}
+
+func TestGenericHeaderArgsUseThePlayersMPVOptionPrefix(t *testing.T) {
+	stream := &media.Stream{Referer: "https://vidrock.to/", UserAgent: `UA (X11, it's a\b)`, Origin: "https://vidrock.to"}
+	for player, want := range map[string][]string{
+		"iina": {
+			"--mpv-referrer=https://vidrock.to/",
+			`--mpv-user-agent=UA (X11, it's a\b)`,
+			"--mpv-http-header-fields=Origin: https://vidrock.to",
+		},
+		"celluloid": {
+			"--mpv-referrer=https://vidrock.to/",
+			`--mpv-user-agent=UA (X11, it\'s a\\b)`,
+			"--mpv-http-header-fields=Origin: https://vidrock.to",
+		},
+	} {
+		if got := genericHeaderArgs(player, stream); !slices.Equal(got, want) {
+			t.Errorf("%s args = %q, want %q", player, got, want)
+		}
+		if got := genericHeaderArgs(player, &media.Stream{}); len(got) != 0 {
+			t.Errorf("%s args without headers = %q, want none", player, got)
+		}
 	}
 }

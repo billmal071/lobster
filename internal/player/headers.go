@@ -3,6 +3,8 @@ package player
 import (
 	"fmt"
 	"io"
+	"strings"
+
 	"lobster/internal/media"
 )
 
@@ -76,10 +78,25 @@ func vlcHeaderArgs(s *media.Stream) []string {
 	return args
 }
 
-// genericHeaderArgs builds the header args for iina and celluloid, which take
-// mpv's command line. --referrer and --user-agent are both plain mpv core
-// options, so there is nothing to vary here and nothing to keep in sync by hand.
-func genericHeaderArgs(s *media.Stream) []string { return mpvHeaderArgs(s) }
+var celluloidEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// genericHeaderArgs builds the header args for iina and celluloid, which forward
+// an option to mpv only under a --mpv- prefix. Celluloid wraps the value in
+// single quotes and unescapes it, so a backslash or quote in it is escaped.
+func genericHeaderArgs(player string, s *media.Stream) []string {
+	args := mpvHeaderArgs(s)
+	if player != "iina" && player != "celluloid" {
+		return args
+	}
+	for i, a := range args {
+		a = "--mpv-" + strings.TrimPrefix(a, "--")
+		if player == "celluloid" {
+			a = celluloidEscaper.Replace(a)
+		}
+		args[i] = a
+	}
+	return args
+}
 
 // warnVLCOrigin warns that VLC has no Origin option; a de-obfuscated stream's proxy sends it instead.
 func warnVLCOrigin(w io.Writer, s *media.Stream) {
