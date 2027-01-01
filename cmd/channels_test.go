@@ -111,6 +111,7 @@ func withLiveFixture(t *testing.T, body string) {
 	}
 	oldSources, oldTV := agentLiveSources, agentLiveTV
 	agentLiveSources = func(context.Context) []string { return []string{path} }
+	agentLiveTV = provider.NewLiveTV
 	t.Cleanup(func() { agentLiveSources, agentLiveTV = oldSources, oldTV })
 }
 
@@ -262,9 +263,10 @@ func withPartialLiveFixture(t *testing.T, body string) (badSource string) {
 		t.Fatalf("writing fixture: %v", err)
 	}
 	badPath := filepath.Join(dir, "missing.m3u") // deliberately never created
-	old := agentLiveSources
+	old, oldTV := agentLiveSources, agentLiveTV
 	agentLiveSources = func(context.Context) []string { return []string{goodPath, badPath} }
-	t.Cleanup(func() { agentLiveSources = old })
+	agentLiveTV = provider.NewLiveTV
+	t.Cleanup(func() { agentLiveSources, agentLiveTV = old, oldTV })
 	return badPath
 }
 
@@ -446,7 +448,7 @@ func TestChannelsRowsErrorMessageOmitsCredentials(t *testing.T) {
 	flagChannelsCategory = "NoSuchCategory"
 	t.Cleanup(func() { flagChannelsCategory = prevCat })
 
-	err := emitChannelRows(p, []string{credentialSource})
+	err := emitChannelRows(p, []string{credentialSource}, nil)
 	if err == nil {
 		t.Fatal("emitChannelRows succeeded, want providers_failed (no channel matches NoSuchCategory)")
 	}
@@ -469,7 +471,7 @@ func TestChannelsRowsEnvelopeOmitsCredentials(t *testing.T) {
 	flagChannelsCategory = "Sports"
 	t.Cleanup(func() { flagChannelsCategory = prevCat })
 
-	if err := emitChannelRows(p, []string{credentialSource}); err != nil {
+	if err := emitChannelRows(p, []string{credentialSource}, nil); err != nil {
 		t.Fatalf("emitChannelRows: %v", err)
 	}
 	if strings.Contains(buf.String(), credentialSourceSecret) {
@@ -495,7 +497,7 @@ func TestChannelsCategoriesEnvelopeOmitsCredentials(t *testing.T) {
 	buf := captureAgentOut(t)
 	p := loadedLiveTV(t)
 
-	if err := emitChannelCategories(p, []string{credentialSource}); err != nil {
+	if err := emitChannelCategories(p, []string{credentialSource}, nil); err != nil {
 		t.Fatalf("emitChannelCategories: %v", err)
 	}
 	if strings.Contains(buf.String(), credentialSourceSecret) {

@@ -10,17 +10,22 @@ import (
 	"time"
 )
 
+func useBases(t *testing.T, urls ...string) {
+	t.Helper()
+	old := bases
+	bases = urls
+	t.Cleanup(func() { bases = old })
+}
+
 func TestLoadFetchesAndCaches(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(sampleJSON))
 	}))
 	defer srv.Close()
-	oldBase := baseURL
-	baseURL = srv.URL + "/links.json"
-	defer func() { baseURL = oldBase }()
+	useBases(t, srv.URL)
 
 	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
-	cl := NewClient(cache, time.Hour, func(string, ...any) {})
+	cl := NewClient(cache, time.Hour, func(string, ...any) {}, nil)
 	cat := cl.Load(context.Background(), "")
 	if len(cat.Sites) != 4 {
 		t.Fatalf("fetched %d sites, want 4", len(cat.Sites))
@@ -36,12 +41,10 @@ func TestLoadCreatesTheCacheDirectory(t *testing.T) {
 		w.Write([]byte(sampleJSON))
 	}))
 	defer srv.Close()
-	oldBase := baseURL
-	baseURL = srv.URL + "/links.json"
-	defer func() { baseURL = oldBase }()
+	useBases(t, srv.URL)
 
 	cache := filepath.Join(t.TempDir(), "lobster", "tbcpl-cache.json")
-	cl := NewClient(cache, time.Hour, func(string, ...any) {})
+	cl := NewClient(cache, time.Hour, func(string, ...any) {}, nil)
 	cl.Load(context.Background(), "")
 	if _, err := os.Stat(cache); err != nil {
 		t.Fatalf("cache not written when its directory was missing: %v", err)
@@ -49,12 +52,10 @@ func TestLoadCreatesTheCacheDirectory(t *testing.T) {
 }
 
 func TestLoadFallsBackToSnapshotOffline(t *testing.T) {
-	oldBase := baseURL
-	baseURL = "http://127.0.0.1:0/links.json" // unreachable
-	defer func() { baseURL = oldBase }()
+	useBases(t, "http://127.0.0.1:0")
 
 	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json") // absent
-	cl := NewClient(cache, time.Hour, func(string, ...any) {})
+	cl := NewClient(cache, time.Hour, func(string, ...any) {}, nil)
 	cat := cl.Load(context.Background(), "")
 	if len(cat.Sites) == 0 {
 		t.Fatal("expected embedded snapshot fallback, got 0 sites")
@@ -76,13 +77,10 @@ func TestLoadRegionsAreNotCrossContaminated(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ob, orf := baseURL, regionURLFmt
-	baseURL = srv.URL + "/links.json"
-	regionURLFmt = srv.URL + "/Region-Links/links.%s.json"
-	defer func() { baseURL, regionURLFmt = ob, orf }()
+	useBases(t, srv.URL)
 
 	cache := filepath.Join(t.TempDir(), "tbcpl-cache.json")
-	cl := NewClient(cache, time.Hour, func(string, ...any) {})
+	cl := NewClient(cache, time.Hour, func(string, ...any) {}, nil)
 
 	india := cl.Load(context.Background(), "INDIA")
 	brazil := cl.Load(context.Background(), "BRAZIL")
@@ -117,12 +115,9 @@ func TestLoadMergedOverlaysRegion(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	ob, orf := baseURL, regionURLFmt
-	baseURL = srv.URL + "/links.json"
-	regionURLFmt = srv.URL + "/Region-Links/links.%s.json"
-	defer func() { baseURL, regionURLFmt = ob, orf }()
+	useBases(t, srv.URL)
 
-	cl := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil)
+	cl := NewClient(filepath.Join(t.TempDir(), "c.json"), time.Hour, nil, nil)
 	cat := cl.LoadMerged(context.Background(), "INDIA")
 	found := false
 	for _, s := range cat.Sites {
