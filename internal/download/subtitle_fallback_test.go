@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"lobster/internal/media"
 	"lobster/internal/safefile"
 )
 
@@ -259,5 +260,59 @@ func TestSubtitleFreeVideoGetsTheModeOfAnOrdinaryDownload(t *testing.T) {
 			assertMode(t, ordinary, tc.want)
 			assertMode(t, fallback, tc.want)
 		})
+	}
+}
+
+func TestSubtitleFreeAttemptKeepsEveryAudioTrack(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := filepath.Join(t.TempDir(), "two-audio.mkv")
+	f.run(t, "-i", f.clip(t, "a.mkv", 25), "-f", "lavfi", "-i", "sine=f=880:d=30",
+		"-map", "0:v", "-map", "0:a", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", src)
+
+	out, err := Download(&media.Stream{URL: src}, "Film", t.TempDir(), writeUnreadableSubtitle(t))
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if got, want := len(packetsOf(t, out)), len(packetsOf(t, src)); got != want {
+		t.Errorf("video without its subtitle has %d streams, want the source's %d", got, want)
+	}
+}
+
+func TestSubtitleFreeAttemptRequiresVideoAndAudioLikeTheSubtitledOnes(t *testing.T) {
+	for _, tc := range []struct{ name, drop string }{{"no video", "-vn"}, {"no audio", "-an"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := requireFFmpeg(t)
+			src := filepath.Join(t.TempDir(), "src.mkv")
+			f.run(t, "-i", f.clip(t, "a.mkv", 25), "-c", "copy", tc.drop, src)
+			dir := t.TempDir()
+
+			if _, err := Download(&media.Stream{URL: src}, "Film", dir, writeUnreadableSubtitle(t)); err == nil {
+				t.Errorf("Download succeeded from a source with %s", tc.name)
+			}
+			assertOnly(t, dir)
+		})
+	}
+}
+
+func TestSubtitleFreeAttemptMapsTheStreamsTheSubtitledOnesDo(t *testing.T) {
+	tools := installSubtitleRejectingFFmpeg(t)
+	if _, err := Download(testStream(), "Film", t.TempDir(), writeUnreadableSubtitle(t)); err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	calls := tools.calls(t)
+	assertOneCallWithoutSubtitleAfterThoseWithIt(t, calls)
+	if last := strings.Join(calls[len(calls)-1], " "); !strings.Contains(last, "-map 0:v -map 0:a") {
+		t.Errorf("subtitle-free call leaves the choice of streams to ffmpeg: %q", last)
+	}
+}
+
+func TestDownloadWithoutASubtitleLeavesTheChoiceOfStreamsToFFmpeg(t *testing.T) {
+	tools := installFakeTools(t)
+	if _, err := Download(testStream(), "Film", t.TempDir(), ""); err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	calls := tools.calls(t)
+	if len(calls) != 1 || indexOfArg(calls[0], "-map") >= 0 {
+		t.Errorf("ffmpeg calls = %q, want one without -map", calls)
 	}
 }
