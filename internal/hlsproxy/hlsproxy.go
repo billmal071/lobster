@@ -50,7 +50,7 @@ var pngSig = []byte("\x89PNG\r\n\x1a\n")
 // (EXT-X-KEY, EXT-X-MEDIA, EXT-X-I-FRAME-STREAM-INF, EXT-X-MAP).
 var uriAttrRe = regexp.MustCompile(`URI="([^"]*)"`)
 
-var strayPercentRe = regexp.MustCompile(`%([0-9a-fA-F]?(?:[^0-9a-fA-F%]|$))`)
+var percentRe = regexp.MustCompile(`%(?:[0-9a-fA-F]{2})?`)
 
 // New starts a proxy listening on a random loopback port. Referer and
 // userAgent (either may be empty) are sent on every upstream request.
@@ -321,7 +321,12 @@ func parseURL(s string) (*url.URL, error) {
 	u, err := url.Parse(s)
 	var bad url.EscapeError
 	if errors.As(err, &bad) {
-		return url.Parse(strayPercentRe.ReplaceAllString(s, "%25$1"))
+		return url.Parse(percentRe.ReplaceAllStringFunc(s, func(m string) string {
+			if m == "%" {
+				return "%25"
+			}
+			return m
+		}))
 	}
 	return u, err
 }

@@ -56,7 +56,7 @@ type Download struct {
 
 	mu        sync.Mutex
 	cut       error
-	unread    map[string]error // playlists that a master playlist names
+	unread    map[string]error
 	playlists []*playlist
 }
 
@@ -167,15 +167,23 @@ func (d *Download) lose(p piece, err error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	switch {
-	case p.child:
-		d.unread[p.key] = err
-	case p.playlist == nil:
+	if p.playlist == nil && !p.child && len(d.playlists) == 0 {
 		d.cut = err
+		return
+	}
+	if lost := d.losses(p); !errors.Is(lost[p.key], errCutShort) {
+		lost[p.key] = err
+	}
+}
+
+func (d *Download) losses(p piece) map[string]error {
+	switch {
+	case p.playlist == nil:
+		return d.unread
 	case p.part:
-		p.playlist.parts[p.key] = err
+		return p.playlist.parts
 	default:
-		p.playlist.lost[p.key] = err
+		return p.playlist.lost
 	}
 }
 
@@ -183,14 +191,7 @@ func (d *Download) lose(p piece, err error) {
 func (d *Download) delivered(p piece) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	lost := d.unread
-	if p.playlist != nil {
-		lost = p.playlist.lost
-		if p.part {
-			lost = p.playlist.parts
-		}
-	}
-	if !errors.Is(lost[p.key], errCutShort) {
+	if lost := d.losses(p); !errors.Is(lost[p.key], errCutShort) {
 		delete(lost, p.key)
 	}
 }

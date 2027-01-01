@@ -252,16 +252,20 @@ func TestDownloadKeepsALossWhenALaterRequestCoversIt(t *testing.T) {
 func TestDownloadKeepsACutSegmentLostWhenItIsFetchedAgain(t *testing.T) {
 	n := 0
 	s := start(t, origin{"/a.m3u8": send("#EXTM3U\n#EXTINF:1,\ns.ts\n"), "/s.ts": func(w http.ResponseWriter, r *http.Request) {
-		if n++; n == 1 {
+		switch n++; n {
+		case 1:
 			raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcd", false)(w, r)
-			return
+		case 2:
+			http.NotFound(w, r)
+		default:
+			send(video)(w, r)
 		}
-		send(video)(w, r)
 	}})
 	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
 	link := links(fetch(t, local.URL).body)[0]
-	fetch(t, link)
-	fetch(t, link)
+	for range 3 {
+		fetch(t, link)
+	}
 	wantMissing(t, d, true, ErrSegment)
 }
 
@@ -608,4 +612,32 @@ func TestDownloadDoesNotCountARequestTheClientGaveUpOn(t *testing.T) {
 	r := httptest.NewRequestWithContext(ctx, http.MethodGet, d.proxy.PlaylistURL(s.URL+"/a.ts"), nil)
 	d.handle(httptest.NewRecorder(), r)
 	wantMissing(t, d, true, nil)
+}
+
+func TestDownloadReportsALivePlaylistThatCannotBeReloadedAsAPlaylist(t *testing.T) {
+	n := 0
+	s := start(t, origin{"/a.m3u8": func(w http.ResponseWriter, r *http.Request) {
+		if n++; n == 2 {
+			http.NotFound(w, r)
+			return
+		}
+		send("#EXTM3U\n#EXTINF:1,\ns0.ts\n#EXTINF:1,\ns1.ts\n")(w, r)
+	}})
+	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
+	fetch(t, local.URL)
+	fetch(t, local.URL)
+	wantMissing(t, d, false, ErrSegment)
+	fetch(t, local.URL)
+	wantMissing(t, d, false, nil)
+}
+
+func TestParseURLTakesAPercentThatStartsNoEscapeLiterally(t *testing.T) {
+	for in, want := range map[string]string{
+		"/100%": "/100%", "/100%.ts": "/100%.ts", "/%%.ts": "/%%.ts", "/%a%.ts": "/%a%.ts",
+		"/%a": "/%a", "/%zz%20x": "/%zz x", "/%2541%": "/%41%", "/%%41": "/%A",
+	} {
+		if u, err := parseURL("http://h" + in); err != nil || u.Path != want {
+			t.Errorf("parseURL(%q) = %v, %v, want path %q", in, u, err, want)
+		}
+	}
 }
