@@ -347,7 +347,7 @@ func (s *Store) ResetFailed(id int) error {
 	defer tx.Rollback()
 
 	res, err := tx.Exec(`
-		UPDATE downloads SET stream_url = '', stream_type = '', referer = '', user_agent = '',
+		UPDATE downloads SET stream_url = '', stream_type = '', referer = '', user_agent = '', origin = '',
 			total_bytes = 0, done_bytes = 0, total_segments = 0, done_segments = 0,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND status = 'failed'`, id)

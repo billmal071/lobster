@@ -225,6 +225,28 @@ func TestResumeKeepsTheSavedSegments(t *testing.T) {
 	}
 }
 
+func TestRetryClearsEveryFieldOfTheOldStream(t *testing.T) {
+	srv := newRenditionServer(t)
+	mgr := newRetryManager(t, srv)
+	out := filepath.Join(t.TempDir(), "film.mkv")
+	id := insertWithParts(t, mgr.Store(), srv, out, "failed", "hls")
+	if err := mgr.Store().UpdateStreamInfo(id, srv.URL+"/low/playlist", "hls", "https://old.example/", "Old/1", "https://old.example"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.Retry(id); err != nil {
+		t.Fatal(err)
+	}
+	d, err := mgr.Store().GetDownload(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := engine.Headers{Referer: d.Referer, UserAgent: d.UserAgent, Origin: d.Origin}
+	if d.StreamURL != "" || d.StreamType != "" || got != (engine.Headers{}) {
+		t.Errorf("after the retry the row keeps stream %q, type %q, headers %+v; want none", d.StreamURL, d.StreamType, got)
+	}
+}
+
 func TestRetryRemovesOnlyItsOwnPartsFromDisk(t *testing.T) {
 	for _, streamType := range []string{"http", "hls"} {
 		t.Run(streamType, func(t *testing.T) {
