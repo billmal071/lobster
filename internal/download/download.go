@@ -83,14 +83,6 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		return "", fmt.Errorf("invalid output path: %w", err)
 	}
 
-	// Route fake-PNG-obfuscated HLS through the local proxy so ffmpeg receives
-	// clean MPEG-TS (it cannot demux the PNG-wrapped segments either).
-	stream, closeProxy, err := hlsproxy.Wrap(stream)
-	if err != nil {
-		return "", fmt.Errorf("starting de-obfuscation proxy: %w", err)
-	}
-	defer closeProxy()
-
 	if fi, err := os.Lstat(outputPath); err == nil && !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("refusing to download to %s: %w", outputPath, safefile.ErrNotRegular)
 	}
@@ -235,11 +227,11 @@ func ffmpegHeaderArgs(stream *media.Stream) []string {
 // attempt.
 //
 // Separated from runFFmpegDownload so it can be asserted on without executing
-// ffmpeg. That matters for more than tidiness: the headers below are the only
-// thing standing between a CDN that requires them and a 403 on the first
-// request, and a test that stopped at ffmpegHeaderArgs would prove the value
-// is built correctly while saying nothing about whether it is passed. CI has
-// no ffmpeg, so running it was never an option either.
+// ffmpeg. That matters for more than tidiness: for a stream the relay does not
+// carry (DASH), the headers below are the only thing standing between a CDN that
+// requires them and a 403 on the first request, and a test that stopped at
+// ffmpegHeaderArgs would prove the value is built correctly while saying nothing
+// about whether it is passed. CI has no ffmpeg, so running it was never an option either.
 func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string, resumeFromSec float64) []string {
 	args := []string{
 		"-y", // the target exists: lobster created it
@@ -337,7 +329,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	}
 	fmt.Fprintf(os.Stderr, "Downloading to: %s\n", outputPath)
 	if err := runFFmpeg(ffmpegPath, part, stream, title, subFile, 0); err != nil {
-		if !errors.Is(err, errHole) && probeDuration(partPath) > 0 {
+		if !errors.Is(err, hlsproxy.ErrSegment) && probeDuration(partPath) > 0 {
 			part.Keep()
 		}
 		return nil, err
@@ -390,10 +382,18 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 }
 
 // runFFmpeg runs ffmpeg writing to target and prints its progress. It fails
-// when ffmpeg succeeds without the whole video, with errHole when target must
-// not be resumed from. It does not commit, keep or remove target.
+// when ffmpeg succeeds without the whole video, with hlsproxy.ErrSegment when
+// target must not be resumed from. It does not commit, keep or remove target.
 func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, title, subFile string, resumeFromSec float64) error {
+	stream, relay, err := hlsproxy.ForDownload(stream)
+	if err != nil {
+		return fmt.Errorf("starting the download relay: %w", err)
+	}
+	defer relay.Close()
 	cmd := exec.Command(ffmpegPath)
+	if relay != nil {
+		cmd.Env = append(os.Environ(), "no_proxy="+strings.TrimPrefix(os.Getenv("no_proxy")+",127.0.0.1", ","))
+	}
 	targetArg, err := childPath(target, cmd)
 	if err != nil {
 		return fmt.Errorf("preparing download target: %w", err)
@@ -417,11 +417,10 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 		buf:   &stderrBuf,
 		limit: maxCapturedFFmpegStderrBytes,
 	}
-	input := &inputLog{}
 	stderrDone := make(chan struct{})
 	go func() {
 		defer close(stderrDone)
-		_, _ = io.Copy(io.MultiWriter(stderrWriter, input), stderr)
+		_, _ = io.Copy(stderrWriter, stderr)
 	}()
 
 	progress := &ffmpegProgress{}
@@ -445,16 +444,16 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 		return fmt.Errorf("reading ffmpeg progress: %w", err)
 	}
 
+	<-stderrDone // Wait closes the pipe, and what is still in it is lost
 	runErr := cmd.Wait()
-	<-stderrDone
 	if printedProgress {
 		fmt.Fprintln(os.Stderr)
 	}
 
-	incomplete := input.check(ffmpegPath, target.File().Name())
+	missing := relay.Missing(runErr == nil)
 	if runErr != nil {
-		if errors.Is(incomplete, errHole) {
-			runErr = fmt.Errorf("%w: %w", incomplete, runErr)
+		if missing != nil {
+			runErr = fmt.Errorf("%w: %w", missing, runErr)
 		}
 		errOutput := strings.TrimSpace(stderrBuf.String())
 		if errOutput == "" {
@@ -462,7 +461,7 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 		}
 		return fmt.Errorf("ffmpeg failed: %w\n%s", runErr, errOutput)
 	}
-	return incomplete
+	return missing
 }
 
 // concatMKVFiles joins first and second as plan says with ffmpeg's concat
