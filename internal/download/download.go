@@ -6,6 +6,7 @@ package download
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"lobster/internal/concatlist"
 	"lobster/internal/hlsproxy"
@@ -29,6 +31,8 @@ const maxDownloadRetries = 3
 var childPath = (*safefile.Stage).ChildPath
 
 var runAttempt = runFFmpegDownload
+
+var subtitleCheckTimeout = 30 * time.Second
 
 // Working files of a -d download, named after the output. The queue keeps
 // its own partial at <output>.part, which -d must not read or change.
@@ -160,9 +164,11 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 }
 
 func subtitleUnreadable(ffmpegPath, subFile string) bool {
-	err := exec.Command(ffmpegPath, "-v", "error", "-nostdin", "-i", subFile, "-map", "0:s", "-c:s", "srt", "-f", "null", "-").Run()
+	ctx, cancel := context.WithTimeout(context.Background(), subtitleCheckTimeout)
+	defer cancel()
+	err := exec.CommandContext(ctx, ffmpegPath, "-v", "error", "-nostdin", "-i", subFile, "-map", "0:s", "-c:s", "srt", "-f", "null", "-").Run()
 	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.Exited()
+	return errors.As(err, &exit) && (exit.Exited() || ctx.Err() != nil)
 }
 
 // publishFinished renames a finished working file over outputPath and then

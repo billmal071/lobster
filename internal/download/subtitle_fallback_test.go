@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"lobster/internal/media"
 	"lobster/internal/safefile"
@@ -375,5 +376,43 @@ func TestSubtitleFreeAttemptNeverResumes(t *testing.T) {
 	assertOneCallWithoutSubtitleAfterThoseWithIt(t, calls)
 	if call := calls[len(calls)-1]; argAfter(call, "-ss") != "" {
 		t.Errorf("subtitle-free attempt resumed: %q", call)
+	}
+}
+
+func TestDownloadSkipsASubtitleURLThatNeverAnswers(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := f.clip(t, "a.mkv", 25)
+	var requests atomic.Int32
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) <= maxDownloadRetries {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		http.ServeFile(w, r, src)
+	}))
+	defer source.Close()
+	release := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer silent.Close()
+	stop := time.AfterFunc(20*time.Second, func() { close(release) })
+	defer func() {
+		if stop.Stop() {
+			close(release)
+		}
+	}()
+	timeout := subtitleCheckTimeout
+	t.Cleanup(func() { subtitleCheckTimeout = timeout })
+	subtitleCheckTimeout = time.Second
+
+	started := time.Now()
+	out, err := Download(&media.Stream{URL: source.URL + "/a.mkv"}, "Film", t.TempDir(), silent.URL+"/sub.srt")
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if took := time.Since(started); took > 15*time.Second {
+		t.Errorf("Download took %v, want the subtitle check cut short", took)
+	}
+	if got, want := len(packetsOf(t, out)), len(packetsOf(t, src)); got != want {
+		t.Errorf("video has %d streams, want the source's %d", got, want)
 	}
 }
