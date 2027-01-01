@@ -339,9 +339,12 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 	case p.playlist == nil && dashRe.Match(head):
 		http.Redirect(w, r, servedFrom(resp, req).String(), http.StatusTemporaryRedirect)
 	case p.kind == keyLink:
-		key, err := readBody(src)
-		if err == nil && d.deobfuscate {
+		var key []byte
+		if d.deobfuscate {
+			key, err = readBody(src)
 			key = stripPNG(key)
+		} else {
+			key, err = io.ReadAll(io.LimitReader(src, keyBytes+1))
 		}
 		if err == nil && len(key) != keyBytes {
 			err = errBadKey

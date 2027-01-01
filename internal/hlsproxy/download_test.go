@@ -916,7 +916,11 @@ func TestDownloadHasItsVerdictBeforeTheClientHasTheLastByte(t *testing.T) {
 				wantMissing(t, d, true, tt.want)
 			}}
 			func() {
-				defer func() { _ = recover() }()
+				defer func() {
+					if v := recover(); v != nil && v != http.ErrAbortHandler {
+						panic(v)
+					}
+				}()
 				d.handle(w, httptest.NewRequest(http.MethodGet, target, nil))
 			}()
 			if !checked {
@@ -987,4 +991,39 @@ func TestDownloadCountsARangeInsideTheFileThatIsRefused(t *testing.T) {
 			wantMissing(t, d, true, tt.want)
 		})
 	}
+}
+
+func TestDownloadLearnsTheSizeFromAChunkedRange(t *testing.T) {
+	o := origin{"/a.mp4": raw("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", false)}
+	s := start(t, o)
+	local, d := relay(t, media.Stream{URL: s.URL + "/a.mp4"})
+	fetch(t, local.URL, "Range", "bytes=0-")
+	wantMissing(t, d, true, nil)
+	o["/a.mp4"] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusRequestedRangeNotSatisfiable) }
+	fetch(t, local.URL, "Range", "bytes=2-")
+	wantMissing(t, d, true, ErrCut)
+}
+
+func TestThePackedLengthDoesNotEndAnUnpackedBody(t *testing.T) {
+	resp := &http.Response{StatusCode: http.StatusOK, ContentLength: 4, Header: http.Header{"Content-Encoding": {"gzip"}}}
+	if at := newSource(resp, strings.NewReader(""), "").lastByte(); at != -1 {
+		t.Fatalf("lastByte = %d, want none", at)
+	}
+}
+
+func TestDownloadStopsReadingAKeyThatIsTooLong(t *testing.T) {
+	sent := make(chan int64, 1)
+	s := start(t, origin{
+		"/a.m3u8": send("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"x\"\n#EXTINF:1,\ns.ts\n"),
+		"/x": func(w http.ResponseWriter, _ *http.Request) {
+			n, _ := io.CopyN(w, zeros{}, maxBodyBytes)
+			sent <- n
+		},
+	})
+	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
+	got := fetch(t, uriAttrRe.FindStringSubmatch(fetch(t, local.URL).body)[1])
+	if n := <-sent; got.status != http.StatusBadGateway || n == maxBodyBytes {
+		t.Fatalf("status %d after the server sent %d bytes", got.status, n)
+	}
+	wantMissing(t, d, true, ErrHole)
 }
