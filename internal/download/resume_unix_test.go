@@ -5,7 +5,6 @@ package download
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -40,7 +39,9 @@ func requireFFmpeg(t *testing.T) realFFmpeg {
 	}
 	dir := t.TempDir()
 	f := realFFmpeg{path: filepath.Join(dir, "ffmpeg"), log: filepath.Join(dir, "log")}
-	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\nexec '%s' \"$@\"\n", f.log, real)
+	t.Setenv("LOGGED_FFMPEG", real)
+	t.Setenv("FFMPEG_LOG", f.log)
+	script := "#!/bin/sh\necho \"$*\" >> \"$FFMPEG_LOG\"\nexec \"$LOGGED_FFMPEG\" \"$@\"\n"
 	if err := os.WriteFile(f.path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -94,28 +95,36 @@ type seenPacket struct {
 func packetsOf(t *testing.T, path string) map[string][]seenPacket {
 	t.Helper()
 	out, err := exec.Command("ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "MD5",
-		"-show_entries", "packet=stream_index,pts_time,data_hash", "-of", "compact=p=0", path).Output()
+		"-show_entries", "packet=stream_index,pts_time,data_hash", "-of", "default=noprint_wrappers=1", path).Output()
 	if err != nil {
 		t.Fatalf("ffprobe %s: %v", path, err)
 	}
 	got := map[string][]seenPacket{}
+	var stream string
+	var last *seenPacket
+	requireHash := func() {
+		if last != nil && last.hash == "" {
+			t.Fatalf("%s: a packet of stream %s has no hash", path, stream)
+		}
+	}
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	for sc.Scan() {
-		field := map[string]string{}
-		for _, kv := range strings.Split(sc.Text(), "|") {
-			k, v, _ := strings.Cut(kv, "=")
-			field[k] = v
+		key, value, _ := strings.Cut(sc.Text(), "=")
+		switch key {
+		case "stream_index":
+			requireHash()
+			stream = value
+			got[stream] = append(got[stream], seenPacket{})
+			last = &got[stream][len(got[stream])-1]
+		case "pts_time":
+			if last.at, err = strconv.ParseFloat(value, 64); err != nil {
+				t.Fatalf("%s: %q", path, sc.Text())
+			}
+		case "data_hash":
+			last.hash = value
 		}
-		if field["stream_index"] == "" {
-			continue
-		}
-		at, err := strconv.ParseFloat(field["pts_time"], 64)
-		if err != nil {
-			t.Fatalf("%s: %q", path, sc.Text())
-		}
-		s := field["stream_index"]
-		got[s] = append(got[s], seenPacket{at, field["data_hash"]})
 	}
+	requireHash()
 	return got
 }
 
