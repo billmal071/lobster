@@ -347,7 +347,7 @@ func TestPlayDetachedSpawnsChildWithAutoplayForSeries(t *testing.T) {
 	flagRef, flagSeason, flagEpisode = "REF", 1, 2
 	t.Cleanup(func() { flagRef, flagSeason, flagEpisode = prevRef, prevS, prevE })
 
-	if err := playDetached(playCmd, playRef{ID: "x", Title: "X", Type: "tv"}); err != nil {
+	if err := playDetached(playCmd, playRef{ID: "x", Title: "X", Type: "tv"}, nil); err != nil {
 		t.Fatalf("playDetached: %v", err)
 	}
 	if argv := childArgv(); !slices.Contains(argv, "--autoplay=true") {

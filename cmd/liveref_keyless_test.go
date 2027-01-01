@@ -54,10 +54,10 @@ func sameEndpointPlaylists(t *testing.T) (alice, bob string) {
 
 func assertStaleRefRefused(t *testing.T, err error, played string) {
 	t.Helper()
-	assertExit(t, err, exitNoResults)
-	assertErrCode(t, "no_results")
-	if !strings.Contains(lastAgentBuf.String(), "stale") {
-		t.Errorf("error %s does not say the ref is stale", lastAgentBuf.String())
+	assertExit(t, err, exitUsage)
+	assertErrCode(t, "bad_ref")
+	if !strings.Contains(lastAgentBuf.String(), "outdated live ref") || !strings.Contains(lastAgentBuf.String(), "lobster channels --search") {
+		t.Errorf("error %s does not say the ref is outdated and how to get a fresh one", lastAgentBuf.String())
 	}
 	if played != "" {
 		t.Fatalf("played %q, want nothing", played)
@@ -88,7 +88,8 @@ func TestPlayLiveKeylessRefRefusesWhenTwoPlaylistsShareItsSource(t *testing.T) {
 	assertStaleRefRefused(t, err, played)
 }
 
-func TestPlayLiveKeylessRefResolvesAnExactlyNamedPlaylist(t *testing.T) {
+func TestPlayLiveKeylessRefIsRefusedEvenForAnExactlyNamedPlaylist(t *testing.T) {
+	useTempRefKey(t)
 	dir := t.TempDir()
 	mine := filepath.Join(dir, "mine.m3u")
 	other := filepath.Join(dir, "other.m3u")
@@ -104,19 +105,16 @@ func TestPlayLiveKeylessRefResolvesAnExactlyNamedPlaylist(t *testing.T) {
 	t.Cleanup(srv.Close)
 	plain := srv.URL + "/list.m3u"
 
-	for _, tc := range []struct{ source, title, want string }{
-		{mine, "News HD", "http://example.invalid/mine.m3u8"},
-		{plain, "Plain", "http://example.invalid/plain.m3u8"},
+	for _, tc := range []struct{ source, title string }{
+		{mine, "News HD"},
+		{plain, "Plain"},
 	} {
 		ref := keylessRefFrom(t, tc.source, tc.title)
 		useSources(t, mine, other, plain)
 		var played string
 		stubLivePlayer(t, &played)
 
-		_ = runAgentCmd(t, playCmd, "--ref", ref)
-		if played != tc.want {
-			t.Errorf("keyless ref from %s played %q, want %q", tc.source, played, tc.want)
-		}
+		assertStaleRefRefused(t, runAgentCmdErr(t, playCmd, "--ref", ref), played)
 	}
 }
 
