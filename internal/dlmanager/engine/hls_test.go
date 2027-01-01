@@ -134,7 +134,7 @@ func TestHLSDownload(t *testing.T) {
 	}
 
 	// Parts dir should be cleaned up.
-	if _, err := os.Stat(out + ".parts"); !os.IsNotExist(err) {
+	if _, err := os.Stat(StagingDir(out)); !os.IsNotExist(err) {
 		t.Error("parts directory not cleaned up")
 	}
 }
@@ -174,7 +174,7 @@ func TestHLSResume(t *testing.T) {
 	s.MarkSegmentDone(id, 1)
 
 	// Pre-create the first 2 segment files.
-	partsDir := out + ".parts"
+	partsDir := StagingDir(out)
 	os.MkdirAll(partsDir, 0755)
 	os.WriteFile(filepath.Join(partsDir, "seg_00000.ts"), []byte("FAKE_TS_SEGMENT_DATA_1234567890"), 0644)
 	os.WriteFile(filepath.Join(partsDir, "seg_00001.ts"), []byte("FAKE_TS_SEGMENT_DATA_1234567890"), 0644)
@@ -282,7 +282,7 @@ func TestHLSCancel(t *testing.T) {
 	}
 
 	// Parts dir should exist with 2 completed segments.
-	partsDir := out + ".parts"
+	partsDir := StagingDir(out)
 	entries, _ := os.ReadDir(partsDir)
 	// Should have at least seg_00000.ts and seg_00001.ts.
 	tsCount := 0

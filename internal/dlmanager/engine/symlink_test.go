@@ -227,11 +227,11 @@ func TestHLSRefusesSymlinkedPartsDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "out.mkv")
-	plantSymlink(t, victimDir, out+".parts")
+	plantSymlink(t, victimDir, StagingDir(out))
 
 	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
 	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
-		t.Fatal("download succeeded through a symlinked .parts directory")
+		t.Fatal("download succeeded through a symlinked staging directory")
 	}
 	entries, err := os.ReadDir(victimDir)
 	if err != nil {
@@ -248,10 +248,10 @@ func TestHLSRefusesSymlinkedSegment(t *testing.T) {
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
 	out := filepath.Join(dir, "out.mkv")
-	if err := os.Mkdir(out+".parts", 0o755); err != nil {
+	if err := os.Mkdir(StagingDir(out), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plantSymlink(t, victim, filepath.Join(out+".parts", "seg_00000.ts"))
+	plantSymlink(t, victim, filepath.Join(StagingDir(out), "seg_00000.ts"))
 
 	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
 	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
@@ -356,10 +356,10 @@ func TestHLSSegmentRefusalIsNotRetried(t *testing.T) {
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
 	out := filepath.Join(dir, "out.mkv")
-	if err := os.Mkdir(out+".parts", 0o755); err != nil {
+	if err := os.Mkdir(StagingDir(out), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plantSymlink(t, victim, filepath.Join(out+".parts", "seg_00000.ts"))
+	plantSymlink(t, victim, filepath.Join(StagingDir(out), "seg_00000.ts"))
 
 	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 3}
 	err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil)

@@ -1357,7 +1357,7 @@ func initDownloadManager(c *config.Config) (*dlmanager.Manager, func(), error) {
 
 func newQueueEngines(c *config.Config, s *store.Store) (*engine.HTTPEngine, *engine.HLSEngine) {
 	return &engine.HTTPEngine{Client: httputil.NewClient(), MaxRetries: c.MaxRetries},
-		&engine.HLSEngine{Client: httputil.NewPublicClient(), Store: s, MaxRetries: c.MaxRetries}
+		&engine.HLSEngine{Client: httputil.NewPublicClient(), Store: s, MaxRetries: c.MaxRetries, Logf: debugLogger()}
 }
 
 func warnPartialSeason(p provider.Provider, season media.Season, title, reason string) {

@@ -176,10 +176,10 @@ func TestHLSMuxRefusesSymlinkedConcatList(t *testing.T) {
 	dir := t.TempDir()
 	victim := plantVictim(t, dir)
 	out := filepath.Join(dir, "out.mkv")
-	if err := os.Mkdir(out+".parts", 0o755); err != nil {
+	if err := os.Mkdir(StagingDir(out), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plantSymlink(t, victim, filepath.Join(out+".parts", "concat.txt"))
+	plantSymlink(t, victim, filepath.Join(StagingDir(out), "concat.txt"))
 
 	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1, SubtitleURL: "sub.srt"}
 	if err := e.Download(context.Background(), srv.URL+"/playlist.m3u8", out, Headers{}, nil); err == nil {
