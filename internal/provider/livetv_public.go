@@ -9,9 +9,8 @@ import (
 	"net/netip"
 	"net/url"
 	"time"
-	"unicode/utf8"
 
-	"golang.org/x/net/idna"
+	"lobster/internal/httputil"
 )
 
 const (
@@ -58,28 +57,14 @@ func (t *publicOnlyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if pu == nil {
 		return t.direct.RoundTrip(req)
 	}
-	host, err := asciiHost(req.URL.Hostname())
+	req, err = httputil.WithASCIIHost(req)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := t.guard.publicIPs(req.Context(), host); err != nil {
+	if _, err := t.guard.publicIPs(req.Context(), req.URL.Hostname()); err != nil {
 		return nil, err
 	}
-	if host != req.URL.Hostname() {
-		req = req.Clone(req.Context())
-		req.URL.Host = joinHostPort(host, req.URL.Port())
-		req.Host = req.URL.Host
-	}
 	return t.proxied.RoundTrip(req)
-}
-
-func asciiHost(host string) (string, error) {
-	for i := 0; i < len(host); i++ {
-		if host[i] >= utf8.RuneSelf {
-			return idna.Lookup.ToASCII(host)
-		}
-	}
-	return host, nil
 }
 
 func (g *publicOnlyDialer) transport(newTransport func() *http.Transport) *publicOnlyTransport {
@@ -223,6 +208,8 @@ func (g *publicOnlyDialer) publicIPs(ctx context.Context, host string) ([]net.IP
 	var ips []net.IP
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IP{ip}
+	} else if httputil.MalformedIPv4(host) {
+		return nil, fmt.Errorf("livetv: malformed IPv4 address %s", host)
 	} else {
 		addrs, err := g.resolver.LookupIPAddr(ctx, host)
 		if err != nil {
@@ -243,60 +230,9 @@ func (g *publicOnlyDialer) publicIPs(ctx context.Context, host string) ([]net.IP
 	return ips, nil
 }
 
-var nonPublicNets = []struct {
-	prefix       netip.Prefix
-	embeddedV4At int
-}{
-	{prefix: netip.MustParsePrefix("0.0.0.0/8")},
-	{prefix: netip.MustParsePrefix("10.0.0.0/8")},
-	{prefix: netip.MustParsePrefix("100.64.0.0/10")},
-	{prefix: netip.MustParsePrefix("127.0.0.0/8")},
-	{prefix: netip.MustParsePrefix("169.254.0.0/16")},
-	{prefix: netip.MustParsePrefix("172.16.0.0/12")},
-	{prefix: netip.MustParsePrefix("192.0.0.0/24")},
-	{prefix: netip.MustParsePrefix("192.0.2.0/24")},
-	{prefix: netip.MustParsePrefix("192.88.99.0/24")},
-	{prefix: netip.MustParsePrefix("192.168.0.0/16")},
-	{prefix: netip.MustParsePrefix("198.18.0.0/15")},
-	{prefix: netip.MustParsePrefix("198.51.100.0/24")},
-	{prefix: netip.MustParsePrefix("203.0.113.0/24")},
-	{prefix: netip.MustParsePrefix("224.0.0.0/4")},
-	{prefix: netip.MustParsePrefix("240.0.0.0/4")},
-	{prefix: netip.MustParsePrefix("::/128")},
-	{prefix: netip.MustParsePrefix("::1/128")},
-	{prefix: netip.MustParsePrefix("64:ff9b::/96"), embeddedV4At: 12},
-	{prefix: netip.MustParsePrefix("64:ff9b:1::/48")},
-	{prefix: netip.MustParsePrefix("100::/64")},
-	{prefix: netip.MustParsePrefix("100:0:0:1::/64")},
-	{prefix: netip.MustParsePrefix("2001:2::/48")},
-	{prefix: netip.MustParsePrefix("2001:10::/28")},
-	{prefix: netip.MustParsePrefix("2001:db8::/32")},
-	{prefix: netip.MustParsePrefix("2002::/16"), embeddedV4At: 2},
-	{prefix: netip.MustParsePrefix("3fff::/20")},
-	{prefix: netip.MustParsePrefix("5f00::/16")},
-	{prefix: netip.MustParsePrefix("fc00::/7")},
-	{prefix: netip.MustParsePrefix("fe80::/10")},
-	{prefix: netip.MustParsePrefix("fec0::/10")},
-	{prefix: netip.MustParsePrefix("ff00::/8")},
-}
-
 func isPublicIP(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
-	return ok && isPublicAddr(addr.Unmap())
-}
-
-func isPublicAddr(addr netip.Addr) bool {
-	for _, n := range nonPublicNets {
-		if !n.prefix.Contains(addr) {
-			continue
-		}
-		if n.embeddedV4At == 0 {
-			return false
-		}
-		b := addr.As16()
-		return isPublicAddr(netip.AddrFrom4([4]byte(b[n.embeddedV4At : n.embeddedV4At+4])))
-	}
-	return true
+	return ok && !httputil.BlockedAddr(addr)
 }
 
 // interleaveFamilies keeps the first address, then alternates the other

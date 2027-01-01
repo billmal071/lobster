@@ -82,20 +82,28 @@ var celluloidEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 
 // genericHeaderArgs builds the header args for iina and celluloid, which forward
 // an option to mpv only under a --mpv- prefix. Celluloid wraps the value in
-// single quotes and unescapes it, so a backslash or quote in it is escaped.
-func genericHeaderArgs(player string, s *media.Stream) []string {
+// single quotes and unescapes it, so a backslash or quote in it is escaped. It
+// also takes a closing quote after any backslash as escaped, even a doubled one,
+// so a value ending in a backslash is left out with a warning.
+func genericHeaderArgs(w io.Writer, player string, s *media.Stream) []string {
 	args := mpvHeaderArgs(s)
 	if player != "iina" && player != "celluloid" {
 		return args
 	}
-	for i, a := range args {
-		a = "--mpv-" + strings.TrimPrefix(a, "--")
+	var out []string
+	for _, a := range args {
+		a = strings.TrimPrefix(a, "--")
 		if player == "celluloid" {
+			if strings.HasSuffix(a, `\`) {
+				name, _, _ := strings.Cut(a, "=")
+				fmt.Fprintf(w, "Warning: this source needs a %s value ending in a backslash, which Celluloid cannot pass on; playback may fail. Use --player mpv if it does.\n", name)
+				continue
+			}
 			a = celluloidEscaper.Replace(a)
 		}
-		args[i] = a
+		out = append(out, "--mpv-"+a)
 	}
-	return args
+	return out
 }
 
 // warnVLCOrigin warns that VLC has no Origin option; a de-obfuscated stream's proxy sends it instead.
