@@ -418,3 +418,19 @@ func TestDownloadOfAMasterPlaylistCountsOnlySegmentsOfTheStreamsItSaves(t *testi
 		})
 	}
 }
+
+func TestDownloadFailsWhenAnHLSSegmentUnderASecondLongIsGone(t *testing.T) {
+	f := requireFFmpeg(t)
+	f.onPath(t)
+	src := f.clip(t, "a.m3u8", 10, "-hls_time", "0.4", "-hls_list_size", "0")
+	c := serve(t, filepath.Dir(src), func(w http.ResponseWriter, r *http.Request, body []byte, nth int) {
+		if isSegment(r.URL.Path, 30) {
+			http.NotFound(w, r)
+			return
+		}
+		whole(w, r, body, nth)
+	})
+	if _, err := Download(&media.Stream{URL: c.URL + "/a.m3u8"}, "Film", t.TempDir(), ""); err == nil {
+		t.Fatal("published a video without one of its segments")
+	}
+}
