@@ -373,9 +373,6 @@ func newSource(resp *http.Response, body io.Reader, asked string) *source {
 			}
 		}
 	}
-	if resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.ProtoMajor == 1 {
-		s.Reader = untilClose{s.Reader}
-	}
 	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") && s.start == 0 {
 		s.Reader, s.unpacked, s.end = &gunzip{from: s.Reader}, true, 0
 	}
@@ -431,18 +428,6 @@ func (r watched) Read(p []byte) (int, error) {
 type failing struct{ err error }
 
 func (f failing) Read([]byte) (int, error) { return 0, f.err }
-
-// untilClose reads a body that only the end of the connection ends. Many TLS
-// servers close without the alert that would tell the end from a cut.
-type untilClose struct{ from io.Reader }
-
-func (u untilClose) Read(p []byte) (int, error) {
-	n, err := u.from.Read(p)
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		err = io.EOF
-	}
-	return n, err
-}
 
 type gunzip struct {
 	from io.Reader

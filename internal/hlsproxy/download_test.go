@@ -3,6 +3,7 @@ package hlsproxy
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -377,6 +378,9 @@ func TestDownloadCountsAKeyOrInitializationSegmentThatIsLost(t *testing.T) {
 		wantMissing(t, d, true, nil)
 		fetch(t, uriAttrRe.FindStringSubmatch(playlist)[1])
 		wantMissing(t, d, true, ErrSegment)
+		s.Config.Handler.(origin)["/x"] = send("0123456789abcdef")
+		fetch(t, uriAttrRe.FindStringSubmatch(playlist)[1])
+		wantMissing(t, d, true, nil)
 	}
 }
 
@@ -569,4 +573,39 @@ func TestDownloadIgnoresAVariantWhosePlaylistIsGoneOnceAnotherIsSaved(t *testing
 	fetch(t, links(fetch(t, l[1]).body)[0])
 	wantMissing(t, d, true, nil)
 	wantMissing(t, d, false, ErrSegment)
+}
+
+func TestDownloadCountsALiveVariantThatMovedOnAsLeftBehind(t *testing.T) {
+	segments := "#EXTINF:1,\ns0.ts\n"
+	s := start(t, origin{
+		"/a.m3u8": func(w http.ResponseWriter, r *http.Request) { send("#EXTM3U\n"+segments)(w, r) },
+		"/b.m3u8": send("#EXTM3U\n#EXTINF:1,\nb.ts\n"),
+		"/b.ts":   send(video),
+		"/m.m3u8": send("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb.m3u8\n"),
+	})
+	local, d := relay(t, media.Stream{URL: s.URL + "/m.m3u8"})
+	variants := links(fetch(t, local.URL).body)
+	fetch(t, links(fetch(t, variants[0]).body)[0])
+	fetch(t, links(fetch(t, variants[1]).body)[0])
+	wantMissing(t, d, true, ErrSegment)
+	segments += "#EXTINF:1,\ns1.ts\n"
+	fetch(t, variants[0])
+	wantMissing(t, d, true, nil)
+}
+
+func TestDownloadDoesNotCountARequestTheClientGaveUpOn(t *testing.T) {
+	asked := make(chan struct{})
+	s := start(t, origin{"/a.ts": func(_ http.ResponseWriter, r *http.Request) {
+		close(asked)
+		<-r.Context().Done()
+	}})
+	_, d := relay(t, media.Stream{URL: s.URL + "/a.ts"})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-asked
+		cancel()
+	}()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, d.proxy.PlaylistURL(s.URL+"/a.ts"), nil)
+	d.handle(httptest.NewRecorder(), r)
+	wantMissing(t, d, true, nil)
 }

@@ -4,11 +4,13 @@ package download
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"lobster/internal/hlsproxy"
 	"lobster/internal/media"
 	"lobster/internal/safefile"
 )
@@ -515,5 +518,40 @@ func TestDownloadReadsEncryptedAndByteRangeHLS(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDownloadReportsALostSegmentWhenFFmpegItselfFails(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	installFakeTools(t)
+	replaceFFmpeg(t, `#!/bin/sh
+while [ "$1" != -i ]; do shift; done
+links() { curl -s "$1" | grep -v '^#'; }
+set -- $(links "$2")
+for segment in $(links "$1") $(links "$2" | head -n 1); do curl -s -o /dev/null "$segment"; done
+exit 1
+`)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"master.m3u8": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb.m3u8\n",
+		"a.m3u8":      "#EXTM3U\n#EXTINF:1,\na.ts\n",
+		"b.m3u8":      "#EXTM3U\n#EXTINF:1,\ngone.ts\n#EXTINF:1,\na.ts\n",
+		"a.ts":        "video",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := serve(t, dir, whole)
+	stage, _, err := safefile.ResumeAs(filepath.Join(t.TempDir(), "Film.mkv"), partSuffix, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stage.Abort()
+	err = runFFmpeg(mustLookPath(t, "ffmpeg"), stage, &media.Stream{URL: c.URL + "/master.m3u8"}, "Film", "", 0)
+	if !errors.Is(err, hlsproxy.ErrSegment) {
+		t.Fatalf("runFFmpeg = %v, want %v", err, hlsproxy.ErrSegment)
 	}
 }
