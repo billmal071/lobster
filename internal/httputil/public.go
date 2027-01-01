@@ -201,7 +201,13 @@ func (g PublicGuard) Transport() http.RoundTripper {
 	direct.DialContext = g.DialContext
 	direct.TLSClientConfig = tlsConfig.Clone()
 	proxied := http.DefaultTransport.(*http.Transport).Clone()
-	proxied.Proxy = proxy
+	proxied.Proxy = func(req *http.Request) (*url.URL, error) {
+		u, err := proxy(req)
+		if err == nil && u == nil {
+			err = errors.New("no proxy for a request routed to the proxy transport")
+		}
+		return u, err
+	}
 	proxied.TLSClientConfig = tlsConfig.Clone()
 	return publicRouter{direct: direct, proxied: proxied, proxy: proxy, guard: g}
 }
@@ -213,15 +219,15 @@ type publicRouter struct {
 }
 
 func (r publicRouter) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, err := r.proxy(req)
-	if err != nil {
-		return nil, closeBody(req, err)
-	}
 	ascii, err := WithASCIIHost(req)
 	if err != nil {
 		return nil, closeBody(req, err)
 	}
 	req = ascii
+	u, err := r.proxy(req)
+	if err != nil {
+		return nil, closeBody(req, err)
+	}
 	if u == nil {
 		if err := CheckPublicHost(req.URL); err != nil {
 			return nil, closeBody(req, err)

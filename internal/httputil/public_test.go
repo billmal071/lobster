@@ -537,3 +537,58 @@ func TestPublicGuardRefusesAMalformedIPv4HostOnADirectConnection(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestPublicGuardNeverDialsDirectlyWhenTheProxyChoiceChanges(t *testing.T) {
+	var reached atomic.Int32
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Add(1) }))
+	defer local.Close()
+	_, port, _ := net.SplitHostPort(local.Listener.Addr().String())
+	var calls atomic.Int32
+	g := PublicGuard{
+		Lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		Proxy: func(*http.Request) (*url.URL, error) {
+			if calls.Add(1) == 1 {
+				return url.Parse("http://127.0.0.1:1")
+			}
+			return nil, nil
+		},
+	}
+	transport := g.Transport().(publicRouter)
+	transport.proxied.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, "127.0.0.1:"+port)
+	}
+	resp, err := (&http.Client{Transport: transport}).Get("http://cdn.test/x")
+	if err == nil {
+		resp.Body.Close()
+	}
+	if err == nil || reached.Load() != 0 {
+		t.Fatalf("err %v, server reached %d times; want a refusal without a dial", err, reached.Load())
+	}
+}
+
+func TestPublicGuardChoosesTheProxyForTheMappedHost(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer proxy.Close()
+	f := &fakeNet{}
+	g := f.guard(t, map[string]string{"xn--bcher-kva.example": "93.184.216.34"}, "127.0.0.1:1")
+	var mu sync.Mutex
+	var seen []string
+	g.Proxy = func(req *http.Request) (*url.URL, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, req.URL.Host)
+		return url.Parse(proxy.URL)
+	}
+	resp, err := g.Client().Get("http://bücher.example/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	for _, host := range seen {
+		if host != "xn--bcher-kva.example" {
+			t.Errorf("proxy chosen for %q", host)
+		}
+	}
+}
