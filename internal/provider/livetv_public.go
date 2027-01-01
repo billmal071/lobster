@@ -9,9 +9,6 @@ import (
 	"net/netip"
 	"net/url"
 	"time"
-	"unicode/utf8"
-
-	"golang.org/x/net/idna"
 
 	"lobster/internal/httputil"
 )
@@ -60,28 +57,14 @@ func (t *publicOnlyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if pu == nil {
 		return t.direct.RoundTrip(req)
 	}
-	host, err := asciiHost(req.URL.Hostname())
+	req, err = httputil.WithASCIIHost(req)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := t.guard.publicIPs(req.Context(), host); err != nil {
+	if _, err := t.guard.publicIPs(req.Context(), req.URL.Hostname()); err != nil {
 		return nil, err
 	}
-	if host != req.URL.Hostname() {
-		req = req.Clone(req.Context())
-		req.URL.Host = joinHostPort(host, req.URL.Port())
-		req.Host = req.URL.Host
-	}
 	return t.proxied.RoundTrip(req)
-}
-
-func asciiHost(host string) (string, error) {
-	for i := 0; i < len(host); i++ {
-		if host[i] >= utf8.RuneSelf {
-			return idna.Lookup.ToASCII(host)
-		}
-	}
-	return host, nil
 }
 
 func (g *publicOnlyDialer) transport(newTransport func() *http.Transport) *publicOnlyTransport {
@@ -225,6 +208,8 @@ func (g *publicOnlyDialer) publicIPs(ctx context.Context, host string) ([]net.IP
 	var ips []net.IP
 	if ip := net.ParseIP(host); ip != nil {
 		ips = []net.IP{ip}
+	} else if httputil.MalformedIPv4(host) {
+		return nil, fmt.Errorf("livetv: malformed IPv4 address %s", host)
 	} else {
 		addrs, err := g.resolver.LookupIPAddr(ctx, host)
 		if err != nil {

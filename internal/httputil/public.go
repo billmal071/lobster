@@ -36,6 +36,8 @@ var nonPublicNets = []struct {
 	{prefix: netip.MustParsePrefix("240.0.0.0/4")},
 	{prefix: netip.MustParsePrefix("::/128")},
 	{prefix: netip.MustParsePrefix("::1/128")},
+	{prefix: netip.MustParsePrefix("::/96")},
+	{prefix: netip.MustParsePrefix("::ffff:0:0:0/96")},
 	{prefix: netip.MustParsePrefix("64:ff9b::/96"), embeddedV4At: 12},
 	{prefix: netip.MustParsePrefix("64:ff9b:1::/48")},
 	{prefix: netip.MustParsePrefix("100::/64")},
@@ -75,11 +77,14 @@ func CheckPublicHost(u *url.URL) error {
 	if host == "" {
 		return fmt.Errorf("refusing URL %q with no host", u.Redacted())
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if name := strings.TrimSuffix(host, "."); name == "localhost" || strings.HasSuffix(name, ".localhost") {
 		return fmt.Errorf("refusing local host %q", host)
 	}
 	if strings.Contains(host, "%") {
 		return fmt.Errorf("refusing scoped host %q", host)
+	}
+	if MalformedIPv4(host) {
+		return fmt.Errorf("refusing malformed IPv4 address %q", host)
 	}
 	if a, err := netip.ParseAddr(host); err == nil && BlockedAddr(a) {
 		return fmt.Errorf("refusing local host %q", host)
@@ -215,6 +220,11 @@ func (r publicRouter) RoundTrip(req *http.Request) (*http.Response, error) {
 	if u == nil {
 		return r.direct.RoundTrip(req)
 	}
+	ascii, err := WithASCIIHost(req)
+	if err != nil {
+		return nil, closeBody(req, err)
+	}
+	req = ascii
 	if err := r.guard.checkResolvesPublic(req.Context(), req.URL); err != nil {
 		return nil, closeBody(req, err)
 	}

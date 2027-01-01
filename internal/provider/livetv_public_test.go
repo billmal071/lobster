@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"lobster/internal/httputil"
 )
 
 const publicTestPlaylist = "#EXTM3U\n#EXTINF:-1,Public\nhttp://example.invalid/1.m3u8\n"
@@ -958,7 +960,7 @@ func TestLiveSourceKeyFollowsTheHostTheTransportDials(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", raw, err)
 		}
-		h, err := asciiHost(u.Hostname())
+		h, err := httputil.ASCIIHost(u.Hostname())
 		if err != nil {
 			t.Fatalf("asciiHost(%q): %v", u.Hostname(), err)
 		}
@@ -1180,6 +1182,29 @@ func TestPublicOnlyGuardRefusesZonedLocalAddresses(t *testing.T) {
 		refuse("resolved", resolved, addr+".example")
 		if got := d.dialed(); len(got) != 0 {
 			t.Errorf("resolved %s dialed %v", addr, got)
+		}
+	}
+}
+
+func TestPublicOnlyClientRefusesOtherSpellingsOfALocalAddressBehindEnvProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	})
+	res := fakeResolver{}
+	hosts := []string{"0177.0.0.1", "127.1", "2130706433", "0x7f000001", "127.0.0.1.", "①②⑦.1"}
+	for _, host := range hosts {
+		res[host] = []string{"93.184.216.34"}
+	}
+	for _, host := range append(hosts, "[::127.0.0.1]", "[::ffff:0:127.0.0.1]") {
+		c, d := newGuardedTestClient(t, h, res, proxy)
+		if resp, err := c.Get("http://" + host + "/list.m3u"); err == nil {
+			resp.Body.Close()
+			t.Errorf("GET %s via proxy succeeded, want it refused", host)
+		}
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("GET %s dialed %v, want no dial", host, got)
 		}
 	}
 }

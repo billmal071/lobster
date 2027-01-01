@@ -429,3 +429,89 @@ func TestEveryPublicGuardPathRefusesZonedLocalAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicGuardSendsTheProxyTheHostItChecked(t *testing.T) {
+	var mu sync.Mutex
+	var hosts []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		hosts = append(hosts, r.URL.Host)
+	}))
+	defer proxy.Close()
+	f := &fakeNet{}
+	g := f.guard(t, map[string]string{
+		"xn--bcher-kva.example": "93.184.216.34",
+		"xn--priv-epa.example":  "10.0.0.5",
+		"cdn.test":              "93.184.216.34",
+	}, "127.0.0.1:1")
+	g.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
+	client := g.Client()
+
+	for target, want := range map[string]string{
+		"http://bücher.example/x":         "xn--bcher-kva.example",
+		"http://BÜCHER.example:8080/x":    "xn--bcher-kva.example:8080",
+		"http://ｃｄｎ.test/x":               "cdn.test",
+		"http://xn--bcher-kva.example/x":  "xn--bcher-kva.example",
+		"http://[2606:4700::1111]/x":      "[2606:4700::1111]",
+		"http://[2606:4700::1111]:8080/x": "[2606:4700::1111]:8080",
+	} {
+		hosts = nil
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Errorf("%s: %v", target, err)
+			continue
+		}
+		resp.Body.Close()
+		if len(hosts) != 1 || hosts[0] != want {
+			t.Errorf("%s: the proxy was asked for %q, want %q", target, hosts, want)
+		}
+	}
+
+	hosts = nil
+	for _, target := range []string{
+		"http://privé.example/x", "http://⒈.example/x", "http://-bücher.example/x",
+		"http://①②⑦.⓪.⓪.①/x", "http://ｌｏｃａｌｈｏｓｔ/x", "http://127。0。0。1/x",
+	} {
+		if resp, err := client.Get(target); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s was sent to the proxy", target)
+		}
+	}
+	if len(hosts) != 0 {
+		t.Fatalf("proxy was asked for %q", hosts)
+	}
+}
+
+func TestPublicGuardRefusesOtherSpellingsOfALocalAddressBeforeTheProxy(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxied.Add(1) }))
+	defer proxy.Close()
+	g := PublicGuard{
+		Lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		Proxy: func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) },
+	}
+	client := g.Client()
+	for _, host := range []string{
+		"0177.0.0.1", "127.1", "2130706433", "0x7f000001", "0X7F.0.0.1", "0x7f.1", "127.0.0.1.", "127.0.0.0x", "localhost.", "a.localhost.",
+		"[::127.0.0.1]", "[::ffff:0:127.0.0.1]",
+	} {
+		if resp, err := client.Get("http://" + host + "/x"); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s was sent to the proxy", host)
+		}
+	}
+	if n := proxied.Load(); n != 0 {
+		t.Fatalf("proxy reached %d times", n)
+	}
+	for _, host := range []string{"cdn.test", "cdn.test.", "1.cdn.test", "cdn.0xyz", "cdn.x1", "8.8.8.8", "0x7f.example"} {
+		resp, err := client.Get("http://" + host + "/x")
+		if err != nil {
+			t.Errorf("%s: %v", host, err)
+			continue
+		}
+		resp.Body.Close()
+	}
+}
