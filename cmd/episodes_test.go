@@ -165,7 +165,7 @@ func TestEpisodesUnknownSeasonExitsTwo(t *testing.T) {
 
 	withStubProvider(t, twoSeasonStub())
 	// A season the source does not have now sends the command to the chain,
-	// since a season list can undercount the show (seasonAcrossHits). Empty it:
+	// since a season list can undercount the show (resolveSeason). Empty it:
 	// the real chain reaches the network, and this test took 2.18s the moment
 	// that lookup was added.
 	withNoFallbackProviders(t)
@@ -182,7 +182,7 @@ func TestEpisodesUnknownSeasonExitsTwo(t *testing.T) {
 }
 
 // withNoFallbackProviders empties the fallback chain for the duration of the
-// test. Required wherever the primary cannot enumerate seasons: seasonSource
+// test. Required wherever the primary cannot enumerate seasons: resolveSeason
 // then re-searches the chain, and the real chain reaches the network.
 func withNoFallbackProviders(t *testing.T) {
 	t.Helper()
@@ -573,7 +573,7 @@ func (p *slowListerProvider) GetEpisodes(id, seasonID string) ([]media.Episode, 
 
 // Every other chain call in episodes.go goes through seasonsWithContext or
 // episodesWithContext, and one did not: the first GetEpisodes, made directly on
-// whichever provider seasonSource picked. When that provider came from the
+// whichever provider resolveSeason picked. When that provider came from the
 // chain rather than from the primary, the call had no deadline at all — with
 // the real 5s scan deadline and a 30s HTTP timeout, `episodes` could sit ~30s
 // on it. Agent-facing commands must stay bounded.
@@ -748,7 +748,7 @@ func TestEpisodesWarnsWhenAFallbackProviderCouldNotFinishEnumerating(t *testing.
 // The flag survives the second hop too: the chain member that ends up
 // supplying the list is not always the one the season scan picked.
 //
-// seasonSource chooses a hit on "can you enumerate seasons?", and the real
+// resolveSeason chooses a hit on "can you enumerate seasons?", and the real
 // chain leads with two providers that answer that and not "can you enumerate
 // episodes?" (VidNest, MovieBox). So firstEpisodeList is the route a list
 // usually arrives by, and it carries its own copy of the flag.
@@ -971,7 +971,7 @@ func TestEpisodesWarnsAboutBothFallbackAndIncompleteness(t *testing.T) {
 //
 // The sibling test above covers the seasons-yes/episodes-no shape, where the
 // provider that answered seasons is still the primary when the comparison is
-// made. Here it is not — seasonSource has already replaced it — so a
+// made. Here it is not — resolveSeason has already replaced it — so a
 // comparison taken after that point finds the chain member equal to itself and
 // stays silent. The fact to report is who the *request* named, which is the
 // configured primary and nobody else.
@@ -981,7 +981,7 @@ func TestEpisodesWarnsWhenTheRequestedBaseCouldNotEvenEnumerateSeasons(t *testin
 	withBase(t, "animeonsen")
 
 	// A ref whose ID the primary does not recognise: it cannot enumerate
-	// seasons, which is the condition seasonSource re-searches the chain for.
+	// seasons, which is the condition resolveSeason re-searches the chain for.
 	primary := &stubProvider{seasonsErr: errors.New("animeonsen: manifest status 429")}
 	withStubProvider(t, primary)
 	withStubProviderBase(t, primary, "animeonsen")
@@ -1124,7 +1124,7 @@ func TestEpisodesSeparatesAnUnconfirmedEndFromAShortList(t *testing.T) {
 //
 // firstEpisodeList is the route a list usually arrives by: the real chain leads
 // with two providers that enumerate seasons and not episodes. The first version
-// of this test gave the primary no seasons at all, which makes seasonSource put
+// of this test gave the primary no seasons at all, which makes resolveSeason put
 // a chain member in p and sends its answer through the *primary* route's code —
 // so a mutant that hardcoded the strong code on the second hop survived while
 // this test passed. It takes two chain members, one that enumerates seasons and
@@ -1256,7 +1256,7 @@ func TestProbeSeasonsAdmitsTheNyaaSequelEntryPlaybackAdmits(t *testing.T) {
 	}
 	for _, c := range cases {
 		p := &stubProvider{results: []media.SearchResult{c.row}, seasons: []media.Season{{ID: "s1", Number: 1}}}
-		hit := probeSeasons(context.Background(), p, resolver.Request{Title: "One Punch Man 2nd Season", Year: "2015", MediaType: media.TV})
+		hit, _ := probeSeasons(context.Background(), p, resolver.Request{Title: "One Punch Man 2nd Season", Year: "2015", MediaType: media.TV})
 		if (hit != nil) != c.want {
 			t.Errorf("%s: hit = %+v, want admitted %v", c.name, hit, c.want)
 		}
@@ -1271,7 +1271,7 @@ func TestProbeSeasonsFindsTheWorkBehindFiveSameTitledRowsFromAnotherYear(t *test
 	results = append(results, media.SearchResult{ID: "tv/foo", Title: "Foo", Type: media.TV})
 	p := &stubProvider{results: results, seasons: []media.Season{{ID: "s1", Number: 1}}}
 
-	hit := probeSeasons(context.Background(), p, resolver.Request{Title: "Foo", Year: "2013", MediaType: media.TV})
+	hit, _ := probeSeasons(context.Background(), p, resolver.Request{Title: "Foo", Year: "2013", MediaType: media.TV})
 
 	if hit == nil {
 		t.Fatal("probeSeasons found nothing; the yearless Foo row was capped out behind the 2020 rows")
@@ -1317,22 +1317,21 @@ func TestEpisodesSeasonOneOfASequelEntryListsTheNyaaSeasonPlaybackStreams(t *tes
 	}
 }
 
-func TestSeasonAcrossHitsFindsSeasonOneOfASequelEntryInANyaaHit(t *testing.T) {
+func TestResolveSeasonFindsSeasonOneOfASequelEntryInANyaaHit(t *testing.T) {
 	req := resolver.Request{ID: "tv/42", Title: "Show 2nd Season", MediaType: media.TV}
-	hit := &stubProvider{
+	nyaa := &stubProvider{
 		results: []media.SearchResult{{ID: "nyaa/Show?s=2", Title: "Show 2nd Season", Type: media.TV}},
 		seasons: []media.Season{{ID: "n2", Number: 2}},
 	}
-	h := probeSeasons(context.Background(), hit, req)
-	if h == nil {
-		t.Fatal("probeSeasons refused the Nyaa sequel entry")
-	}
-	src := seasonAnswer{provider: &stubProvider{}, id: "tv/42", seasons: []media.Season{{ID: "p1", Number: 3}}, alts: []*seasonHit{h}}
+	prevFB := agentFallbackProviders
+	agentFallbackProviders = func(provider.Provider) []provider.Provider { return []provider.Provider{nyaa} }
+	t.Cleanup(func() { agentFallbackProviders = prevFB })
+	primary := seasonLookup{provider: &stubProvider{}, id: "tv/42", kind: lookupListed, seasons: []media.Season{{ID: "p1", Number: 3}}}
 
-	_, _, sel, ok := seasonAcrossHits(&stubProvider{}, req, src, 1)
+	res := resolveSeason(&stubProvider{}, req, primary, 1)
 
-	if !ok || sel.ID != "n2" {
-		t.Fatalf("seasonAcrossHits = %+v, %v; want Nyaa's season 2 for season 1 of the sequel entry", sel, ok)
+	if res.verdict != seasonFound || res.season.ID != "n2" {
+		t.Fatalf("resolveSeason = %+v (verdict %v); want Nyaa's season 2 for season 1 of the sequel entry", res.season, res.verdict)
 	}
 }
 

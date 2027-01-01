@@ -48,7 +48,7 @@ func TestEpisodesRefusesAFallbackHoldingOnlyASameTitledMovie(t *testing.T) {
 	hostileEnv(t)
 	captureAgentOut(t)
 
-	// The primary cannot enumerate this ref — the foreign-ID case seasonSource
+	// The primary cannot enumerate this ref — the foreign-ID case resolveSeason
 	// exists for — so the fallback chain is re-searched by title.
 	primary := &stubProvider{seasonsErr: errors.New("unknown id")}
 	withStubProvider(t, primary)

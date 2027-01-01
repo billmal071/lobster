@@ -115,7 +115,7 @@ func (p *TBCPLEmbed) GetDetails(id string) (*media.ContentDetail, error) {
 // path, which supplies season/episode directly. It is not used as a primary
 // browse provider.
 func (p *TBCPLEmbed) GetSeasons(id string) ([]media.Season, error) {
-	return nil, fmt.Errorf("tbcplembed: browse unsupported; resolved via Watch fallback")
+	return nil, fmt.Errorf("tbcplembed: %w; resolved via Watch fallback", ErrNoEpisodeIndex)
 }
 
 func (p *TBCPLEmbed) GetEpisodes(id, seasonID string) ([]media.Episode, error) {
