@@ -77,7 +77,7 @@ func TestFFmpegDownloadArgsPassTheHeadersBeforeTheInput(t *testing.T) {
 		Referer:   "https://www.animeonsen.xyz/",
 		UserAgent: "Mozilla/5.0 (X11; Linux x86_64)",
 	}
-	args := ffmpegDownloadArgs(stream, "Some Show - 01", "", "/tmp/out.mkv", 42)
+	args := ffmpegDownloadArgs(stream, "Some Show - 01", "", "/tmp/out.mkv", 42, false)
 
 	hdr := indexOfArg(args, "-headers")
 	in := indexOfArg(args, "-i")
