@@ -83,6 +83,12 @@ func TestDiscardPartsLeavesARegularFileAtThePartsDirectoryName(t *testing.T) {
 	assertOutput(t, out+".parts", "keep")
 }
 
+func TestDiscardPartsReportsAPartsNameItCannotLookUp(t *testing.T) {
+	if err := discardPartsDir(filepath.Join(t.TempDir(), "film\x00.parts")); err == nil {
+		t.Error("no error for a name that cannot be looked up")
+	}
+}
+
 func TestDiscardPartsFollowsNoLinks(t *testing.T) {
 	dir := t.TempDir()
 	out, outside := filepath.Join(dir, "film.mkv"), filepath.Join(dir, "outside")

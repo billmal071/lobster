@@ -247,6 +247,23 @@ func TestRetryClearsEveryFieldOfTheOldStream(t *testing.T) {
 	}
 }
 
+func TestRetryOfAnOutputWhoseNameLeavesNoRoomForAPartsDirectory(t *testing.T) {
+	for _, length := range []int{249, 250} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			srv := newRenditionServer(t)
+			mgr := newRetryManager(t, srv)
+			out := filepath.Join(t.TempDir(), strings.Repeat("f", length-len(".mkv"))+".mkv")
+			id := insertWithParts(t, mgr.Store(), srv, out, "failed", "http")
+
+			if err := mgr.Retry(id); err != nil {
+				t.Fatal(err)
+			}
+			waitStatus(t, mgr.Store(), id, "queued")
+			assertGone(t, out+".part")
+		})
+	}
+}
+
 func TestRetryRemovesOnlyItsOwnPartsFromDisk(t *testing.T) {
 	for _, streamType := range []string{"http", "hls"} {
 		t.Run(streamType, func(t *testing.T) {

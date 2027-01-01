@@ -40,7 +40,7 @@ func DiscardParts(outputPath string) error {
 
 func discardPartsDir(partsDir string) error {
 	named, err := os.Lstat(partsDir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || isNameTooLong(err) {
 		return nil
 	}
 	if err != nil {
