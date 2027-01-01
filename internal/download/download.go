@@ -440,6 +440,7 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 	if err := scanner.Err(); err != nil {
 		_ = cmd.Process.Kill()
 		<-stderrDone
+		_ = cmd.Wait()
 		return fmt.Errorf("reading ffmpeg progress: %w", err)
 	}
 
