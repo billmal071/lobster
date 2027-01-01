@@ -183,7 +183,7 @@ func TestUpdateStreamInfo(t *testing.T) {
 	d.Status = "pending"
 	id, _ := s.InsertDownload(d)
 
-	if err := s.UpdateStreamInfo(id, "https://cdn.example.com/video.mp4", "http", "https://ref.com", ""); err != nil {
+	if err := s.UpdateStreamInfo(id, "https://cdn.example.com/video.mp4", "http", "https://ref.com", "", ""); err != nil {
 		t.Fatalf("update stream info: %v", err)
 	}
 
@@ -449,7 +449,7 @@ func TestUpdateStreamInfoPersistsUserAgent(t *testing.T) {
 	d.Status = "pending"
 	id, _ := s.InsertDownload(d)
 
-	if err := s.UpdateStreamInfo(id, "https://cdn.example.com/v.m3u8", "hls", "https://ref.com", "CdnOnly/9"); err != nil {
+	if err := s.UpdateStreamInfo(id, "https://cdn.example.com/v.m3u8", "hls", "https://ref.com", "CdnOnly/9", ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.GetDownload(id)
@@ -459,5 +459,28 @@ func TestUpdateStreamInfoPersistsUserAgent(t *testing.T) {
 	list, _ := s.ListDownloads()
 	if len(list) != 1 || list[0].UserAgent != "CdnOnly/9" {
 		t.Errorf("ListDownloads user_agent: %+v", list)
+	}
+}
+
+func TestUpdateStreamInfoPersistsOrigin(t *testing.T) {
+	s := openTestStore(t)
+	d := sampleDownload()
+	d.Status = "queued"
+	id, _ := s.InsertDownload(d)
+
+	if err := s.UpdateStreamInfo(id, "https://cdn.example.com/v.m3u8", "hls", "https://vidrock.to/", "", "https://vidrock.to"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetDownload(id)
+	if got.Origin != "https://vidrock.to" {
+		t.Errorf("GetDownload origin: got %q", got.Origin)
+	}
+	list, _ := s.ListDownloads()
+	if len(list) != 1 || list[0].Origin != "https://vidrock.to" {
+		t.Errorf("ListDownloads origin: %+v", list)
+	}
+	claimed, err := s.ClaimNextQueued()
+	if err != nil || claimed == nil || claimed.Origin != "https://vidrock.to" {
+		t.Errorf("ClaimNextQueued = %+v, %v; want the stored origin", claimed, err)
 	}
 }

@@ -159,3 +159,22 @@ func TestMakeStreamResolverNeverDownloadsASameTitledFallbackForAYearlessRowItsTM
 		}
 	}
 }
+
+func TestStreamToResultUsesTheHLSEngineForAMarkerlessHLSStream(t *testing.T) {
+	const markerless = "https://cdn.example.com/stream/abc"
+	for _, tc := range []struct {
+		stream media.Stream
+		want   string
+	}{
+		{media.Stream{URL: markerless, HLS: true}, "hls"},
+		{media.Stream{URL: markerless}, "http"},
+	} {
+		res, err := streamToResultChecked(&tc.stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StreamType != tc.want {
+			t.Errorf("HLS=%v: StreamType = %q, want %q", tc.stream.HLS, res.StreamType, tc.want)
+		}
+	}
+}

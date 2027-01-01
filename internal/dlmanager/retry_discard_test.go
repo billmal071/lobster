@@ -207,7 +207,7 @@ func TestResumeKeepsTheSavedSegments(t *testing.T) {
 			mgr := newRetryManager(t, srv)
 			out := filepath.Join(t.TempDir(), "film.mkv")
 			id := insertWithParts(t, mgr.Store(), srv, out, status, "hls")
-			if err := mgr.Store().UpdateStreamInfo(id, srv.URL+"/high/playlist", "hls", "", ""); err != nil {
+			if err := mgr.Store().UpdateStreamInfo(id, srv.URL+"/high/playlist", "hls", "", "", ""); err != nil {
 				t.Fatal(err)
 			}
 			mgr.stallTimeout = -time.Hour

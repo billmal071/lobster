@@ -31,6 +31,7 @@ type StreamResult struct {
 	StreamType string // "hls" or "http"
 	Referer    string
 	UserAgent  string
+	Origin     string
 }
 
 // ResolveRequest describes the work a queued download needs a stream for.
@@ -280,7 +281,7 @@ func (m *Manager) worker() {
 	}
 }
 
-// processDownload runs one claimed download to a final state. It resolves the stream through the resolver when none is stored, saving the result with its Referer and User-Agent, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
+// processDownload runs one claimed download to a final state. It resolves the stream through the resolver when none is stored, saving the result with its Referer, User-Agent and Origin, dispatches on the stream type, and records completed or failed, leaving the status alone when the download was cancelled or paused.
 func (m *Manager) processDownload(dl *store.Download) {
 	dlCtx, dlCancel := context.WithCancel(m.ctx)
 	m.mu.Lock()
@@ -322,7 +323,8 @@ func (m *Manager) processDownload(dl *store.Download) {
 		dl.StreamType = result.StreamType
 		dl.Referer = result.Referer
 		dl.UserAgent = result.UserAgent
-		m.store.UpdateStreamInfo(dl.ID, result.URL, result.StreamType, result.Referer, result.UserAgent)
+		dl.Origin = result.Origin
+		m.store.UpdateStreamInfo(dl.ID, result.URL, result.StreamType, result.Referer, result.UserAgent, result.Origin)
 	}
 
 	if dl.StreamURL == "" {
@@ -374,9 +376,9 @@ func (m *Manager) downloadHTTP(ctx context.Context, dl *store.Download) error {
 
 	// Check for existing partial download.
 	if dl.DoneBytes > 0 {
-		return m.httpEngine.Resume(ctx, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+		return m.httpEngine.Resume(ctx, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent, Origin: dl.Origin}, progressFn)
 	}
-	return m.httpEngine.Download(ctx, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+	return m.httpEngine.Download(ctx, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent, Origin: dl.Origin}, progressFn)
 }
 
 // downloadHLS downloads dl over the HLS engine, resuming from the recorded segments when some were already saved, and records segment progress and speed.
@@ -396,9 +398,9 @@ func (m *Manager) downloadHLS(ctx context.Context, dl *store.Download) error {
 	}
 
 	if dl.DoneSegments > 0 {
-		return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+		return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent, Origin: dl.Origin}, progressFn)
 	}
-	return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent}, progressFn)
+	return m.hlsEngine.ResumeWithID(ctx, dl.ID, dl.StreamURL, dl.OutputPath, engine.Headers{Referer: dl.Referer, UserAgent: dl.UserAgent, Origin: dl.Origin}, progressFn)
 }
 
 func (m *Manager) sendProgress(p ProgressUpdate) {
