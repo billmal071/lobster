@@ -3,7 +3,9 @@ package dlmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -179,16 +181,51 @@ func (m *Manager) Cancel(id int) error {
 	return m.store.UpdateStatus(id, "failed", "cancelled by user")
 }
 
-// Retry re-queues a failed download for another attempt.
+// ErrOutputShared is returned by Retry while another unfinished download has
+// the same output path, and so the same saved parts.
+var ErrOutputShared = errors.New("another unfinished download writes the same file")
+
+// Retry re-queues a failed download to be resolved and downloaded from the
+// start: the new stream can be another rendition or source, so nothing saved
+// from the old one is kept. It waits for a cancelled attempt that is still
+// stopping, and returns safefile.ErrInUse when the output stays in use.
 func (m *Manager) Retry(id int) error {
-	// Clear stream info so it gets re-resolved.
-	if err := m.store.UpdateStreamInfo(id, "", "", "", ""); err != nil {
+	dl, err := m.store.GetDownload(id)
+	if err != nil {
 		return err
 	}
-	if err := m.store.UpdateStatus(id, "queued", ""); err != nil {
+	err = engine.WithOutputLocked(context.Background(), dl.OutputPath, func() error {
+		if err := m.checkOutputNotShared(dl); err != nil {
+			return err
+		}
+		if err := m.store.ResetFailed(id); err != nil {
+			return err
+		}
+		if err := engine.DiscardParts(dl.OutputPath); err != nil {
+			return err
+		}
+		return m.store.UpdateStatus(id, "queued", "")
+	})
+	if err != nil {
 		return err
 	}
 	m.poke()
+	return nil
+}
+
+func (m *Manager) checkOutputNotShared(dl *store.Download) error {
+	downloads, err := m.store.ListDownloads()
+	if err != nil {
+		return err
+	}
+	for _, other := range downloads {
+		if other.ID == dl.ID || other.Status == "completed" || other.Status == "failed" {
+			continue
+		}
+		if filepath.Clean(other.OutputPath) == filepath.Clean(dl.OutputPath) {
+			return fmt.Errorf("download %d (%s): %w; wait for it or remove it, then retry", other.ID, other.Title, ErrOutputShared)
+		}
+	}
 	return nil
 }
 

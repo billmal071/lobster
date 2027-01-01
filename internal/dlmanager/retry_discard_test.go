@@ -3,6 +3,7 @@ package dlmanager
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -262,8 +263,30 @@ func TestRetryRemovesOnlyItsOwnPartsFromDisk(t *testing.T) {
 	}
 }
 
-func TestRetryLeavesThePartsAnUnfinishedDownloadOfTheSameOutputShares(t *testing.T) {
-	for status, shared := range map[string]bool{"paused": true, "queued": true, "completed": false, "failed": false} {
+func TestRetryIsRefusedWhileAnUnfinishedDownloadHasTheSameOutput(t *testing.T) {
+	for _, status := range []string{"paused", "queued", "downloading"} {
+		for _, spelling := range []string{"/film.mkv", "/./film.mkv", "//film.mkv"} {
+			t.Run(status+spelling, func(t *testing.T) {
+				srv := newRenditionServer(t)
+				mgr := newRetryManager(t, srv)
+				dir := t.TempDir()
+				id := insertWithParts(t, mgr.Store(), srv, dir+"/film.mkv", "failed", "hls")
+				insertWithParts(t, mgr.Store(), srv, dir+spelling, status, "hls")
+
+				if err := mgr.Retry(id); !errors.Is(err, ErrOutputShared) {
+					t.Errorf("err %v, want ErrOutputShared", err)
+				}
+				assertFile(t, filepath.Join(dir, "film.mkv.parts", "seg_00001.ts"), "[low/1]")
+				if d, err := mgr.Store().GetDownload(id); err != nil || d.Status != "failed" || d.DoneSegments != 2 {
+					t.Errorf("row %+v (err %v), want it unchanged", d, err)
+				}
+			})
+		}
+	}
+}
+
+func TestRetryIsAcceptedWhenTheOtherDownloadOfTheOutputIsOver(t *testing.T) {
+	for _, status := range []string{"completed", "failed"} {
 		t.Run(status, func(t *testing.T) {
 			srv := newRenditionServer(t)
 			mgr := newRetryManager(t, srv)
@@ -274,14 +297,7 @@ func TestRetryLeavesThePartsAnUnfinishedDownloadOfTheSameOutputShares(t *testing
 			if err := mgr.Retry(id); err != nil {
 				t.Fatal(err)
 			}
-			if shared {
-				assertFile(t, filepath.Join(out+".parts", "seg_00001.ts"), "[low/1]")
-			} else {
-				assertGone(t, out+".parts")
-			}
-			if total, _, err := mgr.Store().CountSegments(id); err != nil || total != 0 {
-				t.Errorf("%d segment rows left (err %v), want 0", total, err)
-			}
+			assertGone(t, out+".parts")
 		})
 	}
 }
@@ -294,8 +310,8 @@ func TestRetryRefusesADownloadThatHasNotFailed(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "film.mkv")
 			id := insertWithParts(t, mgr.Store(), srv, out, status, "hls")
 
-			if err := mgr.Retry(id); err == nil {
-				t.Error("retry was accepted")
+			if err := mgr.Retry(id); !errors.Is(err, store.ErrNotFailed) {
+				t.Errorf("err %v, want ErrNotFailed", err)
 			}
 			assertFile(t, filepath.Join(out+".parts", "seg_00001.ts"), "[low/1]")
 			if _, done, err := mgr.Store().CountSegments(id); err != nil || done != 2 {

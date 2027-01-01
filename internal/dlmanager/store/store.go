@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -328,6 +329,39 @@ func (s *Store) UpdateStreamInfo(id int, streamURL, streamType, referer, userAge
 		return fmt.Errorf("download %d not found", id)
 	}
 	return nil
+}
+
+// ErrNotFailed is returned by ResetFailed for a download that has not failed.
+var ErrNotFailed = errors.New("only a failed download can be retried")
+
+// ResetFailed clears a failed download's stream, progress and segments, so
+// its next attempt starts over.
+func (s *Store) ResetFailed(id int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`
+		UPDATE downloads SET stream_url = '', stream_type = '', referer = '', user_agent = '',
+			total_bytes = 0, done_bytes = 0, total_segments = 0, done_segments = 0,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND status = 'failed'`, id)
+	if err != nil {
+		return fmt.Errorf("resetting download: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("resetting download: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("download %d: %w", id, ErrNotFailed)
+	}
+	if _, err := tx.Exec("DELETE FROM segments WHERE download_id = ?", id); err != nil {
+		return fmt.Errorf("deleting segments: %w", err)
+	}
+	return tx.Commit()
 }
 
 // DeleteDownload removes a download and its segments (via CASCADE).
