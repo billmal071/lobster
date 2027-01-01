@@ -35,6 +35,7 @@ var (
 	errBadKey   = errors.New("the decryption key is not 16 bytes long")
 	errStalled  = errors.New("the server stopped sending")
 	errCutShort = errors.New("the connection ended early")
+	errNotList  = errors.New("the server sent something other than a playlist")
 	errShort    = errors.New("the server sent less than was asked for")
 )
 
@@ -63,6 +64,7 @@ type Download struct {
 
 	mu        sync.Mutex
 	opened    bool
+	size      int64
 	cut       error
 	readOn    bool // ffmpeg asked for more of the file after the cut
 	unread    map[string]error
@@ -241,17 +243,28 @@ func (d *Download) delivered(p piece) {
 	}
 }
 
-func (d *Download) canSeekPastTheEnd(p piece) bool {
+func (d *Download) isPastTheEnd(p piece, asked string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.opened && d.isFile(p)
+	from := int64(0)
+	if m := byteRangeRe.FindStringSubmatch(asked); m != nil {
+		from, _ = strconv.ParseInt(m[1], 10, 64)
+	}
+	return d.opened && d.isFile(p) && from >= d.size
 }
 
-func (d *Download) reading(p piece) {
+func (d *Download) isList(p piece) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return p.playlist == nil && !d.isFile(p)
+}
+
+func (d *Download) reading(p piece, size int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.isFile(p) {
 		d.opened = true
+		d.size = max(d.size, size)
 		d.readOn = d.readOn || d.cut != nil
 	}
 }
@@ -295,7 +308,7 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && d.canSeekPastTheEnd(p) {
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && d.isPastTheEnd(p, req.Header.Get("Range")) {
 		copyHeader(w, resp, "Content-Range")
 		w.WriteHeader(resp.StatusCode)
 		return
@@ -321,6 +334,8 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 		playlist := d.rewrite(p, body, servedFrom(resp, req))
 		d.delivered(p)
 		servePlaylist(w, r, playlist)
+	case d.isList(p):
+		fail(http.StatusBadGateway, errNotList)
 	case p.playlist == nil && dashRe.Match(head):
 		http.Redirect(w, r, servedFrom(resp, req).String(), http.StatusTemporaryRedirect)
 	case p.kind == keyLink:
@@ -350,7 +365,7 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 		serveSegment(w, r, body)
 	default:
 		if len(head) > 0 {
-			d.reading(p)
+			d.reading(p, max(src.end, src.lastByte()))
 		}
 		d.stream(w, r, p, src)
 	}

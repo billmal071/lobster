@@ -925,3 +925,66 @@ func TestDownloadHasItsVerdictBeforeTheClientHasTheLastByte(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadCountsAPlaylistThatIsNotOne(t *testing.T) {
+	const growing = "#EXTM3U\n#EXTINF:1,\ns.ts\n"
+	for name, answer := range map[string]http.HandlerFunc{"a web page": send("<html>gone</html>"), "text": send("gone"), "empty": send("")} {
+		for _, child := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, child %v", name, child), func(t *testing.T) {
+				o := origin{"/m.m3u8": send("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n"), "/a.m3u8": send(growing), "/s.ts": send(video)}
+				s := start(t, o)
+				first := "/a.m3u8"
+				if child {
+					first = "/m.m3u8"
+				}
+				local, d := relay(t, media.Stream{URL: s.URL + first})
+				target := local.URL
+				if child {
+					target = links(fetch(t, target).body)[0]
+				}
+				fetch(t, links(fetch(t, target).body)[0])
+				wantMissing(t, d, true, nil)
+				o["/a.m3u8"] = answer
+				if got := fetch(t, target); got.status != http.StatusBadGateway {
+					t.Fatalf("status %d", got.status)
+				}
+				wantMissing(t, d, true, ErrHole)
+			})
+		}
+	}
+}
+
+func TestDownloadCountsARangeInsideTheFileThatIsRefused(t *testing.T) {
+	refuse := func(contentRange string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			if contentRange != "" {
+				w.Header().Set("Content-Range", contentRange)
+			}
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		}
+	}
+	for name, tt := range map[string]struct {
+		opening string
+		refusal string
+		asked   string
+		want    error
+	}{
+		"inside":                       {"", "bytes */20", "bytes=10-", ErrCut},
+		"inside, size from a range":    {"bytes=0-", "", "bytes=10-", ErrCut},
+		"inside, size from the length": {"", "", "bytes=19-", ErrCut},
+		"at the end":                   {"", "", "bytes=20-", nil},
+		"past the end":                 {"bytes=0-", "bytes */20", "bytes=25-", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := origin{"/a.mp4": send(video)}
+			s := start(t, o)
+			local, d := relay(t, media.Stream{URL: s.URL + "/a.mp4"})
+			fetch(t, local.URL, "Range", tt.opening)
+			o["/a.mp4"] = refuse(tt.refusal)
+			if got := fetch(t, local.URL, "Range", tt.asked); got.status != http.StatusRequestedRangeNotSatisfiable {
+				t.Fatalf("status %d", got.status)
+			}
+			wantMissing(t, d, true, tt.want)
+		})
+	}
+}
