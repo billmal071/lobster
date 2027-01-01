@@ -35,7 +35,7 @@ func TestManagerDownloadsWithResolvedUserAgent(t *testing.T) {
 	defer cancel()
 	mgr.Start(ctx)
 	defer mgr.Stop()
-	id, err := mgr.Queue(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", OutputPath: filepath.Join(t.TempDir(), "t.mkv"), Status: "queued", StreamType: "http"})
+	id, err := mgr.Queue(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", OutputPath: filepath.Join(absTempDir(t), "t.mkv"), Status: "queued", StreamType: "http"})
 	if err != nil {
 		t.Fatal(err)
 	}

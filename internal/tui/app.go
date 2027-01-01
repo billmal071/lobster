@@ -562,7 +562,7 @@ func (m *AppModel) queueCurrentDownload() tea.Cmd {
 			MediaType:  item.Type.String(),
 			Year:       item.Year,
 			MediaID:    item.ID,
-			OutputPath: outputDir + "/" + item.Title + ".mkv",
+			OutputPath: dlmanager.MovieOutputPath(outputDir, item.Title, item.Year),
 			Status:     "queued",
 			StreamType: "hls", // Default; will be resolved by worker.
 		}
