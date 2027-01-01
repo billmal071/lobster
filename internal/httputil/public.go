@@ -217,14 +217,17 @@ func (r publicRouter) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, closeBody(req, err)
 	}
-	if u == nil {
-		return r.direct.RoundTrip(req)
-	}
 	ascii, err := WithASCIIHost(req)
 	if err != nil {
 		return nil, closeBody(req, err)
 	}
 	req = ascii
+	if u == nil {
+		if err := CheckPublicHost(req.URL); err != nil {
+			return nil, closeBody(req, err)
+		}
+		return r.direct.RoundTrip(req)
+	}
 	if err := r.guard.checkResolvesPublic(req.Context(), req.URL); err != nil {
 		return nil, closeBody(req, err)
 	}

@@ -515,3 +515,25 @@ func TestPublicGuardRefusesOtherSpellingsOfALocalAddressBeforeTheProxy(t *testin
 		resp.Body.Close()
 	}
 }
+
+func TestPublicGuardRefusesAMalformedIPv4HostOnADirectConnection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	f := &fakeNet{}
+	hosts := map[string]string{"0177.0.0.1": "93.184.216.34", "127.1": "93.184.216.34", "xn--bcher-kva.example": "93.184.216.34"}
+	client := f.guard(t, hosts, srv.Listener.Addr().String()).Client()
+	for _, host := range []string{"0177.0.0.1", "127.1", "①②⑦.1"} {
+		if resp, err := client.Get("http://" + host + "/x"); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s was fetched", host)
+		}
+	}
+	if len(f.dialed) != 0 {
+		t.Fatalf("dialled %v", f.dialed)
+	}
+	resp, err := client.Get("http://bücher.example/x")
+	if err != nil {
+		t.Fatalf("public Unicode host: %v", err)
+	}
+	resp.Body.Close()
+}
