@@ -233,7 +233,7 @@ func (d *Download) losses(p piece) map[string]error {
 func (d *Download) delivered(p piece) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if p.kind == keyLink || p.kind == initLink {
+	if p.kind == initLink {
 		return
 	}
 	if lost := d.losses(p); !errors.Is(lost[p.key], errCutShort) {
@@ -318,8 +318,9 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadGateway, err)
 			return
 		}
-		servePlaylist(w, r, d.rewrite(p, body, servedFrom(resp, req)))
+		playlist := d.rewrite(p, body, servedFrom(resp, req))
 		d.delivered(p)
+		servePlaylist(w, r, playlist)
 	case p.playlist == nil && dashRe.Match(head):
 		http.Redirect(w, r, servedFrom(resp, req).String(), http.StatusTemporaryRedirect)
 	case p.kind == keyLink:
@@ -345,8 +346,8 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadGateway, err)
 			return
 		}
-		serveSegment(w, r, body)
 		d.delivered(p)
+		serveSegment(w, r, body)
 	default:
 		if len(head) > 0 {
 			d.reading(p)
@@ -361,31 +362,41 @@ func (d *Download) stream(w http.ResponseWriter, r *http.Request, p piece, src *
 		copyHeader(w, src.resp, "Content-Range", "Accept-Ranges", "Content-Length")
 	}
 	w.WriteHeader(src.status())
+	settle := func(at int64, err error) bool {
+		if err == io.EOF && at >= src.end {
+			d.delivered(p)
+			return true
+		}
+		if err == io.EOF {
+			err = errShort
+		}
+		if r.Context().Err() == nil {
+			d.lose(p, fmt.Errorf("%w: %w", errCutShort, err))
+		}
+		return false
+	}
 	at := src.start
 	buf := make([]byte, 64<<10)
 	for {
 		n, readErr := src.Read(buf)
+		at += int64(n)
+		if at == src.lastByte() {
+			readErr = io.EOF
+		}
+		// The client can be done, and ffmpeg gone, as soon as it has the last byte.
+		whole := readErr == nil || settle(at, readErr)
 		if n > 0 {
 			if _, err := w.Write(buf[:n]); err != nil {
 				return
 			}
 			_ = http.NewResponseController(w).Flush()
-			at += int64(n)
 		}
-		if readErr == io.EOF && at < src.end {
-			readErr = errShort
+		if !whole {
+			panic(http.ErrAbortHandler)
 		}
-		switch {
-		case readErr == nil:
-			continue
-		case readErr == io.EOF:
-			d.delivered(p)
-			return
-		case r.Context().Err() != nil:
+		if readErr != nil {
 			return
 		}
-		d.lose(p, fmt.Errorf("%w: %w", errCutShort, readErr))
-		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -457,6 +468,13 @@ func newSource(resp *http.Response, body io.Reader, asked string) *source {
 		s.Reader, s.unpacked, s.end = &gunzip{from: s.Reader}, true, 0
 	}
 	return s
+}
+
+func (s *source) lastByte() int64 {
+	if s.unpacked || s.resp.ContentLength < 0 {
+		return -1
+	}
+	return s.start + s.resp.ContentLength
 }
 
 func (s *source) status() int {

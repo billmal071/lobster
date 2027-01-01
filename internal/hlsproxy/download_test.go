@@ -205,6 +205,7 @@ func TestDownloadNoticesACutFile(t *testing.T) {
 		"an unknown total":         {response: "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/*\r\nContent-Length: 4\r\n\r\nabcd"},
 		"a malformed range":        {response: "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes x-3/9\r\nContent-Length: 4\r\n\r\nabcd"},
 		"an error":                 {response: "HTTP/1.1 503 Busy\r\nContent-Length: 4\r\n\r\nbusy", want: ErrUnavailable},
+		"out of range":             {response: "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n", want: ErrUnavailable},
 		"closed before the header": {response: "", want: ErrUnavailable},
 	} {
 		for _, secure := range []bool{false, true} {
@@ -238,6 +239,7 @@ func TestDownloadKeepsALossWhenALaterRequestCoversIt(t *testing.T) {
 		"cut, then read on":              {raw(cut, false), send(video), ErrHole},
 		"refused, then read on":          {http.NotFound, send(video), ErrHole},
 		"cut, then read on, then cut":    {raw(cut, false), raw(cut, false), ErrHole},
+		"cut, then an empty answer":      {raw(cut, false), send(""), ErrCut},
 		"cut, then refused":              {raw(cut, false), http.NotFound, ErrCut},
 		"cut, then nothing":              {raw(cut, false), raw("", false), ErrCut},
 		"cut, then past the end of file": {raw(cut, false), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(416) }, ErrCut},
@@ -256,6 +258,9 @@ func TestDownloadKeepsALossWhenALaterRequestCoversIt(t *testing.T) {
 			fetch(t, local.URL, "Range", "bytes=5-")
 			wantMissing(t, d, true, tt.want)
 			wantMissing(t, d, false, tt.want)
+			if hole := errors.Is(d.Missing(true), ErrHole); hole != (tt.want == ErrHole) {
+				t.Fatalf("hole = %v, want %v", hole, tt.want == ErrHole)
+			}
 		})
 	}
 }
@@ -322,7 +327,16 @@ func TestDownloadNoticesALostSegment(t *testing.T) {
 		"XML":                            {send("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"), ErrHole},
 		"a commented page":               {send("\xef\xbb\xbf<!-- caf\u00e9 -->\n<html><p>blocked"), ErrHole},
 		"binary that starts like a page": {send("<\x00\xff\x01binary"), nil},
-		"no length":                      {raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcd", false), nil},
+		"a page in Latin-1":              {send("<html><p>acc\xe8s refus\xe9"), ErrHole},
+		"a long message":                 {send("{" + strings.Repeat("x", sniffBytes-2) + "\u00e9}"), ErrHole},
+		"binary after a bracket":         {send("[\xffbinary"), nil},
+		"binary that arrives after its first byte": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "{")
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(20 * time.Millisecond)
+			_, _ = io.WriteString(w, "\x00\x01binary")
+		}, nil},
+		"no length": {raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcd", false), nil},
 	} {
 		for _, disguised := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, disguised %v", name, disguised), func(t *testing.T) {
@@ -825,5 +839,89 @@ func TestDownloadOfADisguisedStreamRefusesALocalAddress(t *testing.T) {
 		if got := fetch(t, local.URL); got.status != want {
 			t.Fatalf("disguised %v: status %d, want %d", disguised, got.status, want)
 		}
+	}
+}
+
+func TestDownloadUnwrapsADisguisedKey(t *testing.T) {
+	key := strings.Repeat("k", 16)
+	s := start(t, origin{
+		"/a.m3u8": send("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"x\"\n#EXTINF:1,\ns.ts\n"),
+		"/x":      send(string(pngSig) + "IENDcrc4" + key),
+	})
+	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8", Deobfuscate: true})
+	if got := fetch(t, uriAttrRe.FindStringSubmatch(fetch(t, local.URL).body)[1]); got.body != key {
+		t.Fatalf("key = %q, want %q", got.body, key)
+	}
+	wantMissing(t, d, true, nil)
+}
+
+func TestRedirectsStillAskTheClientsOwnPolicy(t *testing.T) {
+	s := start(t, origin{
+		"/a.ts": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/b.ts", http.StatusFound) },
+		"/b.ts": send(video),
+	})
+	p, err := New("", "", WithClient(&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("refused") }}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if status, _ := proxyGet(t, p, s.URL+"/a.ts"); status != http.StatusBadGateway {
+		t.Fatalf("status %d, want 502", status)
+	}
+}
+
+type verdictAtLastByte struct {
+	*httptest.ResponseRecorder
+	length int
+	check  func()
+}
+
+func (w *verdictAtLastByte) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	if w.Body.Len() == w.length {
+		w.check()
+	}
+	return n, err
+}
+
+func TestDownloadHasItsVerdictBeforeTheClientHasTheLastByte(t *testing.T) {
+	for name, tt := range map[string]struct {
+		first, second http.HandlerFunc
+		playlist      string
+		disguised     bool
+		want          error
+	}{
+		"a range short of the total": {
+			second: raw("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/9\r\nContent-Length: 4\r\n\r\nabcd", false), want: ErrCut},
+		"a segment on the second try":           {first: http.NotFound, second: send("abcd"), playlist: "#EXTM3U\n#EXTINF:1,\nx\n"},
+		"a disguised segment on the second try": {first: http.NotFound, second: send("abcd"), playlist: "#EXTM3U\n#EXTINF:1,\nx\n", disguised: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := origin{"/a": send(tt.playlist), "/x": tt.first}
+			s := start(t, o)
+			first := "/x"
+			if tt.playlist != "" {
+				first = "/a"
+			}
+			local, d := relay(t, media.Stream{URL: s.URL + first, Deobfuscate: tt.disguised})
+			target := local.URL
+			if tt.playlist != "" {
+				target = links(fetch(t, target).body)[0]
+				fetch(t, target)
+			}
+			o["/x"] = tt.second
+			checked := false
+			w := &verdictAtLastByte{ResponseRecorder: httptest.NewRecorder(), length: 4, check: func() {
+				checked = true
+				wantMissing(t, d, true, tt.want)
+			}}
+			func() {
+				defer func() { _ = recover() }()
+				d.handle(w, httptest.NewRequest(http.MethodGet, target, nil))
+			}()
+			if !checked {
+				t.Fatalf("sent %q", w.Body)
+			}
+		})
 	}
 }
