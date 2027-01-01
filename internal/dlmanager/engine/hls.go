@@ -296,7 +296,7 @@ func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr H
 		return nil, err
 	}
 
-	segments, isMaster := parseM3U8(string(body), playlistURL)
+	segments, isMaster := parseM3U8(string(body), resp.Request.URL.String())
 
 	if isMaster && len(segments) > 0 {
 		// segments contains variant playlist URLs; fetch the best one (last = highest bandwidth).

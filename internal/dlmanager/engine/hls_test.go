@@ -475,3 +475,32 @@ func TestHTTPDownloadSendsNoOriginWhenTheStreamNamesNone(t *testing.T) {
 		t.Fatalf("Origin = %v, want no header", origin)
 	}
 }
+
+func TestHLSDownloadResolvesPlaylistURIsAgainstTheURLAfterRedirects(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle("/watch/abc", http.RedirectHandler("/assets/master.m3u8", http.StatusFound))
+	mux.HandleFunc("/assets/master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv/720\n"))
+	})
+	mux.Handle("/assets/v/720", http.RedirectHandler("/media/720/index.m3u8", http.StatusFound))
+	mux.HandleFunc("/media/720/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXTINF:10.0,\ns0.ts\n#EXTINF:10.0,\n/root/s1.ts\n#EXT-X-ENDLIST\n"))
+	})
+	mux.HandleFunc("/media/720/s0.ts", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("seg0")) })
+	mux.HandleFunc("/root/s1.ts", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("seg1")) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	if err := e.Download(context.Background(), srv.URL+"/watch/abc", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "seg0seg1" {
+		t.Fatalf("output = %q, want seg0seg1", got)
+	}
+}
