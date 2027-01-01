@@ -17,13 +17,19 @@ func runToFinalStatus(t *testing.T, outputPath string) (ProgressUpdate, *store.D
 	data := make([]byte, 2*1024)
 	rand.Read(data)
 	mgr, srv, _ := setupTestManager(t, data)
+	p, row := runQueued(t, mgr, srv.URL, outputPath)
+	return p, row, data
+}
+
+func runQueued(t *testing.T, mgr *Manager, streamURL, outputPath string) (ProgressUpdate, *store.Download) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() { cancel(); mgr.wg.Wait() }()
 	mgr.Start(ctx)
 
 	id, err := mgr.Queue(&store.Download{
 		Title: "T", MediaTitle: "T", MediaType: "movie",
-		StreamURL: srv.URL, StreamType: "http",
+		StreamURL: streamURL, StreamType: "http",
 		OutputPath: outputPath, Status: "queued",
 	})
 	if err != nil {
@@ -38,7 +44,7 @@ func runToFinalStatus(t *testing.T, outputPath string) (ProgressUpdate, *store.D
 				if err != nil {
 					t.Fatalf("reading download %d: %v", id, err)
 				}
-				return p, row, data
+				return p, row
 			}
 		case <-deadline:
 			t.Fatal("timed out waiting for a final status")
@@ -47,7 +53,7 @@ func runToFinalStatus(t *testing.T, outputPath string) (ProgressUpdate, *store.D
 }
 
 func TestManagerRefusesOutputPathThatClimbsOutOfItsDirectory(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "downloads")
+	dir := filepath.Join(absTempDir(t), "downloads")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +68,9 @@ func TestManagerRefusesOutputPathThatClimbsOutOfItsDirectory(t *testing.T) {
 }
 
 func TestManagerRefusesRelativeOutputPath(t *testing.T) {
-	t.Chdir(t.TempDir())
-	p, row, _ := runToFinalStatus(t, "relative.mkv")
+	mgr, srv, dir := setupTestManager(t, []byte("video"))
+	t.Chdir(dir)
+	p, row := runQueued(t, mgr, srv.URL, "relative.mkv")
 
 	assertFailedAsUnsafe(t, p, row)
 }
@@ -79,7 +86,7 @@ func assertFailedAsUnsafe(t *testing.T, p ProgressUpdate, row *store.Download) {
 }
 
 func TestManagerStillDownloadsOldStyleQueuedPath(t *testing.T) {
-	dir := t.TempDir()
+	dir := absTempDir(t)
 	old := dir + "/Fate/Zero.mkv"
 
 	p, _, data := runToFinalStatus(t, old)

@@ -16,6 +16,15 @@ import (
 	"lobster/internal/dlmanager/store"
 )
 
+func absTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func setupTestManager(t *testing.T, data []byte) (*Manager, *httptest.Server, string) {
 	t.Helper()
 
@@ -31,7 +40,7 @@ func setupTestManager(t *testing.T, data []byte) (*Manager, *httptest.Server, st
 	}
 	t.Cleanup(func() { s.Close() })
 
-	dir := t.TempDir()
+	dir := absTempDir(t)
 
 	httpEng := &engine.HTTPEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
 	hlsEng := &engine.HLSEngine{Client: srv.Client(), Store: s, RetryDelay: 1 * time.Millisecond}
@@ -115,7 +124,7 @@ func TestManagerPause(t *testing.T) {
 	}
 	defer s.Close()
 
-	dir := t.TempDir()
+	dir := absTempDir(t)
 	httpEng := &engine.HTTPEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
 	hlsEng := &engine.HLSEngine{Client: srv.Client(), Store: s, RetryDelay: 1 * time.Millisecond}
 	mgr := New(s, httpEng, hlsEng, 1, 0)
@@ -229,7 +238,7 @@ func TestManagerConcurrency(t *testing.T) {
 	s, _ := store.Open(":memory:")
 	defer s.Close()
 
-	dir := t.TempDir()
+	dir := absTempDir(t)
 	httpEng := &engine.HTTPEngine{Client: srv.Client(), RetryDelay: 1 * time.Millisecond}
 	hlsEng := &engine.HLSEngine{Client: srv.Client(), Store: s, RetryDelay: 1 * time.Millisecond}
 	mgr := New(s, httpEng, hlsEng, 2, 0)
@@ -391,7 +400,7 @@ func TestManagerCanPauseAResumedDownloadAfterItsPausedWorkerStopped(t *testing.T
 		return id
 	}
 
-	dir := t.TempDir()
+	dir := absTempDir(t)
 	video, other := filepath.Join(dir, "video.mkv"), filepath.Join(dir, "other.mkv")
 	id := queue(video)
 	waitStart(video)

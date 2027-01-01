@@ -10,6 +10,15 @@ import (
 	"lobster/internal/media"
 )
 
+func absTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newQueueOnlyManager(t *testing.T) *dlmanager.Manager {
 	t.Helper()
 	s, err := store.Open(":memory:")
@@ -34,7 +43,7 @@ func queuedPaths(t *testing.T, mgr *dlmanager.Manager) map[int]string {
 }
 
 func TestQueueCurrentDownloadUsesSafeMoviePath(t *testing.T) {
-	dir := t.TempDir()
+	dir := absTempDir(t)
 	mgr := newQueueOnlyManager(t)
 	cfg := config.Default()
 	cfg.DownloadDir = dir
@@ -53,7 +62,7 @@ func TestQueueCurrentDownloadUsesSafeMoviePath(t *testing.T) {
 }
 
 func TestQueueEpisodesUsesSafeEpisodePaths(t *testing.T) {
-	dir := t.TempDir()
+	dir := absTempDir(t)
 	mgr := newQueueOnlyManager(t)
 	d := &downloadDialog{
 		item:      media.SearchResult{ID: "tv/1", Title: "../../escape", Year: "2024", Type: media.TV},
