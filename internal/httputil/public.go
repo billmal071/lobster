@@ -15,12 +15,56 @@ import (
 	"time"
 )
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var nonPublicNets = []struct {
+	prefix       netip.Prefix
+	embeddedV4At int
+}{
+	{prefix: netip.MustParsePrefix("0.0.0.0/8")},
+	{prefix: netip.MustParsePrefix("10.0.0.0/8")},
+	{prefix: netip.MustParsePrefix("100.64.0.0/10")},
+	{prefix: netip.MustParsePrefix("127.0.0.0/8")},
+	{prefix: netip.MustParsePrefix("169.254.0.0/16")},
+	{prefix: netip.MustParsePrefix("172.16.0.0/12")},
+	{prefix: netip.MustParsePrefix("192.0.0.0/24")},
+	{prefix: netip.MustParsePrefix("192.0.2.0/24")},
+	{prefix: netip.MustParsePrefix("192.88.99.0/24")},
+	{prefix: netip.MustParsePrefix("192.168.0.0/16")},
+	{prefix: netip.MustParsePrefix("198.18.0.0/15")},
+	{prefix: netip.MustParsePrefix("198.51.100.0/24")},
+	{prefix: netip.MustParsePrefix("203.0.113.0/24")},
+	{prefix: netip.MustParsePrefix("224.0.0.0/4")},
+	{prefix: netip.MustParsePrefix("240.0.0.0/4")},
+	{prefix: netip.MustParsePrefix("::/128")},
+	{prefix: netip.MustParsePrefix("::1/128")},
+	{prefix: netip.MustParsePrefix("64:ff9b::/96"), embeddedV4At: 12},
+	{prefix: netip.MustParsePrefix("64:ff9b:1::/48")},
+	{prefix: netip.MustParsePrefix("100::/64")},
+	{prefix: netip.MustParsePrefix("100:0:0:1::/64")},
+	{prefix: netip.MustParsePrefix("2001:2::/48")},
+	{prefix: netip.MustParsePrefix("2001:10::/28")},
+	{prefix: netip.MustParsePrefix("2001:db8::/32")},
+	{prefix: netip.MustParsePrefix("2002::/16"), embeddedV4At: 2},
+	{prefix: netip.MustParsePrefix("3fff::/20")},
+	{prefix: netip.MustParsePrefix("5f00::/16")},
+	{prefix: netip.MustParsePrefix("fc00::/7")},
+	{prefix: netip.MustParsePrefix("fe80::/10")},
+	{prefix: netip.MustParsePrefix("fec0::/10")},
+	{prefix: netip.MustParsePrefix("ff00::/8")},
+}
 
-func BlockedAddr(a netip.Addr) bool {
-	a = a.Unmap()
-	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsMulticast() ||
-		a.IsUnspecified() || cgnat.Contains(a)
+func BlockedAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, n := range nonPublicNets {
+		if !n.prefix.Contains(addr) {
+			continue
+		}
+		if n.embeddedV4At == 0 {
+			return true
+		}
+		b := addr.As16()
+		return BlockedAddr(netip.AddrFrom4([4]byte(b[n.embeddedV4At : n.embeddedV4At+4])))
+	}
+	return false
 }
 
 func CheckPublicHost(u *url.URL) error {
