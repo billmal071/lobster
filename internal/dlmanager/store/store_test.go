@@ -522,3 +522,37 @@ func TestResetSegmentsTouchesOnlyItsDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestSetPendingSegmentURLsKeepsCompletedOnesAndOtherDownloads(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var ids []int
+	for range 2 {
+		id, err := s.InsertDownload(&Download{Title: "T", MediaTitle: "T", MediaType: "movie", Status: "paused"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InsertSegments(id, []Segment{{Idx: 0, URL: "a0"}, {Idx: 1, URL: "a1"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkSegmentDone(id, 0); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := s.SetPendingSegmentURLs(ids[0], []string{"b0", "b1"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"a0 b1", "a0 a1"} {
+		segs, err := s.GetSegments(ids[i])
+		if err != nil || len(segs) != 2 {
+			t.Fatalf("segments = %+v, %v", segs, err)
+		}
+		if got := segs[0].URL + " " + segs[1].URL; got != want || !segs[0].Completed || segs[1].Completed {
+			t.Errorf("download %d: %+v, want URLs %q with only the first completed", i, segs, want)
+		}
+	}
+}

@@ -1093,6 +1093,35 @@ func TestHLSResumeChecksASavedSegmentWhenURLsChanged(t *testing.T) {
 	}
 }
 
+func TestHLSResumeChecksASegmentSavedByAnEarlierResumeUnderOtherURLs(t *testing.T) {
+	playlist := func(token string) string {
+		return fmt.Sprintf("#EXTM3U\n#EXTINF:5,\n0.ts?%[1]s\n#EXTINF:5,\n1.ts?%[1]s\n#EXTINF:5,\n2.ts?%[1]s\n", token)
+	}
+	h := &playlistServer{}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	s, id := storeWithDownload(t)
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	e := &HLSEngine{Client: srv.Client(), Store: s, RetryDelay: time.Millisecond, MaxRetries: 1, SegmentWorkers: 1}
+	for i, bodies := range []map[string]string{
+		{"/m": playlist("a"), "/0.ts?a": "intro,"},
+		{"/m": playlist("b"), "/0.ts?b": "intro,", "/1.ts?b": "B1,"},
+	} {
+		h.serve(bodies)
+		if err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil); err == nil {
+			t.Fatal("the run completed, want it to stop at a missing segment")
+		}
+		if _, done, err := s.CountSegments(id); err != nil || done != i+1 {
+			t.Fatalf("segments done = %d (%v), want %d", done, err, i+1)
+		}
+	}
+	h.serve(map[string]string{"/m": playlist("a"), "/0.ts?a": "intro,", "/1.ts?a": "A1,", "/2.ts?a": "A2"})
+	err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil)
+	if got, _ := os.ReadFile(out); err != nil || string(got) != "intro,A1,A2" {
+		t.Fatalf("err = %v, output = %q; want intro,A1,A2", err, got)
+	}
+}
+
 func TestSameContentComparesWholeFiles(t *testing.T) {
 	chunk := strings.Repeat("x", 64<<10)
 	for _, tc := range []struct {

@@ -105,6 +105,9 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 			}
 		}
 		if reuse {
+			if err := e.Store.SetPendingSegmentURLs(downloadID, segmentURLs); err != nil {
+				return err
+			}
 			completedSet = make(map[int]bool)
 			for _, seg := range existingSegs {
 				if seg.Completed {

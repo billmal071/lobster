@@ -475,6 +475,26 @@ func (s *Store) SegmentsSource(downloadID int) (string, error) {
 	return source, nil
 }
 
+// SetPendingSegmentURLs records the URLs, by segment index, that a download's unfinished segments will be fetched from. A completed segment keeps the URL it came from.
+func (s *Store) SetPendingSegmentURLs(downloadID int, urls []string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`UPDATE segments SET url = ? WHERE download_id = ? AND idx = ? AND completed = 0`)
+	if err != nil {
+		return fmt.Errorf("preparing statement: %w", err)
+	}
+	defer stmt.Close()
+	for i, u := range urls {
+		if _, err := stmt.Exec(u, downloadID, i); err != nil {
+			return fmt.Errorf("updating segment %d: %w", i, err)
+		}
+	}
+	return tx.Commit()
+}
+
 // MarkSegmentDone marks a specific segment as completed.
 func (s *Store) MarkSegmentDone(downloadID, idx int) error {
 	_, err := s.db.Exec(`
