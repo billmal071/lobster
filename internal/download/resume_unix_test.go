@@ -166,6 +166,29 @@ func resumeFrom(t *testing.T, f realFFmpeg, src string, makePart func(part strin
 	assertOnly(t, dir, "Film.mkv", "Whole.mkv")
 }
 
+// assertResumedIfSeekable checks the runs of the last download of src: only
+// a remainder when ffmpeg can seek src, and otherwise a remainder and then
+// the whole video. ffmpeg 5.1 writes an empty file for -ss on
+// fragmented-MP4 HLS.
+func assertResumedIfSeekable(t *testing.T, f realFFmpeg, src string) {
+	t.Helper()
+	remainders, downloads := f.countRuns(t, "-ss "), f.countRuns(t, "-i "+src+" -c:v copy")
+	out, err := exec.Command(f.path, "-v", "error", "-nostdin", "-ss", "10", "-i", src, "-c", "copy", "-f", "framecrc", "-").Output()
+	if err != nil {
+		t.Fatalf("seeking %s: %v", src, err)
+	}
+	want := 2
+	for _, line := range strings.Split(string(out), "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			want = 1
+			break
+		}
+	}
+	if remainders != 1 || downloads != want {
+		t.Fatalf("%d remainders and %d downloads in all, want 1 and %d", remainders, downloads, want)
+	}
+}
+
 func cutAt(t *testing.T, f realFFmpeg, src, seconds string) func(string) {
 	return func(part string) {
 		f.run(t, "-i", src, "-c:v", "copy", "-c:a", "copy", "-t", seconds, "-f", "matroska", part)
@@ -192,9 +215,7 @@ func TestResumedDownloadPlaysLikeAnUninterruptedOne(t *testing.T) {
 		for _, seconds := range []string{"11.9", "20", "23.37"} {
 			t.Run(clip.name+" cut at "+seconds, func(t *testing.T) {
 				resumeFrom(t, f, clip.src, cutAt(t, f, clip.src, seconds))
-				if f.countRuns(t, "-ss ") != 1 || f.countRuns(t, "-i "+clip.src) != 1 {
-					t.Fatal("the video was downloaded again from the start")
-				}
+				assertResumedIfSeekable(t, f, clip.src)
 			})
 		}
 	}
@@ -213,9 +234,7 @@ func TestResumedDownloadKeepsAPartWhoseAudioAndVideoEndASegmentApart(t *testing.
 					"-bsf:v", "noise=drop='gt(dts*tb,"+ends.video+")'",
 					"-bsf:a", "noise=drop='gt(dts*tb,"+ends.audio+")'", "-f", "matroska", part)
 			})
-			if f.countRuns(t, "-i "+src+" -c:v copy") != 1 {
-				t.Fatal("the video was downloaded again from the start")
-			}
+			assertResumedIfSeekable(t, f, src)
 		})
 	}
 }
