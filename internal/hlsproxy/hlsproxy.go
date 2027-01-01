@@ -8,8 +8,11 @@ package hlsproxy
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -28,7 +31,7 @@ type Proxy struct {
 	referer   string
 	userAgent string
 	origin    string
-	base      string // http://127.0.0.1:PORT/p
+	base      string // http://127.0.0.1:PORT/TOKEN/p
 	srv       *http.Server
 	ln        net.Listener
 	client    *http.Client
@@ -39,36 +42,58 @@ type Proxy struct {
 // truncated.
 const maxBodyBytes = 64 << 20
 
+var errTooLarge = errors.New("response too large")
+
 var pngSig = []byte("\x89PNG\r\n\x1a\n")
 
 // uriAttrRe matches a URI="..." attribute in playlist tag lines
 // (EXT-X-KEY, EXT-X-MEDIA, EXT-X-I-FRAME-STREAM-INF, EXT-X-MAP).
 var uriAttrRe = regexp.MustCompile(`URI="([^"]*)"`)
 
+var strayPercentRe = regexp.MustCompile(`%([0-9a-fA-F]?(?:[^0-9a-fA-F%]|$))`)
+
 // New starts a proxy listening on a random loopback port. Referer and
 // userAgent (either may be empty) are sent on every upstream request.
 func New(referer, userAgent string) (*Proxy, error) {
+	p, err := listen(referer, userAgent)
+	if err != nil {
+		return nil, err
+	}
+	p.serve(p.handle)
+	return p, nil
+}
+
+func listen(referer, userAgent string) (*Proxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{
+	token := make([]byte, 16)
+	_, _ = rand.Read(token)
+	return &Proxy{
 		referer:   referer,
 		userAgent: userAgent,
-		base:      fmt.Sprintf("http://%s/p", ln.Addr().String()),
+		base:      fmt.Sprintf("http://%s/%s/p", ln.Addr(), hex.EncodeToString(token)),
 		ln:        ln,
 		client:    httputil.NewClient(),
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/p", p.handle)
-	mux.HandleFunc("/p.ts", p.handle)
-	p.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go p.srv.Serve(ln)
-	return p, nil
+	}, nil
+}
+
+func (p *Proxy) serve(handle http.HandlerFunc) {
+	path := strings.TrimPrefix(p.base, "http://"+p.ln.Addr().String())
+	p.srv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ext, ok := strings.CutPrefix(r.URL.Path, path)
+		if !ok || ext != "" && ext[0] != '.' {
+			http.NotFound(w, r)
+			return
+		}
+		handle(w, r)
+	})}
+	go p.srv.Serve(p.ln)
 }
 
 // Wrap routes a fake-PNG-obfuscated HLS stream through a new proxy that sends
-// the stream's Referer, User-Agent and Origin upstream, so a player or ffmpeg
+// the stream's Referer, User-Agent and Origin upstream, so a player
 // receives clean MPEG-TS. Any other stream is returned as is. The cleanup func
 // shuts the proxy down and is always safe to call.
 func Wrap(stream *media.Stream) (*media.Stream, func(), error) {
@@ -114,17 +139,46 @@ func (p *Proxy) Close() error {
 }
 
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
-	raw, err := base64.RawURLEncoding.DecodeString(r.URL.Query().Get("u"))
+	req, err := p.request(r)
 	if err != nil {
 		http.Error(w, "bad upstream", http.StatusBadRequest)
 		return
 	}
-	upstream := string(raw)
-
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream, nil)
+	resp, err := p.client.Do(req)
 	if err != nil {
-		http.Error(w, "bad upstream", http.StatusBadRequest)
+		http.Error(w, "upstream fetch failed", http.StatusBadGateway)
 		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := readBody(resp.Body)
+	if err != nil {
+		http.Error(w, "upstream read failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if isPlaylist(body) {
+		servePlaylist(w, r, rewritePlaylist(body, resp.Request.URL, func(k linkKind, upstream string) string {
+			if k == segmentLink {
+				return p.segmentURL(upstream)
+			}
+			return p.PlaylistURL(upstream)
+		}))
+		return
+	}
+	serveSegment(w, r, body)
+}
+
+func (p *Proxy) request(r *http.Request) (*http.Request, error) {
+	upstream, err := base64.RawURLEncoding.DecodeString(r.URL.Query().Get("u"))
+	if err != nil {
+		return nil, err
+	}
+	u, err := parseURL(string(upstream))
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
 	}
 	if p.referer != "" {
 		req.Header.Set("Referer", p.referer)
@@ -135,37 +189,32 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 	if p.origin != "" {
 		req.Header.Set("Origin", p.origin)
 	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		http.Error(w, "upstream fetch failed", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	// Read one byte past the cap: io.ReadAll over a LimitReader stops at the
-	// limit with a nil error, so an oversized body would otherwise be served as
-	// a complete-looking but truncated segment.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
-	if err != nil {
-		http.Error(w, "upstream read failed", http.StatusBadGateway)
-		return
-	}
-	if int64(len(body)) > maxBodyBytes {
-		http.Error(w, "upstream response too large", http.StatusBadGateway)
-		return
-	}
+	return req, nil
+}
 
-	// Serve through ServeContent so a player can seek: it handles Range,
-	// 206/Content-Range and 416 for us. The range must be applied to the bytes
-	// the client actually sees — stripPNG removes a wrapper and so shifts every
-	// offset, which is why the client's Range is never forwarded upstream.
-	payload := stripPNG(body)
-	contentType := "video/mp2t"
-	if isPlaylist(body) {
-		payload = p.rewritePlaylist(body, upstream)
-		contentType = "application/vnd.apple.mpegurl"
+// io.ReadAll over a LimitReader stops at the limit with a nil error, which would pass for a complete body.
+func readBody(body io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(body, maxBodyBytes+1))
+	if err != nil {
+		return nil, err
 	}
-	w.Header().Set("Content-Type", contentType)
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(payload))
+	if int64(len(b)) > maxBodyBytes {
+		return nil, errTooLarge
+	}
+	return b, nil
+}
+
+func servePlaylist(w http.ResponseWriter, r *http.Request, playlist []byte) {
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(playlist))
+}
+
+// serveSegment serves body without its wrapper through ServeContent so a player can seek: it handles
+// Range, 206/Content-Range and 416. The range must be applied to the bytes the client actually sees:
+// stripPNG shifts every offset, which is why the client's Range is never forwarded upstream.
+func serveSegment(w http.ResponseWriter, r *http.Request, body []byte) {
+	w.Header().Set("Content-Type", "video/mp2t")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(stripPNG(body)))
 }
 
 // isPlaylist reports whether body is an m3u8 playlist.
@@ -212,20 +261,28 @@ func pngPayload(chunks []byte) ([]byte, bool) {
 	return nil, false
 }
 
+type linkKind int
+
+const (
+	playlistLink linkKind = iota
+	segmentLink
+	partLink
+)
+
 // rewritePlaylist resolves every child URI relative to the playlist's own URL
-// and points it back at the proxy, so segments and sub-playlists are fetched
-// (and de-obfuscated) through this proxy too.
-func (p *Proxy) rewritePlaylist(body []byte, playlistURL string) []byte {
-	base, err := url.Parse(playlistURL)
-	if err != nil {
-		return body
-	}
-	resolve := func(ref string, proxied func(string) string) string {
-		u, err := url.Parse(strings.TrimSpace(ref))
+// and replaces it with what link returns for it. URIs that are not fetched
+// over HTTP, such as data: keys, stay as they are.
+func rewritePlaylist(body []byte, base *url.URL, link func(linkKind, string) string) []byte {
+	resolve := func(ref string, kind linkKind) string {
+		u, err := parseURL(strings.TrimSpace(ref))
 		if err != nil {
 			return ref
 		}
-		return proxied(base.ResolveReference(u).String())
+		u = base.ResolveReference(u)
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return ref
+		}
+		return link(kind, u.String())
 	}
 
 	var out strings.Builder
@@ -236,21 +293,35 @@ func (p *Proxy) rewritePlaylist(body []byte, playlistURL string) []byte {
 		case trimmed == "":
 			out.WriteString(line)
 		case strings.HasPrefix(trimmed, "#"):
+			kind := playlistLink
+			if strings.HasPrefix(trimmed, "#EXT-X-KEY") || strings.HasPrefix(trimmed, "#EXT-X-MAP") {
+				kind = partLink
+			}
 			// Rewrite any URI="..." attribute (keys, media, maps).
 			out.WriteString(uriAttrRe.ReplaceAllStringFunc(line, func(m string) string {
 				inner := uriAttrRe.FindStringSubmatch(m)[1]
-				return `URI="` + resolve(inner, p.PlaylistURL) + `"`
+				return `URI="` + resolve(inner, kind) + `"`
 			}))
 			if strings.HasPrefix(trimmed, "#EXT-X-STREAM-INF") {
 				nextIsVariant = true
 			}
 		case nextIsVariant:
-			out.WriteString(resolve(line, p.PlaylistURL))
+			out.WriteString(resolve(line, playlistLink))
 			nextIsVariant = false
 		default:
-			out.WriteString(resolve(line, p.segmentURL))
+			out.WriteString(resolve(line, segmentLink))
 		}
 		out.WriteByte('\n')
 	}
 	return []byte(out.String())
+}
+
+// parseURL is url.Parse, except that a % that starts no escape stands for itself, as it does in ffmpeg.
+func parseURL(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	var bad url.EscapeError
+	if errors.As(err, &bad) {
+		return url.Parse(strayPercentRe.ReplaceAllString(s, "%25$1"))
+	}
+	return u, err
 }
