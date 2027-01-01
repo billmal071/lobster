@@ -58,7 +58,8 @@ type unpublished struct {
 // The output file is replaced only by a finished download; a failed one
 // leaves it as it was. When the last attempt fails, the partial kept
 // between attempts is removed; a finished video that could not be renamed
-// over the output is left in its working file.
+// over the output is left in its working file. It returns safefile.ErrInUse,
+// changing nothing, while another download is writing the output.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -102,6 +103,12 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		}
 		fmt.Fprintf(os.Stderr, "Incomplete download detected, downloading again: %s\n", outputPath)
 	}
+
+	lock, err := safefile.LockOutput(outputPath)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Unlock()
 
 	if err := safefile.Discard(outputPath, workSuffixes...); err != nil {
 		return "", fmt.Errorf("removing the work files of an earlier download: %w", err)
