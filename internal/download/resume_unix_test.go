@@ -15,6 +15,7 @@ import (
 
 	"lobster/internal/media"
 	"lobster/internal/safefile"
+	"lobster/internal/safefile/devfdtest"
 )
 
 type realFFmpeg struct {
@@ -41,7 +42,7 @@ func requireFFmpeg(t *testing.T) realFFmpeg {
 	f := realFFmpeg{path: filepath.Join(dir, "ffmpeg"), log: filepath.Join(dir, "log")}
 	t.Setenv("LOGGED_FFMPEG", real)
 	t.Setenv("FFMPEG_LOG", f.log)
-	script := "#!/bin/sh\necho \"$*\" >> \"$FFMPEG_LOG\"\nexec \"$LOGGED_FFMPEG\" \"$@\"\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FFMPEG_LOG\"\nexec \"$LOGGED_FFMPEG\" \"$@\"\n"
 	if err := os.WriteFile(f.path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +51,15 @@ func requireFFmpeg(t *testing.T) realFFmpeg {
 
 func (f realFFmpeg) run(t *testing.T, args ...string) {
 	t.Helper()
+	f.runIn(t, "", args...)
+}
+
+func (f realFFmpeg) runIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
 	args = append([]string{"-v", "error", "-nostdin", "-y"}, args...)
-	if out, err := exec.Command(f.path, args...).CombinedOutput(); err != nil {
+	cmd := exec.Command(f.path, args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg %v: %v\n%s", args, err, out)
 	}
 }
@@ -63,12 +71,13 @@ func (f realFFmpeg) clip(t *testing.T, name string, gop int, extra ...string) st
 
 func (f realFFmpeg) clipOf(t *testing.T, name, video, audio string, gop int, extra ...string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
+	dir := t.TempDir()
 	args := []string{"-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio,
 		"-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-sc_threshold", "0",
 		"-g", strconv.Itoa(gop), "-keyint_min", strconv.Itoa(gop), "-c:a", "aac"}
-	f.run(t, append(append(args, extra...), path)...)
-	return path
+	// ffmpeg expands a % anywhere in the playlist path it is given when it names HLS segments.
+	f.runIn(t, dir, append(append(args, extra...), name)...)
+	return filepath.Join(dir, name)
 }
 
 // countRuns returns how many logged ffmpeg runs contain text.
@@ -334,6 +343,7 @@ func TestDownloadDoesNotResumeWithAnFFmpegThatCannotDropPackets(t *testing.T) {
 }
 
 func TestDownloadResumeRefusesAJoinedStageSwappedWhileFFmpegRan(t *testing.T) {
+	devfdtest.Require(t)
 	installFakeTools(t)
 	failFirstAttempt(t)
 	dir := t.TempDir()

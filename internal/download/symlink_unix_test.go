@@ -235,6 +235,8 @@ func writePartial(t *testing.T, dir string) string {
 
 // failFirstAttempt makes the first ffmpeg run fail and leave a part whose
 // duration can be read, so the next attempt of the same run resumes from it.
+func concatQuoted(path string) string { return strings.ReplaceAll(path, `'`, `'\''`) }
+
 func failFirstAttempt(t *testing.T) {
 	t.Helper()
 	t.Setenv("FAKE_FAIL_ONCE", filepath.Join(t.TempDir(), "failed"))
@@ -430,7 +432,7 @@ func TestDownloadResumeJoinsThePartAnEarlierAttemptKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(listed), "file '"+out+".dpart'\n") {
+	if !strings.HasPrefix(string(listed), "file '"+concatQuoted(out)+".dpart'\n") {
 		t.Fatalf("concat list = %q, want the kept part first", listed)
 	}
 	assertOnly(t, dir, "Film.mkv")
@@ -727,7 +729,7 @@ func TestDownloadResumesFromThePartAFailedAttemptKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(listed), "file '"+out+".dpart'\n") {
+	if !strings.HasPrefix(string(listed), "file '"+concatQuoted(out)+".dpart'\n") {
 		t.Fatalf("concat list = %q, want the kept .part first", listed)
 	}
 	assertOnly(t, dir, "Film.mkv")
@@ -1521,7 +1523,7 @@ func TestDownloadResumesATitleWithAnApostrophe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quoted := filepath.Join(dir, `Schindler'\''s List.mkv`)
+	quoted := filepath.Join(concatQuoted(dir), `Schindler'\''s List.mkv`)
 	if want := "file '" + quoted + ".dpart'\nduration 2.000000\nfile '" + quoted + ".rest.dpart'\n"; string(listed) != want {
 		t.Fatalf("concat list = %q, want %q", listed, want)
 	}
