@@ -500,19 +500,25 @@ func TestResetSegmentsTouchesOnlyItsDownload(t *testing.T) {
 		if err := s.InsertSegments(id, []Segment{{Idx: 0, URL: "a"}, {Idx: 1, URL: "b"}}); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.UpdateProgress(id, 0, 1); err != nil {
+			t.Fatal(err)
+		}
 		ids = append(ids, id)
 	}
 	if err := s.ResetSegments(ids[0], "src"); err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []struct {
-		total  int
-		source string
-	}{{0, "src"}, {2, ""}} {
+		total, done int
+		source      string
+	}{{0, 0, "src"}, {2, 1, ""}} {
 		total, _, err := s.CountSegments(ids[i])
 		source, srcErr := s.SegmentsSource(ids[i])
 		if err != nil || srcErr != nil || total != want.total || source != want.source {
 			t.Errorf("download %d: %d segments (%v), source %q (%v); want %+v", i, total, err, source, srcErr, want)
+		}
+		if d, err := s.GetDownload(ids[i]); err != nil || d.TotalSegments != want.total || d.DoneSegments != want.done {
+			t.Errorf("download %d: %+v (%v), want progress %d of %d", i, d, err, want.done, want.total)
 		}
 	}
 }

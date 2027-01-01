@@ -450,7 +450,7 @@ func (s *Store) GetSegments(downloadID int) ([]Segment, error) {
 	return result, rows.Err()
 }
 
-// ResetSegments removes every segment recorded for a download and records the source its next ones come from.
+// ResetSegments removes every segment recorded for a download, with its segment progress, and records the source its next ones come from.
 func (s *Store) ResetSegments(downloadID int, source string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -460,7 +460,7 @@ func (s *Store) ResetSegments(downloadID int, source string) error {
 	if _, err := tx.Exec(`DELETE FROM segments WHERE download_id = ?`, downloadID); err != nil {
 		return fmt.Errorf("deleting segments: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE downloads SET segments_source = ? WHERE id = ?`, source, downloadID); err != nil {
+	if _, err := tx.Exec(`UPDATE downloads SET segments_source = ?, total_segments = 0, done_segments = 0 WHERE id = ?`, source, downloadID); err != nil {
 		return fmt.Errorf("recording segments source: %w", err)
 	}
 	return tx.Commit()

@@ -98,7 +98,13 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 			return err
 		}
 		source := streamURL + "\n" + variant
-		if len(existingSegs) > 0 && canReuse(existingSegs, segmentURLs, recordedSource == source) {
+		reuse := len(existingSegs) > 0 && canReuse(existingSegs, segmentURLs, recordedSource == source)
+		if reuse {
+			if reuse, err = e.savedSegmentMatches(ctx, partsDir, existingSegs, segmentURLs, hdr); err != nil {
+				return fmt.Errorf("checking saved segments: %w", err)
+			}
+		}
+		if reuse {
 			completedSet = make(map[int]bool)
 			for _, seg := range existingSegs {
 				if seg.Completed {
@@ -299,6 +305,55 @@ func canReuse(recorded []store.Segment, segmentURLs []string, sameSource bool) b
 		}
 	}
 	return true
+}
+
+// savedSegmentMatches fetches the last completed segment whose URL changed and reports whether it still has the bytes saved in partsDir. Without such a segment it reports true and fetches nothing.
+func (e *HLSEngine) savedSegmentMatches(ctx context.Context, partsDir string, recorded []store.Segment, segmentURLs []string, hdr Headers) (bool, error) {
+	for i := len(recorded) - 1; i >= 0; i-- {
+		if !recorded[i].Completed || recorded[i].URL == segmentURLs[i] {
+			continue
+		}
+		fresh := filepath.Join(partsDir, "check.ts")
+		defer os.Remove(fresh)
+		if err := e.downloadSegment(ctx, segmentURLs[i], fresh, hdr); err != nil {
+			return false, err
+		}
+		same, err := sameContent(fresh, filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", i)))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return same, err
+	}
+	return true, nil
+}
+
+func sameContent(a, b string) (bool, error) {
+	fa, err := safefile.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer fa.Close()
+	fb, err := safefile.Open(b)
+	if err != nil {
+		return false, err
+	}
+	defer fb.Close()
+	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, errA := io.ReadFull(fa, bufA)
+		m, errB := io.ReadFull(fb, bufB)
+		for _, err := range []error{errA, errB} {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return false, err
+			}
+		}
+		if !bytes.Equal(bufA[:n], bufB[:m]) {
+			return false, nil
+		}
+		if errA != nil {
+			return true, nil
+		}
+	}
 }
 
 func urlPath(raw string) string {

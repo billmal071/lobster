@@ -621,14 +621,14 @@ func TestHLSDownloadRefusesAnEncryptedPlaylist(t *testing.T) {
 					"/master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmedia\n",
 					"/media":  tc.body, "/s0.ts": "seg0", "/s1.ts": "seg1",
 				})
-				err, got := downloadHLSFrom(t, srv, entry)
+				got, exists, err := downloadHLSFrom(t, srv, entry)
 				if tc.want == clear {
 					if err != nil || got != "seg0seg1" {
 						t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
 					}
 					return
 				}
-				if err == nil || got != "" || !strings.Contains(err.Error(), "encrypt") {
+				if err == nil || exists || !strings.Contains(err.Error(), "encrypt") {
 					t.Fatalf("err = %v, output = %q; want an encryption refusal and no file", err, got)
 				}
 				if suggests := strings.Contains(err.Error(), "play it") && strings.Contains(err.Error(), "-d"); suggests != (tc.want == useFFmpeg) {
@@ -639,18 +639,18 @@ func TestHLSDownloadRefusesAnEncryptedPlaylist(t *testing.T) {
 	}
 }
 
-func downloadHLSFrom(t *testing.T, srv *httptest.Server, path string) (error, string) {
+func downloadHLSFrom(t *testing.T, srv *httptest.Server, path string) (output string, exists bool, err error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	out := filepath.Join(t.TempDir(), "o.mkv")
 	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
-	err := e.Download(ctx, srv.URL+path, out, Headers{}, nil)
+	err = e.Download(ctx, srv.URL+path, out, Headers{}, nil)
 	got, readErr := os.ReadFile(out)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		t.Fatal(readErr)
 	}
-	return err, string(got)
+	return string(got), readErr == nil, err
 }
 
 func TestHLSDownloadRefusesAPlaylistItCannotAssemble(t *testing.T) {
@@ -681,14 +681,14 @@ func TestHLSDownloadRefusesAPlaylistItCannotAssemble(t *testing.T) {
 					"/media":  tc.body, "/s0.ts": "seg0", "/s1.ts": "seg1",
 					"/<html>": "x", "/</html>": "x", "/html%3E": "x",
 				})
-				err, got := downloadHLSFrom(t, srv, entry)
+				got, exists, err := downloadHLSFrom(t, srv, entry)
 				if tc.refusal == "" {
 					if err != nil || !strings.HasPrefix(got, "seg0seg1") {
 						t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
 					}
 					return
 				}
-				if err == nil || got != "" || !strings.Contains(err.Error(), tc.refusal) {
+				if err == nil || exists || !strings.Contains(err.Error(), tc.refusal) {
 					t.Fatalf("err = %v, output = %q; want a refusal with %q and no file", err, got, tc.refusal)
 				}
 			})
@@ -706,14 +706,14 @@ func TestHLSDownloadRefusesAPlaylistOverTheSizeLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := head + strings.Repeat("x", tc.size-len(head)-len(tail)) + tail
 			srv := servePaths(t, map[string]string{"/media": body, "/s0.ts": "seg0", "/s1.ts": "seg1"})
-			err, got := downloadHLSFrom(t, srv, "/media")
+			got, exists, err := downloadHLSFrom(t, srv, "/media")
 			if tc.ok {
 				if err != nil || got != "seg0seg1" {
 					t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
 				}
 				return
 			}
-			if err == nil || got != "" || !strings.Contains(err.Error(), "larger than") {
+			if err == nil || exists || !strings.Contains(err.Error(), "larger than") {
 				t.Fatalf("err = %v, output = %q; want a size refusal and no file", err, got)
 			}
 		})
@@ -735,14 +735,14 @@ func TestHLSDownloadBoundsNestedMasterPlaylists(t *testing.T) {
 		ok   bool
 	}{{"/self", false}, {"/a", false}, {fmt.Sprintf("/m%d", maxMasterDepth), true}, {fmt.Sprintf("/m%d", maxMasterDepth+1), false}} {
 		t.Run(tc.path, func(t *testing.T) {
-			err, got := downloadHLSFrom(t, srv, tc.path)
+			got, exists, err := downloadHLSFrom(t, srv, tc.path)
 			if tc.ok {
 				if err != nil || got != "seg0" {
 					t.Fatalf("err = %v, output = %q; want seg0", err, got)
 				}
 				return
 			}
-			if err == nil || got != "" || !strings.Contains(err.Error(), "nested") {
+			if err == nil || exists || !strings.Contains(err.Error(), "nested") {
 				t.Fatalf("err = %v, output = %q; want a nesting refusal and no file", err, got)
 			}
 		})
@@ -899,43 +899,44 @@ func TestHLSResumeNeverJoinsTwoVariants(t *testing.T) {
 		secondURL     string
 		want          string
 		keeps         bool
+		fetches       int
 	}{
 		{
 			name:   "nothing changed",
 			first:  map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0"},
 			second: map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0", "/1.ts": "A1"},
-			want:   "A0A1", keeps: true,
+			want:   "A0A1", keeps: true, fetches: 1,
 		},
 		{
 			name:   "new token on the variant and its segments",
 			first:  map[string]string{"/m": master(hi, "v?t=1"), "/v?t=1": media("0.ts?t=1", "1.ts?t=1"), "/0.ts?t=1": "A0"},
 			second: map[string]string{"/m": master(hi, "v?t=2"), "/v?t=2": media("0.ts?t=2", "1.ts?t=2"), "/0.ts?t=2": "A0", "/1.ts?t=2": "A1"},
-			want:   "A0A1", keeps: true,
+			want:   "A0A1", keeps: true, fetches: 2,
 		},
 		{
 			name:   "new token on segments that share a path",
 			first:  map[string]string{"/m": master(hi, "v"), "/v": media("ts?u=0&t=1", "ts?u=1&t=1"), "/ts?u=0&t=1": "A0"},
 			second: map[string]string{"/m": master(hi, "v"), "/v": media("ts?u=0&t=2", "ts?u=1&t=2"), "/ts?u=0&t=2": "A0", "/ts?u=1&t=2": "A1"},
-			want:   "A0A1", keeps: true,
+			want:   "A0A1", keeps: true, fetches: 2,
 		},
 		{
 			name:   "segments moved to another host",
 			first:  map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0"},
 			second: map[string]string{"/m": master(hi, "v"), "/v": media("OTHER/0.ts", "OTHER/1.ts"), "/0.ts": "A0", "/1.ts": "A1"},
-			want:   "A0A1", keeps: true,
+			want:   "A0A1", keeps: true, fetches: 2,
 		},
 		{
 			name:   "media playlist without a master, new token",
 			first:  map[string]string{"/m": media("0.ts?t=1", "1.ts?t=1"), "/0.ts?t=1": "A0"},
 			second: map[string]string{"/m": media("0.ts?t=2", "1.ts?t=2"), "/0.ts?t=2": "A0", "/1.ts?t=2": "A1"},
-			want:   "A0A1", keeps: true,
+			want:   "A0A1", keeps: true, fetches: 2,
 		},
 		{
 			name:  "a higher variant that differs only in the query",
 			first: map[string]string{"/m": master(lo, "v?u=lo"), "/v?u=lo": media("ts?u=lo0", "ts?u=lo1"), "/ts?u=lo0": "L0"},
 			second: map[string]string{"/m": master(hi, "v?u=hi", lo, "v?u=lo"), "/v?u=hi": media("ts?u=hi0", "ts?u=hi1"),
 				"/ts?u=hi0": "H0", "/ts?u=hi1": "H1"},
-			want: "H0H1",
+			want: "H0H1", fetches: 2,
 		},
 		{
 			name: "two variants told apart by nothing but the query, now in another order",
@@ -943,33 +944,47 @@ func TestHLSResumeNeverJoinsTwoVariants(t *testing.T) {
 				"/ts?u=lo0": "L0"},
 			second: map[string]string{"/m": master(same, "v?u=lo", same, "v?u=hi"), "/v?u=hi": media("ts?u=hi0", "ts?u=hi1"),
 				"/ts?u=hi0": "H0", "/ts?u=hi1": "H1"},
-			want: "H0H1",
+			want: "H0H1", fetches: 2,
 		},
 		{
 			name:  "a higher variant on another host",
 			first: map[string]string{"/m": master(lo, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "L0"},
 			second: map[string]string{"/m": master(hi, "OTHER/v"), "/v": media("0.ts?hi", "1.ts?hi"),
 				"/0.ts?hi": "H0", "/1.ts?hi": "H1"},
-			want: "H0H1",
+			want: "H0H1", fetches: 2,
 		},
 		{
 			name:      "another stream with the same paths",
 			first:     map[string]string{"/m": master(hi, "v"), "/v": media("ts?u=a0", "ts?u=a1"), "/ts?u=a0": "A0"},
 			second:    map[string]string{"/m?id=2": master(hi, "v"), "/v": media("ts?u=b0", "ts?u=b1"), "/ts?u=b0": "B0", "/ts?u=b1": "B1"},
 			secondURL: "/m?id=2",
-			want:      "B0B1",
+			want:      "B0B1", fetches: 2,
+		},
+		{
+			name:  "another variant at the same path with the same attributes",
+			first: map[string]string{"/m": master(hi, "v?u=A"), "/v?u=A": media("0.ts?u=A", "1.ts?u=A"), "/0.ts?u=A": "A0"},
+			second: map[string]string{"/m": master(hi, "v?u=B"), "/v?u=B": media("0.ts?u=B", "1.ts?u=B"),
+				"/0.ts?u=B": "B0", "/1.ts?u=B": "B1"},
+			want: "B0B1", fetches: 3,
+		},
+		{
+			name:  "another variant whose first segment starts the same but is longer",
+			first: map[string]string{"/m": master(hi, "v?u=A"), "/v?u=A": media("0.ts?u=A", "1.ts?u=A"), "/0.ts?u=A": "A0"},
+			second: map[string]string{"/m": master(hi, "v?u=B"), "/v?u=B": media("0.ts?u=B", "1.ts?u=B"),
+				"/0.ts?u=B": "A0B", "/1.ts?u=B": "B1"},
+			want: "A0BB1", fetches: 3,
 		},
 		{
 			name:   "other segment paths",
 			first:  map[string]string{"/m": master(hi, "v"), "/v": media("0.ts", "1.ts"), "/0.ts": "A0"},
 			second: map[string]string{"/m": master(hi, "v"), "/v": media("x0.ts", "x1.ts"), "/x0.ts": "X0", "/x1.ts": "X1"},
-			want:   "X0X1",
+			want:   "X0X1", fetches: 2,
 		},
 		{
 			name:   "fewer segments",
 			first:  map[string]string{"/m": master(hi, "v"), "/v": media("ts?0", "ts?1", "ts?2"), "/ts?0": "A0"},
 			second: map[string]string{"/m": master(hi, "v"), "/v": media("ts?x", "ts?y"), "/ts?x": "X", "/ts?y": "Y"},
-			want:   "XY",
+			want:   "XY", fetches: 2,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -996,8 +1011,13 @@ func TestHLSResumeNeverJoinsTwoVariants(t *testing.T) {
 			if tc.secondURL == "" {
 				tc.secondURL = "/m"
 			}
-			var last int64
-			err := e.ResumeWithID(context.Background(), id, srv.URL+tc.secondURL, out, Headers{}, func(done, _ int64) { last = done })
+			var first, last int64
+			err := e.ResumeWithID(context.Background(), id, srv.URL+tc.secondURL, out, Headers{}, func(done, _ int64) {
+				if first == 0 {
+					first = done
+				}
+				last = done
+			})
 			got, _ := os.ReadFile(out)
 			if err != nil || string(got) != tc.want || last != 2 {
 				t.Fatalf("err = %v, output = %q, progress %d; want %q and 2", err, got, last, tc.want)
@@ -1013,8 +1033,90 @@ func TestHLSResumeNeverJoinsTwoVariants(t *testing.T) {
 					segmentFetches += n
 				}
 			}
-			if kept := segmentFetches == 1; kept != tc.keeps {
-				t.Fatalf("the second run fetched %d segments; kept segment 0: %v, want %v", segmentFetches, kept, tc.keeps)
+			if kept := first == 2; kept != tc.keeps || segmentFetches != tc.fetches {
+				t.Fatalf("kept segment 0: %v with %d segment requests, want %v with %d", kept, segmentFetches, tc.keeps, tc.fetches)
+			}
+		})
+	}
+}
+
+func TestHLSResumeChecksASavedSegmentWhenURLsChanged(t *testing.T) {
+	playlist := func(token string) string {
+		return fmt.Sprintf("#EXTM3U\n#EXTINF:5,\n0.ts?%[1]s\n#EXTINF:5,\n1.ts?%[1]s\n#EXTINF:5,\n2.ts?%[1]s\n", token)
+	}
+	first := map[string]string{"/m": playlist("a"), "/0.ts?a": "intro,", "/1.ts?a": "A1,"}
+	for _, tc := range []struct {
+		name     string
+		second   map[string]string
+		lose     bool
+		want     string
+		wantDone int
+	}{
+		{"only the shared intro is equal", map[string]string{"/m": playlist("b"), "/0.ts?b": "intro,", "/1.ts?b": "B1,", "/2.ts?b": "B2"}, false, "intro,B1,B2", 3},
+		{"the saved file is gone", map[string]string{"/m": playlist("b"), "/0.ts?b": "intro,", "/1.ts?b": "A1,", "/2.ts?b": "A2"}, true, "intro,A1,A2", 3},
+		{"the check cannot be fetched", map[string]string{"/m": playlist("b"), "/0.ts?b": "intro,", "/2.ts?b": "A2"}, false, "", 2},
+		{"a later segment fails after the check", map[string]string{"/m": playlist("b"), "/0.ts?b": "intro,", "/1.ts?b": "A1,"}, false, "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &playlistServer{}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			s, id := storeWithDownload(t)
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			e := &HLSEngine{Client: srv.Client(), Store: s, RetryDelay: time.Millisecond, MaxRetries: 1, SegmentWorkers: 1}
+			h.serve(first)
+			if err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil); err == nil {
+				t.Fatal("the first run completed, want it to stop after segment 1")
+			}
+			if tc.lose {
+				if err := os.Remove(filepath.Join(out+".parts", "seg_00001.ts")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.serve(tc.second)
+			err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil)
+			got, readErr := os.ReadFile(out)
+			if tc.want == "" {
+				if err == nil || !os.IsNotExist(readErr) {
+					t.Fatalf("err = %v, output = %q (%v); want a failure and no file", err, got, readErr)
+				}
+				if _, err := os.Stat(filepath.Join(out+".parts", "check.ts")); !os.IsNotExist(err) {
+					t.Fatalf("check.ts left in the parts directory (%v)", err)
+				}
+			} else if err != nil || string(got) != tc.want {
+				t.Fatalf("err = %v, output = %q; want %q", err, got, tc.want)
+			}
+			if _, done, err := s.CountSegments(id); err != nil || done != tc.wantDone {
+				t.Fatalf("segments done = %d (%v), want %d", done, err, tc.wantDone)
+			}
+		})
+	}
+}
+
+func TestSameContentComparesWholeFiles(t *testing.T) {
+	chunk := strings.Repeat("x", 64<<10)
+	for _, tc := range []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"both empty", "", "", true},
+		{"one empty", "", "x", false},
+		{"exactly one chunk", chunk, chunk, true},
+		{"longer than one chunk", chunk + "a", chunk + "a", true},
+		{"differs after the first chunk", chunk + "a", chunk + "b", false},
+		{"first one is longer", chunk + "a", chunk, false},
+		{"second one is longer", chunk, chunk + "a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+			for name, body := range map[string]string{a: tc.a, b: tc.b} {
+				if err := os.WriteFile(name, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := sameContent(a, b); err != nil || got != tc.want {
+				t.Fatalf("sameContent = %v, %v; want %v", got, err, tc.want)
 			}
 		})
 	}
