@@ -392,7 +392,9 @@ func TestLockCoversOnlyOtherNamesOfItsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Unlock()
+	defer mustLock(t, filepath.Join(dir, "running.mkv")).Unlock()
 	for dest, want := range map[string]bool{
+		filepath.Join(dir, "running.mkv"):       false,
 		out:                                     true,
 		dir + "/./video.mkv":                    true,
 		filepath.Join(dir, "other.mkv"):         false,
