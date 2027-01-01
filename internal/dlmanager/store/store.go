@@ -448,6 +448,14 @@ func (s *Store) GetSegments(downloadID int) ([]Segment, error) {
 	return result, rows.Err()
 }
 
+// DeleteSegments removes every segment recorded for a download.
+func (s *Store) DeleteSegments(downloadID int) error {
+	if _, err := s.db.Exec(`DELETE FROM segments WHERE download_id = ?`, downloadID); err != nil {
+		return fmt.Errorf("deleting segments: %w", err)
+	}
+	return nil
+}
+
 // MarkSegmentDone marks a specific segment as completed.
 func (s *Store) MarkSegmentDone(downloadID, idx int) error {
 	_, err := s.db.Exec(`

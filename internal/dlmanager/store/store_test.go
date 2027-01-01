@@ -484,3 +484,30 @@ func TestUpdateStreamInfoPersistsOrigin(t *testing.T) {
 		t.Errorf("ClaimNextQueued = %+v, %v; want the stored origin", claimed, err)
 	}
 }
+
+func TestDeleteSegmentsLeavesOtherDownloadsAlone(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var ids []int
+	for range 2 {
+		id, err := s.InsertDownload(&Download{Title: "T", MediaTitle: "T", MediaType: "movie", Status: "paused"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InsertSegments(id, []Segment{{Idx: 0, URL: "a"}, {Idx: 1, URL: "b"}}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := s.DeleteSegments(ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{0, 2} {
+		if total, _, err := s.CountSegments(ids[i]); err != nil || total != want {
+			t.Errorf("download %d has %d segments (%v), want %d", i, total, err, want)
+		}
+	}
+}

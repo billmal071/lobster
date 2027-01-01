@@ -520,7 +520,7 @@ func TestHLSDownloadRefusesAMasterWhoseAudioIsASeparateRendition(t *testing.T) {
 		muxed    = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Original",DEFAULT=YES` + "\n"
 		subs     = `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="a",NAME="English",URI="subs.m3u8"` + "\n"
 		withA    = `#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO="a"` + "\nvideo.m3u8\n"
-		plain    = "#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n"
+		plain    = "#EXT-X-STREAM-INF:BANDWIDTH=3\nvideo.m3u8\n"
 	)
 	for _, tc := range []struct {
 		name, master string
@@ -556,6 +556,239 @@ func TestHLSDownloadRefusesAMasterWhoseAudioIsASeparateRendition(t *testing.T) {
 			}
 			if err != nil || statErr != nil {
 				t.Fatalf("err = %v, output stat = %v; want a completed download", err, statErr)
+			}
+		})
+	}
+}
+
+func servePaths(t *testing.T, bodies map[string]string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestHLSDownloadRefusesAnEncryptedPlaylist(t *testing.T) {
+	const aes = `#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x0` + "\n"
+	const none = "#EXT-X-KEY:METHOD=NONE\n"
+	const s0, s1 = "#EXTINF:5,\ns0.ts\n", "#EXTINF:5,\ns1.ts\n"
+	for _, tc := range []struct {
+		name, body string
+		refuse     bool
+	}{
+		{"AES-128", "#EXTM3U\n" + aes + s0 + s1, true},
+		{"SAMPLE-AES", "#EXTM3U\n" + `#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://k"` + "\n" + s0 + s1, true},
+		{"METHOD not first", "#EXTM3U\n" + `#EXT-X-KEY:URI="k?METHOD=NONE",METHOD=AES-128` + "\n" + s0 + s1, true},
+		{"CRLF line endings", strings.ReplaceAll("#EXTM3U\n"+aes+s0+s1, "\n", "\r\n"), true},
+		{"key tag right after a BOM", "\ufeff" + aes + s0 + s1, true},
+		{"clear lead then encrypted", "#EXTM3U\n" + none + s0 + aes + s1, true},
+		{"encrypted then clear", "#EXTM3U\n" + aes + s0 + none + s1, true},
+		{"no METHOD", "#EXTM3U\n" + `#EXT-X-KEY:URI="key.bin"` + "\n" + s0 + s1, true},
+		{"empty key tag", "#EXTM3U\n#EXT-X-KEY:\n" + s0 + s1, true},
+		{"key line over 64 KiB", "#EXTM3U\n" + s0 + `#EXT-X-KEY:METHOD=AES-128,URI="data:,` + strings.Repeat("A", 70_000) + "\"\n" + s1, true},
+		{"METHOD=NONE", "#EXTM3U\n" + none + s0 + s1, false},
+		{"METHOD=NONE with CRLF", strings.ReplaceAll("#EXTM3U\n"+none+s0+s1, "\n", "\r\n"), false},
+		{"METHOD=NONE twice", "#EXTM3U\n" + none + s0 + none + s1, false},
+		{"another tag that starts the same", "#EXTM3U\n#EXT-X-KEYFRAMES:METHOD=AES-128\n" + s0 + s1, false},
+	} {
+		for _, entry := range []string{"/media", "/master"} {
+			t.Run(tc.name+entry, func(t *testing.T) {
+				srv := servePaths(t, map[string]string{
+					"/master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmedia\n",
+					"/media":  tc.body, "/s0.ts": "seg0", "/s1.ts": "seg1",
+				})
+				out := filepath.Join(t.TempDir(), "o.mkv")
+				e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+				err := e.Download(context.Background(), srv.URL+entry, out, Headers{}, nil)
+				got, readErr := os.ReadFile(out)
+				if tc.refuse {
+					if err == nil || !strings.Contains(err.Error(), "encrypted") || !strings.Contains(err.Error(), "play it") ||
+						!strings.Contains(err.Error(), "-d") || !os.IsNotExist(readErr) {
+						t.Fatalf("err = %v, output = %q (%v); want an encryption refusal naming play and -d, and no file", err, got, readErr)
+					}
+					return
+				}
+				if err != nil || string(got) != "seg0seg1" {
+					t.Fatalf("err = %v, output = %q; want seg0seg1", err, got)
+				}
+			})
+		}
+	}
+}
+
+func TestHLSDownloadPicksTheVariantWithTheHighestBandwidth(t *testing.T) {
+	variant := func(attrs, name string) string { return "#EXT-X-STREAM-INF:" + attrs + "\n" + name + "\n" }
+	for _, tc := range []struct{ name, master, want string }{
+		{"highest first", variant("BANDWIDTH=2800000", "a") + variant("BANDWIDTH=800000", "b"), "a"},
+		{"highest in the middle", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=3", "b") + variant("BANDWIDTH=2", "c"), "b"},
+		{"highest last", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=3", "b"), "b"},
+		{"compared as numbers", variant("BANDWIDTH=1000000", "a") + variant("BANDWIDTH=900000", "b"), "a"},
+		{"AVERAGE-BANDWIDTH is not BANDWIDTH", variant("AVERAGE-BANDWIDTH=1,BANDWIDTH=9", "a") + variant("AVERAGE-BANDWIDTH=99,BANDWIDTH=2", "b"), "a"},
+		{"BANDWIDTH inside a quoted value", variant("BANDWIDTH=5", "a") + variant(`BANDWIDTH=2,NAME="x,BANDWIDTH=9"`, "b"), "a"},
+		{"equal keeps the last", variant("BANDWIDTH=5", "a") + variant("BANDWIDTH=5", "b"), "b"},
+		{"none advertised keeps the last", variant("RESOLUTION=1x1", "a") + variant("RESOLUTION=2x2", "b"), "b"},
+		{"missing ranks below any", variant("BANDWIDTH=1", "a") + variant("RESOLUTION=2x2", "b"), "a"},
+		{"malformed ranks below any", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=9x", "b"), "a"},
+		{"negative ranks below any", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=-9", "b"), "a"},
+		{"overflow ranks below any", variant("BANDWIDTH=1", "a") + variant("BANDWIDTH=99999999999999999999999", "b"), "a"},
+		{"comment and blank line before the URI", "#EXT-X-STREAM-INF:BANDWIDTH=9\n\n# 1080p\na\n" + variant("BANDWIDTH=2", "b"), "a"},
+		{"tag without a URI", "#EXT-X-STREAM-INF:BANDWIDTH=9\n" + variant("BANDWIDTH=2", "a") + variant("BANDWIDTH=1", "b"), "a"},
+		{"URI without a tag", variant("BANDWIDTH=2", "a") + "b\n", "a"},
+		{"I-frame playlist", variant("BANDWIDTH=2", "a") + `#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=9,URI="b"` + "\n", "a"},
+		{"CRLF line endings", strings.ReplaceAll(variant("BANDWIDTH=9", "a")+variant("BANDWIDTH=2", "b"), "\n", "\r\n"), "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies := map[string]string{"/master": "#EXTM3U\n" + tc.master}
+			for _, v := range []string{"a", "b", "c"} {
+				bodies["/"+v] = "#EXTM3U\n#EXTINF:5,\n" + v + ".ts\n"
+				bodies["/"+v+".ts"] = v
+			}
+			srv := servePaths(t, bodies)
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond, MaxRetries: 1}
+			err := e.Download(context.Background(), srv.URL+"/master", out, Headers{}, nil)
+			got, _ := os.ReadFile(out)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("err = %v, downloaded variant %q, want %q", err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHLSDownloadChecksSeparateAudioOnTheVariantItPicks(t *testing.T) {
+	const media = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",URI="audio"` + "\n"
+	srv := servePaths(t, map[string]string{
+		"/master": "#EXTM3U\n" + media + `#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO="a"` + "\nv\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv\n",
+		"/v":      "#EXTM3U\n#EXTINF:5,\ns.ts\n", "/s.ts": "video",
+	})
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	err := e.Download(context.Background(), srv.URL+"/master", out, Headers{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "separate audio") {
+		t.Fatalf("err = %v, want a separate-audio refusal", err)
+	}
+}
+
+func TestHLSDownloadFailsOnAMasterWithoutAUsableVariant(t *testing.T) {
+	srv := servePaths(t, map[string]string{"/master": "#EXTM3U\ns.ts\n#EXT-X-STREAM-INF:BANDWIDTH=9\n", "/s.ts": "x"})
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	err := e.Download(context.Background(), srv.URL+"/master", out, Headers{}, nil)
+	if _, statErr := os.Stat(out); err == nil || !os.IsNotExist(statErr) {
+		t.Fatalf("err = %v, output stat = %v; want a failure and no file", err, statErr)
+	}
+}
+
+func TestHLSDownloadFailsWhenAPlaylistStatusIsNot2xx(t *testing.T) {
+	const media = "#EXTM3U\n#EXTINF:5,\nseg.ts\n"
+	for _, tc := range []struct {
+		name           string
+		master, status int
+		body           string
+		fail           bool
+	}{
+		{"media 200", 200, 200, media, false},
+		{"media 203", 200, 203, media, false},
+		{"media 300", 200, 300, media, true},
+		{"media 403", 200, 403, media, true},
+		{"media 404 with an HTML page", 200, 404, "<html>\n<h1>Not found</h1>\n</html>\n", true},
+		{"media 503", 200, 503, media, true},
+		{"master 403", 403, 200, media, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/master":
+					w.WriteHeader(tc.master)
+					fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmedia\n")
+				case "/media":
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				default:
+					fmt.Fprint(w, "seg")
+				}
+			}))
+			defer srv.Close()
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+			err := e.Download(context.Background(), srv.URL+"/master", out, Headers{}, nil)
+			_, statErr := os.Stat(out)
+			if !tc.fail {
+				if err != nil || statErr != nil {
+					t.Fatalf("err = %v, output stat = %v; want a completed download", err, statErr)
+				}
+				return
+			}
+			want := fmt.Sprintf("playlist status %d", max(tc.master, tc.status))
+			if err == nil || !strings.Contains(err.Error(), want) || !os.IsNotExist(statErr) {
+				t.Fatalf("err = %v, output stat = %v; want %q and no file", err, statErr, want)
+			}
+		})
+	}
+}
+
+func TestHLSResumeKeepsOnlySegmentsOfTheSamePlaylist(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded []string
+		want     string
+	}{
+		{"same playlist", []string{"/hi/0.ts", "/hi/1.ts"}, "saved,hi1"},
+		{"same playlist with a new token", []string{"/hi/0.ts?token=old", "/hi/1.ts?token=old"}, "saved,hi1"},
+		{"another variant", []string{"/lo/0.ts", "/lo/1.ts"}, "hi0,hi1"},
+		{"another variant with more segments", []string{"/hi/0.ts", "/hi/1.ts", "/hi/2.ts"}, "hi0,hi1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := servePaths(t, map[string]string{
+				"/master":  "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhi/p\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlo/p\n",
+				"/hi/p":    "#EXTM3U\n#EXTINF:5,\n0.ts\n#EXTINF:5,\n1.ts\n",
+				"/lo/p":    "#EXTM3U\n#EXTINF:5,\n0.ts\n#EXTINF:5,\n1.ts\n",
+				"/hi/0.ts": "hi0,", "/hi/1.ts": "hi1", "/lo/0.ts": "lo0,", "/lo/1.ts": "lo1",
+			})
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			s, err := store.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			id, err := s.InsertDownload(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", OutputPath: out, StreamType: "hls", Status: "downloading"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var segs []store.Segment
+			for i, p := range tc.recorded {
+				segs = append(segs, store.Segment{Idx: i, URL: srv.URL + p})
+			}
+			if err := s.InsertSegments(id, segs); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MarkSegmentDone(id, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(out+".parts", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(out+".parts", "seg_00000.ts"), []byte("saved,"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			var last int64
+			e := &HLSEngine{Client: srv.Client(), Store: s, RetryDelay: time.Millisecond, SegmentWorkers: 1}
+			err = e.ResumeWithID(context.Background(), id, srv.URL+"/master", out, Headers{}, func(done, _ int64) { last = done })
+			got, _ := os.ReadFile(out)
+			if err != nil || string(got) != tc.want || last != 2 {
+				t.Fatalf("err = %v, output = %q, progress %d; want %q and 2", err, got, last, tc.want)
+			}
+			total, done, err := s.CountSegments(id)
+			if err != nil || total != 2 || done != 2 {
+				t.Fatalf("recorded segments = %d of %d done (%v), want 2 of 2", done, total, err)
 			}
 		})
 	}
