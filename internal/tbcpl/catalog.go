@@ -2,7 +2,10 @@
 // as filterable entries for lobster's provider/fallback machinery.
 package tbcpl
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"unicode/utf8"
+)
 
 // Site is one streaming site listed by TBCPL.
 type Site struct {
@@ -15,7 +18,15 @@ type Site struct {
 
 // Catalog is a flattened view of all sites across all categories.
 type Catalog struct {
-	Sites []Site
+	Sites        []Site
+	DroppedCache *DroppedCache
+}
+
+// DroppedCache records why Load used the snapshot: a cache past the 30-day cap, or no list naming any site (NoSites) in the cache or, with no cache, in the refresh.
+type DroppedCache struct {
+	AgeDays int
+	NoSites bool
+	Err     string
 }
 
 type rawCatalog struct {
@@ -23,26 +34,45 @@ type rawCatalog struct {
 		ID    string `json:"id"`
 		Name  string `json:"name"`
 		Sites []struct {
-			Name    string `json:"name"`
-			URL     string `json:"url"`
-			Status  string `json:"status"`
-			Enabled bool   `json:"enabled"`
+			Name    string          `json:"name"`
+			URL     json.RawMessage `json:"url"`
+			Status  string          `json:"status"`
+			Enabled bool            `json:"enabled"`
 		} `json:"sites"`
 	} `json:"categories"`
 }
 
-// Parse turns TBCPL links.json bytes into a flattened Catalog.
+// Parse turns TBCPL links.json bytes into a flattened Catalog. A URL listed
+// twice in one category keeps its first entry.
 func Parse(data []byte) (*Catalog, error) {
 	var raw rawCatalog
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
 	c := &Catalog{}
+	type key struct{ category, url string }
+	seen := map[key]bool{}
 	for _, cat := range raw.Categories {
 		for _, s := range cat.Sites {
+			// json.Unmarshal turns an invalid byte into U+FFFD, which
+			// would keep a mangled URL, so the raw bytes are checked first.
+			if !utf8.Valid(s.URL) {
+				continue
+			}
+			var siteURL string
+			if len(s.URL) > 0 {
+				if err := json.Unmarshal(s.URL, &siteURL); err != nil {
+					return nil, err
+				}
+			}
+			k := key{cat.ID, siteURL}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
 			c.Sites = append(c.Sites, Site{
 				Name:     s.Name,
-				URL:      s.URL,
+				URL:      siteURL,
 				Category: cat.ID,
 				Status:   s.Status,
 				Enabled:  s.Enabled,

@@ -8,10 +8,10 @@ import (
 
 func TestFilter(t *testing.T) {
 	subs := []media.Subtitle{
-		{Language: "English", Label: "English"},
-		{Language: "English", Label: "English - SDH"},
-		{Language: "Spanish", Label: "Spanish"},
-		{Language: "French", Label: "French"},
+		{Language: "English", Label: "English", URL: "https://example.com/1.vtt"},
+		{Language: "English", Label: "English - SDH", URL: "https://example.com/2.vtt"},
+		{Language: "Spanish", Label: "Spanish", URL: "https://example.com/3.vtt"},
+		{Language: "French", Label: "French", URL: "https://example.com/4.vtt"},
 	}
 
 	tests := []struct {

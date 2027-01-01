@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -44,6 +45,10 @@ func signalDetachPlaybackMode(browser bool) error {
 	return os.WriteFile(path, []byte(mode), 0o600)
 }
 
+const staleLiveRefFormat = "%q is an outdated live ref that does not identify its playlist; run 'lobster channels --search <name>' (or --category <name>) to get a fresh ref"
+
+const liveNotConfiguredMessage = "no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed"
+
 // playLiveRef plays a live channel ref.
 //
 // It never enters resolveAndPlay. That path re-searches by title on every
@@ -76,15 +81,18 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 		return emitErr("unsupported", exitUsage,
 			"--download is not supported for live channels")
 	}
+	if r.SrcKey == "" && sourceKey("") != "" {
+		exit := exitUsage
+		if flagSupervised {
+			exit = exitStaleLiveRef
+		}
+		return emitErr("bad_ref", exit, staleLiveRefFormat, r.Title)
+	}
 	// The sources are discovered before the --detach fork. Discovering them
 	// is cheap beside loading them (config, plus a TBCPL catalog fetch that
-	// is usually a warm cache read), and doing it late is wrong: with no live
-	// sources configured, forking first would have the child exit 1 with
-	// not_configured, the parent's liveness wait see it die immediately, and
-	// playDetached report exit 3 (providers_failed) naming a log file —
-	// contradicting the documented contract (README.md,
-	// skills/lobster-play/SKILL.md) that not_configured at exit 1 means "tell
-	// the user to configure a source", not "retry later". Mirrors the same
+	// is usually a warm cache read), and doing it late is wasteful: with no live
+	// sources configured, forking first would spend a child process and the
+	// parent's liveness wait to report the same not_configured. Mirrors the same
 	// ordering in cmd/play.go for the non-live path (the base/season-episode
 	// checks before its own --detach dispatch).
 	//
@@ -97,8 +105,11 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 
 	sources := agentLiveSources(ctx)
 	if len(sources) == 0 {
-		return emitErr("not_configured", exitUsage,
-			"no live TV sources configured; add one under [live_tv] in the config, or enable the TBCPL feed")
+		exit := exitUsage
+		if flagSupervised {
+			exit = exitLiveNotConfigured
+		}
+		return emitErrDetail("not_configured", exit, warningsDetail(tbcplOutageWarnings()), "%s", liveNotConfiguredMessage)
 	}
 
 	// Fork before loading any playlist. supervisorArgs forwards only the ref
@@ -107,7 +118,7 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 	// immediately" contract --detach promises. The !flagSupervised guard
 	// mirrors cmd/play.go:218 — without it the child forks a child of its own.
 	if flagDetach && !flagSupervised {
-		return playDetached(cmd, r)
+		return playDetached(cmd, r, warningsDetail(tbcplOutageWarnings()))
 	}
 
 	p := agentLiveTV(sources)
@@ -153,8 +164,8 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 // resolveLiveRef re-matches a live ref against the freshly loaded playlists.
 //
 // The matching rule: tvg-id when present; if that yields more than one
-// channel, narrow by exact folded Title; otherwise match by exact folded
-// Title directly. Source narrows throughout — but not via ChannelKey.Source:
+// channel, or the ref has no src_key, narrow by exact folded Title; otherwise
+// match by exact folded Title directly. Source narrows throughout — but not via ChannelKey.Source:
 // a ref does not carry the raw source string at all (it would carry the
 // subscriber's Xtream credentials on stdout), so there is nothing to pass
 // into Lookup's ChannelKey that could match provider.Channel.Source. Instead
@@ -179,11 +190,15 @@ func playLiveRef(cmd *cobra.Command, r playRef) error {
 // case (a stable tvg-id) correctly after a reorder, using more of the ref's
 // own identity rather than picking by position. Two channels sharing BOTH
 // tvg-id and title remain genuinely ambiguous and still refuse below.
+//
+// A ref without src_key reaches this only where no ref key can be persisted
+// (playLiveRef refuses it as bad_ref otherwise); there display Source matching
+// is kept.
 func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 	matches := p.Lookup(provider.ChannelKey{TVGID: r.TVGID, Name: r.Title})
 	matches = filterBySource(matches, r)
 
-	if r.TVGID != "" && len(matches) > 1 {
+	if r.TVGID != "" && (len(matches) > 1 || r.SrcKey == "") {
 		matches = filterByExactTitle(matches, r.Title)
 	}
 
@@ -219,8 +234,8 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 			"%q could not be matched: its playlist (%s) failed to load; the channel may still exist",
 			r.Title, r.Source)
 	}
-	return provider.Channel{}, emitErr("no_results", exitNoResults,
-		"%q is no longer in your playlists; re-run 'lobster channels' to get a current ref", r.Title)
+	return provider.Channel{}, emitErrDetail("no_results", exitNoResults, warningsDetail(tbcplOutageWarnings()),
+		"%q is no longer in your playlists; run 'lobster channels --search <name>' (or --category <name>) to get a current ref", r.Title)
 }
 
 // refSourceInFailedSources reports whether r's playlist is one of the raw
@@ -231,21 +246,13 @@ func resolveLiveRef(p *provider.LiveTV, r playRef) (provider.Channel, error) {
 // its display form coincide, and so cannot distinguish this comparison from a
 // raw-to-raw one.
 //
-// A ref minted before src_key existed carries only the sanitized Source, so
-// that older form is still honoured: it cannot tell two subscriptions on one
-// server apart, but the alternative is telling the user their channel no
-// longer exists when their playlist is merely down. Same-server collisions
-// were the pre-src_key behaviour throughout; refusing to read old refs at all
-// would be a larger regression than the one this narrows.
+// A ref without src_key reaches this only when no ref key can be persisted
+// (playLiveRef refuses it otherwise), so it matches on the sanitized Source:
+// it cannot tell two subscriptions on one server apart, but it is all such an
+// installation can mint.
 func refSourceInFailedSources(failed []string, r playRef) bool {
 	for _, f := range failed {
-		if r.SrcKey != "" {
-			if sourceKey(f) == r.SrcKey {
-				return true
-			}
-			continue
-		}
-		if r.Source != "" && displaySource(f) == r.Source {
+		if refMatchesSource(f, r) {
 			return true
 		}
 	}
@@ -264,23 +271,17 @@ func refSourceInFailedSources(failed []string, r playRef) bool {
 //
 // A ref carrying neither key nor source is not narrowed at all, rather than
 // narrowed to channels with no source — consistent with ChannelKey.Source's
-// own empty-means-unset convention. A ref minted before src_key existed still
-// narrows by display Source: weaker (it cannot separate two subscriptions on
-// one server) but strictly better than not narrowing, and it is the exact
-// behaviour those refs were minted under.
+// own empty-means-unset convention. A ref without src_key, which reaches this
+// only when no ref key can be persisted, narrows by display Source: weaker (it
+// cannot separate two subscriptions on one server) but strictly better than
+// not narrowing.
 func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 	if r.SrcKey == "" && r.Source == "" {
 		return chs
 	}
 	out := make([]provider.Channel, 0, len(chs))
 	for _, ch := range chs {
-		if r.SrcKey != "" {
-			if sourceKey(ch.Source) == r.SrcKey {
-				out = append(out, ch)
-			}
-			continue
-		}
-		if displaySource(ch.Source) == r.Source {
+		if refMatchesSource(ch.Source, r) {
 			out = append(out, ch)
 		}
 	}
@@ -288,7 +289,8 @@ func filterBySource(chs []provider.Channel, r playRef) []provider.Channel {
 }
 
 // filterByExactTitle narrows chs to those whose Name case/whitespace-folds to
-// title. Used only to break a tie among channels that share a tvg-id.
+// title. Used to break a tie among channels that share a tvg-id, and to check
+// the title of whatever a ref without src_key matched.
 func filterByExactTitle(chs []provider.Channel, title string) []provider.Channel {
 	want := strings.ToLower(strings.TrimSpace(title))
 	out := make([]provider.Channel, 0, len(chs))
@@ -298,4 +300,34 @@ func filterByExactTitle(chs []provider.Channel, title string) []provider.Channel
 		}
 	}
 	return out
+}
+
+var (
+	liveSourceAliasesMu sync.RWMutex
+	liveSourceAliases   map[string][]string
+)
+
+func setLiveSourceAliases(m map[string][]string) {
+	liveSourceAliasesMu.Lock()
+	liveSourceAliases = m
+	liveSourceAliasesMu.Unlock()
+}
+
+// refMatchesSource reports whether raw, or a duplicate spelling of it that
+// liveTVSourcesContext dropped, is the playlist r was minted from: by source
+// key when the ref carries one, otherwise by displayed source.
+func refMatchesSource(raw string, r playRef) bool {
+	liveSourceAliasesMu.RLock()
+	aliases := liveSourceAliases[raw]
+	liveSourceAliasesMu.RUnlock()
+	for _, spelling := range append([]string{raw}, aliases...) {
+		if r.SrcKey != "" {
+			if sourceKey(spelling) == r.SrcKey {
+				return true
+			}
+		} else if r.Source != "" && displaySource(spelling) == r.Source {
+			return true
+		}
+	}
+	return false
 }
