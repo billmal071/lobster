@@ -325,3 +325,91 @@ func TestManagerProgressChannel(t *testing.T) {
 	cancel()
 	mgr.wg.Wait()
 }
+
+type stubEngine func(ctx context.Context, outputPath string) error
+
+func (e stubEngine) Type() string { return "http" }
+
+func (e stubEngine) Download(ctx context.Context, _, outputPath string, _ engine.Headers, _ engine.ProgressFunc) error {
+	return e(ctx, outputPath)
+}
+
+func (e stubEngine) Resume(ctx context.Context, streamURL, outputPath string, hdr engine.Headers, progress engine.ProgressFunc) error {
+	return e.Download(ctx, streamURL, outputPath, hdr, progress)
+}
+
+func TestManagerCanPauseAResumedDownloadAfterItsPausedWorkerStopped(t *testing.T) {
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	starts := make(chan string, 8)
+	stopFirst := make(chan struct{})
+	resumedStopped := make(chan struct{})
+	var calls atomic.Int32
+	eng := stubEngine(func(ctx context.Context, outputPath string) error {
+		call := calls.Add(1)
+		starts <- outputPath
+		<-ctx.Done()
+		switch call {
+		case 1:
+			select {
+			case <-stopFirst:
+			case <-time.After(10 * time.Second):
+			}
+		case 2:
+			close(resumedStopped)
+		}
+		return ctx.Err()
+	})
+	mgr := New(s, eng, nil, 2, 0)
+	mgr.SetPollRate(5 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr.Start(ctx)
+	defer mgr.Stop()
+	defer cancel()
+
+	waitStart := func(want string) {
+		t.Helper()
+		select {
+		case got := <-starts:
+			if got != want {
+				t.Fatalf("%q started, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q did not start", want)
+		}
+	}
+	queue := func(out string) int {
+		t.Helper()
+		id, err := mgr.Queue(&store.Download{Title: out, MediaType: "movie", StreamURL: "x", StreamType: "http", OutputPath: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	id := queue("video")
+	waitStart("video")
+	if err := mgr.Pause(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Resume(id); err != nil {
+		t.Fatal(err)
+	}
+	waitStart("video")
+	close(stopFirst)
+	queue("other")
+	waitStart("other")
+
+	if err := mgr.Pause(id); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-resumedStopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the resumed download kept running after it was paused")
+	}
+}

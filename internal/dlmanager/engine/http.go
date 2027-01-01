@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -34,11 +32,13 @@ func (e *HTTPEngine) Resume(ctx context.Context, streamURL, outputPath string, h
 	return e.download(ctx, streamURL, outputPath, hdr, progressFn, true)
 }
 
-// download writes the stream to outputPath+".part" through one open handle and renames it over outputPath on success, unless ctx was cancelled by then: the .part is then removed and outputPath left as it was. It retries with exponential backoff up to MaxRetries attempts (three when unset), each attempt continuing from the bytes already in the .part, and leaves the .part in place when it fails. It stops without retrying when the .part name no longer names the file it holds.
+// download locks outputPath and writes the stream to outputPath+".part" through one open handle and renames it over outputPath on success, unless ctx was cancelled by then: the .part is then removed and outputPath left as it was. It retries with exponential backoff up to MaxRetries attempts (three when unset), each attempt continuing from the bytes already in the .part, and leaves the .part in place when it fails. It stops without retrying when the .part name no longer names the file it holds.
 func (e *HTTPEngine) download(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, resume bool) error {
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
-		return fmt.Errorf("creating directory: %w", err)
+	lock, err := lockOutput(ctx, outputPath)
+	if err != nil {
+		return err
 	}
+	defer lock.Unlock()
 
 	part, _, err := safefile.Resume(outputPath, 0o644)
 	if err != nil {
