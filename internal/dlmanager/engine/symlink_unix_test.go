@@ -102,7 +102,7 @@ func installFakeFFmpeg(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	argsFile := filepath.Join(bin, "args")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n" +
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_ARGS\"\n" +
 		"f1= f2= last=\nfor a; do f1=$f2; f2=$last; last=$a; done\n" +
 		"[ \"$f1 $f2\" = \"-f matroska\" ] || { echo \"Unable to choose an output format for '$last'\" >&2; exit 1; }\n" +
 		"printf muxed > \"$last\"\n" +
@@ -112,6 +112,7 @@ func installFakeFFmpeg(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_ARGS", argsFile)
 	t.Setenv("FAKE_SWAP", "")
 	t.Setenv("FAKE_KEEP", "")
 	t.Setenv("FAKE_VICTIM", "")
@@ -707,19 +708,19 @@ func TestHLSMuxKeepsThePreviousOutputWhenCancelledAfterFFmpegSucceeded(t *testin
 
 func TestHLSMuxStopsWhenCancelledThoughAChildOfFFmpegHoldsItsOutput(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
-	replaceFFmpeg(t, "#!/bin/sh\nsleep 12 &\n: > '"+started+"'\nwait\n")
+	replaceFFmpeg(t, "#!/bin/sh\nsleep 12 &\n: > \"$FAKE_STARTED\"\nwait\n")
+	t.Setenv("FAKE_STARTED", started)
 	partsDir, out := muxInputs(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cancelled := make(chan time.Time, 1)
 	go func() {
-		for {
+		defer cancel()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 			if _, err := os.Stat(started); err == nil {
 				cancelled <- time.Now()
-				cancel()
 				return
 			}
-			time.Sleep(time.Millisecond)
 		}
 	}()
 
@@ -727,8 +728,13 @@ func TestHLSMuxStopsWhenCancelledThoughAChildOfFFmpegHoldsItsOutput(t *testing.T
 	if err := e.muxWithFFmpeg(ctx, partsDir, out, 1); err == nil {
 		t.Fatal("mux succeeded though it was cancelled")
 	}
-	if took := time.Since(<-cancelled); took > lockWait/2 {
-		t.Errorf("mux held on for %v after the cancel, a resume waits %v", took, lockWait)
+	select {
+	case at := <-cancelled:
+		if took := time.Since(at); took > lockWait/2 {
+			t.Errorf("mux held on for %v after the cancel, a resume waits %v", took, lockWait)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the mux command was not seen to start before the mux returned")
 	}
 	assertPrevious(t, out)
 	assertNoStage(t, filepath.Dir(out))
