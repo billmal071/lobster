@@ -53,7 +53,10 @@ var nonPublicNets = []struct {
 }
 
 func BlockedAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() {
+		return true
+	}
 	for _, n := range nonPublicNets {
 		if !n.prefix.Contains(addr) {
 			continue

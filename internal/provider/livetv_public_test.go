@@ -1146,3 +1146,40 @@ func TestNewPublicOnlyDialerReachesAThirdAddressWithinTheLoadBudget(t *testing.T
 		synctest.Wait()
 	})
 }
+
+type zonedResolver string
+
+func (zone zonedResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP(host[:len(host)-len(".example")]), Zone: string(zone)}}, nil
+}
+
+func TestPublicOnlyGuardRefusesZonedLocalAddresses(t *testing.T) {
+	refuse := func(name string, g *publicOnlyDialer, host string) {
+		t.Helper()
+		if ips, err := g.publicIPs(context.Background(), host); err == nil {
+			t.Errorf("%s %s: accepted as %v", name, host, ips)
+		}
+		conn, err := g.dialContext(context.Background(), "tcp", net.JoinHostPort(host, "80"))
+		if err == nil {
+			conn.Close()
+			t.Errorf("%s %s: dialed", name, host)
+		}
+	}
+	dialer := func() (*publicOnlyDialer, *recordingDialer) {
+		d := &recordingDialer{target: "127.0.0.1:1"}
+		return &publicOnlyDialer{resolver: net.DefaultResolver, dial: d.dial, dialTimeout: publicDialTimeout}, d
+	}
+	for _, addr := range []string{"::1", "fe80::1", "fc00::1", "ff02::1", "64:ff9b::7f00:1"} {
+		literal, d := dialer()
+		refuse("literal", literal, addr+"%eth0")
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("literal %s dialed %v", addr, got)
+		}
+		resolved, d := dialer()
+		resolved.resolver = zonedResolver("eth0")
+		refuse("resolved", resolved, addr+".example")
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("resolved %s dialed %v", addr, got)
+		}
+	}
+}

@@ -377,3 +377,55 @@ func TestPublicGuardClosesTheBodyOfARefusedRequest(t *testing.T) {
 		}
 	}
 }
+
+var zonedLocalAddrs = []string{"::1%lo", "fe80::1%eth0", "fc00::1%eth0", "ff02::1%eth0", "::%eth0", "64:ff9b::7f00:1%eth0", "2002:a00:1::1%eth0", "::ffff:127.0.0.1%eth0"}
+
+func TestBlockedAddrIgnoresTheZone(t *testing.T) {
+	for _, s := range zonedLocalAddrs {
+		if !BlockedAddr(netip.MustParseAddr(s)) {
+			t.Errorf("BlockedAddr(%s) = false", s)
+		}
+	}
+}
+
+func TestBlockedAddrRefusesTheInvalidAddress(t *testing.T) {
+	if !BlockedAddr(netip.Addr{}) {
+		t.Error("BlockedAddr(netip.Addr{}) = false")
+	}
+}
+
+func TestEveryPublicGuardPathRefusesZonedLocalAddresses(t *testing.T) {
+	for _, s := range zonedLocalAddrs {
+		literal := "http://[" + strings.Replace(s, "%", "%25", 1) + "]/x"
+		u, err := url.Parse(literal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPublicHost(u); err == nil {
+			t.Errorf("CheckPublicHost(%s) accepted it", literal)
+		}
+		req, via := redirectReq(t, literal, "http://cdn.example/seg.ts")
+		if err := PublicRedirect(req, via); err == nil {
+			t.Errorf("redirect to %s was allowed", literal)
+		}
+		if err := refuseBlocked("tcp6", "["+s+"]:80", nil); err == nil {
+			t.Errorf("connect to %s was allowed", s)
+		}
+
+		dialed := false
+		g := PublicGuard{
+			Lookup: func(context.Context, string) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr(s)}, nil },
+			Dial: func(context.Context, string, string) (net.Conn, error) {
+				dialed = true
+				return nil, fmt.Errorf("dial hook reached")
+			},
+		}
+		if _, err := g.DialContext(context.Background(), "tcp", "cdn.test:80"); err == nil || dialed {
+			t.Errorf("resolved %s: err %v dialled %v, want a refusal before dialling", s, err, dialed)
+		}
+		named, _ := url.Parse("http://cdn.test/x")
+		if err := g.checkResolvesPublic(context.Background(), named); err == nil {
+			t.Errorf("a name resolving to %s was allowed through the proxy", s)
+		}
+	}
+}
