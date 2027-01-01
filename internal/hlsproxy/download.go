@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -27,10 +26,11 @@ var (
 )
 
 var (
-	errEmpty   = errors.New("the segment is empty")
-	errWebPage = errors.New("the segment is a web page")
-	errStalled = errors.New("the server stopped sending")
-	errShort   = errors.New("the server sent less than was asked for")
+	errEmpty    = errors.New("the segment is empty")
+	errWebPage  = errors.New("the segment is a web page")
+	errStalled  = errors.New("the server stopped sending")
+	errCutShort = errors.New("the connection ended early")
+	errShort    = errors.New("the server sent less than was asked for")
 )
 
 const (
@@ -55,7 +55,7 @@ type Download struct {
 	stall       time.Duration
 
 	mu        sync.Mutex
-	cuts      map[int64]error
+	cut       error
 	unread    map[string]error // playlists that a master playlist names
 	playlists []*playlist
 }
@@ -79,7 +79,7 @@ func ForDownload(stream *media.Stream) (*media.Stream, *Download, error) {
 	if u.Scheme != "http" && u.Scheme != "https" || strings.EqualFold(path.Ext(u.Path), ".mpd") {
 		return stream, nil, nil
 	}
-	d := &Download{deobfuscate: stream.Deobfuscate, stall: stallTimeout, cuts: map[int64]error{}, unread: map[string]error{}}
+	d := &Download{deobfuscate: stream.Deobfuscate, stall: stallTimeout, unread: map[string]error{}}
 	d.proxy, err = listen(stream.Referer, stream.UserAgent)
 	if err != nil {
 		return nil, nil, err
@@ -108,8 +108,8 @@ func (d *Download) Missing(finished bool) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, err := range d.cuts {
-		return fmt.Errorf("%w: %w", ErrCut, err)
+	if d.cut != nil {
+		return fmt.Errorf("%w: %w", ErrCut, d.cut)
 	}
 	anyFinished := false
 	for _, p := range d.playlists {
@@ -160,7 +160,7 @@ func (d *Download) piece(q url.Values) piece {
 	return p
 }
 
-func (d *Download) lose(p piece, at int64, err error) {
+func (d *Download) lose(p piece, err error) {
 	var failed *url.Error
 	if errors.As(err, &failed) {
 		err = failed.Err
@@ -171,7 +171,7 @@ func (d *Download) lose(p piece, at int64, err error) {
 	case p.child:
 		d.unread[p.key] = err
 	case p.playlist == nil:
-		d.cuts[at] = err
+		d.cut = err
 	case p.part:
 		p.playlist.parts[p.key] = err
 	default:
@@ -179,22 +179,19 @@ func (d *Download) lose(p piece, at int64, err error) {
 	}
 }
 
-func (d *Download) delivered(p piece, start, end int64, whole bool) {
+// delivered forgets an earlier refusal of p. A cut stays: ffmpeg has already gone on without the rest.
+func (d *Download) delivered(p piece) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if p.child {
-		delete(d.unread, p.key)
-	} else if p.playlist == nil {
-		for at := range d.cuts {
-			if start <= at && at < end {
-				delete(d.cuts, at)
-			}
+	lost := d.unread
+	if p.playlist != nil {
+		lost = p.playlist.lost
+		if p.part {
+			lost = p.playlist.parts
 		}
-	} else if whole {
-		delete(p.playlist.parts, p.key)
-		if !p.part {
-			delete(p.playlist.lost, p.key)
-		}
+	}
+	if !errors.Is(lost[p.key], errCutShort) {
+		delete(lost, p.key)
 	}
 }
 
@@ -217,10 +214,9 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 	if d.deobfuscate {
 		req.Header.Del("Range")
 	}
-	asked := requestedFrom(req.Header.Get("Range"))
 	fail := func(status int, err error) {
 		if r.Context().Err() == nil {
-			d.lose(p, asked, err)
+			d.lose(p, err)
 		}
 		http.Error(w, err.Error(), status)
 	}
@@ -262,7 +258,7 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		servePlaylist(w, r, d.rewrite(body, resp.Request.URL))
-		d.delivered(p, 0, 0, true)
+		d.delivered(p)
 	case p.playlist == nil && dashRe.Match(head):
 		http.Redirect(w, r, resp.Request.URL.String(), http.StatusTemporaryRedirect)
 	case p.playlist != nil && !p.part && len(head) == 0:
@@ -276,7 +272,7 @@ func (d *Download) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		serveSegment(w, r, body)
-		d.delivered(p, 0, 0, true)
+		d.delivered(p)
 	default:
 		d.stream(w, r, p, src)
 	}
@@ -306,17 +302,12 @@ func (d *Download) stream(w http.ResponseWriter, r *http.Request, p piece, src *
 		case readErr == nil:
 			continue
 		case readErr == io.EOF:
-			if !src.bounded {
-				at = math.MaxInt64
-			}
-			d.delivered(p, src.start, at, true)
+			d.delivered(p)
 			return
 		case r.Context().Err() != nil:
-			d.delivered(p, src.start, at, false)
 			return
 		}
-		d.delivered(p, src.start, at, false)
-		d.lose(p, at, readErr)
+		d.lose(p, fmt.Errorf("%w: %w", errCutShort, readErr))
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -368,7 +359,6 @@ type source struct {
 	io.Reader
 	resp       *http.Response
 	start, end int64 // end is 0 when the server does not say
-	bounded    bool
 	unpacked   bool
 }
 
@@ -379,7 +369,7 @@ func newSource(resp *http.Response, body io.Reader, asked string) *source {
 		s.end, _ = strconv.ParseInt(m[3], 10, 64)
 		if want := byteRangeRe.FindStringSubmatch(asked); want != nil && want[2] != "" {
 			if last, err := strconv.ParseInt(want[2], 10, 64); err == nil {
-				s.end, s.bounded = min(s.end, last+1), true
+				s.end = min(s.end, last+1)
 			}
 		}
 	}
@@ -468,15 +458,6 @@ func (g *gunzip) Read(p []byte) (int, error) {
 		g.z = z
 	}
 	return g.z.Read(p)
-}
-
-func requestedFrom(rng string) int64 {
-	m := byteRangeRe.FindStringSubmatch(rng)
-	if m == nil {
-		return 0
-	}
-	n, _ := strconv.ParseInt(m[1], 10, 64)
-	return n
 }
 
 func copyHeader(w http.ResponseWriter, resp *http.Response, names ...string) {

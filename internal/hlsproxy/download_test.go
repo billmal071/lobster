@@ -228,23 +228,40 @@ func TestDownloadNoticesACutFile(t *testing.T) {
 	}
 }
 
-func TestDownloadForgetsACutThatALaterRequestFills(t *testing.T) {
+func TestDownloadKeepsALossWhenALaterRequestCoversIt(t *testing.T) {
+	cut := "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-19/20\r\nContent-Length: 10\r\n\r\nabcd"
+	for name, lose := range map[string]http.HandlerFunc{"cut": raw(cut, false), "refused": http.NotFound} {
+		t.Run(name, func(t *testing.T) {
+			n := 0
+			s := start(t, origin{"/a.mp4": func(w http.ResponseWriter, r *http.Request) {
+				if n++; n == 1 {
+					lose(w, r)
+					return
+				}
+				send(video)(w, r)
+			}})
+			local, d := relay(t, media.Stream{URL: s.URL + "/a.mp4"})
+			fetch(t, local.URL, "Range", "bytes=10-")
+			fetch(t, local.URL, "Range", "bytes=5-")
+			wantMissing(t, d, true, ErrCut)
+		})
+	}
+}
+
+func TestDownloadKeepsACutSegmentLostWhenItIsFetchedAgain(t *testing.T) {
 	n := 0
-	s := start(t, origin{"/a.ts": func(w http.ResponseWriter, r *http.Request) {
+	s := start(t, origin{"/a.m3u8": send("#EXTM3U\n#EXTINF:1,\ns.ts\n"), "/s.ts": func(w http.ResponseWriter, r *http.Request) {
 		if n++; n == 1 {
-			raw("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-19/20\r\nContent-Length: 10\r\n\r\nabcd", false)(w, r)
+			raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabcd", false)(w, r)
 			return
 		}
 		send(video)(w, r)
 	}})
-	local, d := relay(t, media.Stream{URL: s.URL + "/a.ts"})
-	fetch(t, local.URL, "Range", "bytes=10-")
-	fetch(t, local.URL, "Range", "bytes=0-13")
-	wantMissing(t, d, true, ErrCut)
-	fetch(t, local.URL, "Range", "bytes=15-")
-	wantMissing(t, d, true, ErrCut)
-	fetch(t, local.URL, "Range", "bytes=14-")
-	wantMissing(t, d, true, nil)
+	local, d := relay(t, media.Stream{URL: s.URL + "/a.m3u8"})
+	link := links(fetch(t, local.URL).body)[0]
+	fetch(t, link)
+	fetch(t, link)
+	wantMissing(t, d, true, ErrSegment)
 }
 
 func TestDownloadDoesNotCountWhatTheClientLeftUnread(t *testing.T) {
