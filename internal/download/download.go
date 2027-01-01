@@ -77,8 +77,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 	}
 
 	// Sanitize filename and validate path
-	filename := httputil.SanitizeFilename(title) + ".mkv"
-	outputPath, err := httputil.SafeDownloadPath(absDir, filename)
+	outputPath, err := httputil.SafeDownloadPath(absDir, outputFilename(title))
 	if err != nil {
 		return "", fmt.Errorf("invalid output path: %w", err)
 	}
@@ -676,4 +675,8 @@ func formatProgressBytes(size int64) string {
 	default:
 		return fmt.Sprintf("%d B", size)
 	}
+}
+
+func outputFilename(title string) string {
+	return httputil.FilenameFromTitle(title) + ".mkv"
 }
