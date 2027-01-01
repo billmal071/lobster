@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"lobster/internal/httputil"
 )
 
 const publicTestPlaylist = "#EXTM3U\n#EXTINF:-1,Public\nhttp://example.invalid/1.m3u8\n"
@@ -958,7 +960,7 @@ func TestLiveSourceKeyFollowsTheHostTheTransportDials(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", raw, err)
 		}
-		h, err := asciiHost(u.Hostname())
+		h, err := httputil.ASCIIHost(u.Hostname())
 		if err != nil {
 			t.Fatalf("asciiHost(%q): %v", u.Hostname(), err)
 		}
@@ -1145,4 +1147,64 @@ func TestNewPublicOnlyDialerReachesAThirdAddressWithinTheLoadBudget(t *testing.T
 		}
 		synctest.Wait()
 	})
+}
+
+type zonedResolver string
+
+func (zone zonedResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP(host[:len(host)-len(".example")]), Zone: string(zone)}}, nil
+}
+
+func TestPublicOnlyGuardRefusesZonedLocalAddresses(t *testing.T) {
+	refuse := func(name string, g *publicOnlyDialer, host string) {
+		t.Helper()
+		if ips, err := g.publicIPs(context.Background(), host); err == nil {
+			t.Errorf("%s %s: accepted as %v", name, host, ips)
+		}
+		conn, err := g.dialContext(context.Background(), "tcp", net.JoinHostPort(host, "80"))
+		if err == nil {
+			conn.Close()
+			t.Errorf("%s %s: dialed", name, host)
+		}
+	}
+	dialer := func() (*publicOnlyDialer, *recordingDialer) {
+		d := &recordingDialer{target: "127.0.0.1:1"}
+		return &publicOnlyDialer{resolver: net.DefaultResolver, dial: d.dial, dialTimeout: publicDialTimeout}, d
+	}
+	for _, addr := range []string{"::1", "fe80::1", "fc00::1", "ff02::1", "64:ff9b::7f00:1"} {
+		literal, d := dialer()
+		refuse("literal", literal, addr+"%eth0")
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("literal %s dialed %v", addr, got)
+		}
+		resolved, d := dialer()
+		resolved.resolver = zonedResolver("eth0")
+		refuse("resolved", resolved, addr+".example")
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("resolved %s dialed %v", addr, got)
+		}
+	}
+}
+
+func TestPublicOnlyClientRefusesOtherSpellingsOfALocalAddressBehindEnvProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	proxy := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(publicTestPlaylist))
+	})
+	res := fakeResolver{}
+	hosts := []string{"0177.0.0.1", "127.1", "2130706433", "0x7f000001", "127.0.0.1.", "①②⑦.1"}
+	for _, host := range hosts {
+		res[host] = []string{"93.184.216.34"}
+	}
+	for _, host := range append(hosts, "[::127.0.0.1]", "[::ffff:0:127.0.0.1]") {
+		c, d := newGuardedTestClient(t, h, res, proxy)
+		if resp, err := c.Get("http://" + host + "/list.m3u"); err == nil {
+			resp.Body.Close()
+			t.Errorf("GET %s via proxy succeeded, want it refused", host)
+		}
+		if got := d.dialed(); len(got) != 0 {
+			t.Errorf("GET %s dialed %v, want no dial", host, got)
+		}
+	}
 }
