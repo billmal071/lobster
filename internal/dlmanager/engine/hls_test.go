@@ -530,6 +530,7 @@ func TestHLSDownloadRefusesAMasterWhoseAudioIsASeparateRendition(t *testing.T) {
 		{"declared after the variant", withA + separate, true},
 		{"one rendition muxed into the video", separate + muxed + withA, false},
 		{"muxed rendition declared first", muxed + separate + withA, false},
+		{"attribute text inside a quoted name", `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English,URI=",DEFAULT=YES` + "\n" + withA, false},
 		{"variant names no audio group", separate + plain, false},
 		{"only an unused variant names the group", separate + withA + plain, false},
 		{"group is not declared", withA, false},

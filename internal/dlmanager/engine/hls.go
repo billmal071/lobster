@@ -313,33 +313,33 @@ func (e *HLSEngine) fetchPlaylist(ctx context.Context, playlistURL string, hdr H
 
 var errSeparateAudio = errors.New("this stream keeps its sound in a separate audio playlist, which the download queue cannot join: play it instead, or download it with -d, which goes through ffmpeg")
 
-var (
-	audioGroupRe = regexp.MustCompile(`[:,]AUDIO="([^"]*)"`)
-	groupIDRe    = regexp.MustCompile(`[:,]GROUP-ID="([^"]*)"`)
-	audioTypeRe  = regexp.MustCompile(`[:,]TYPE=AUDIO(?:,|$)`)
-	mediaURIRe   = regexp.MustCompile(`[:,]URI="[^"]`)
-)
+var hlsAttrRe = regexp.MustCompile(`([A-Z0-9-]+)=("[^"]*"|[^,"]*)`)
+
+func hlsAttrs(list string) map[string]string {
+	attrs := map[string]string{}
+	for _, m := range hlsAttrRe.FindAllStringSubmatch(list, -1) {
+		attrs[m[1]] = strings.Trim(m[2], `"`)
+	}
+	return attrs
+}
 
 // lastVariantHasSeparateAudio reports whether the master playlist's last variant, the one fetchPlaylist follows, names an audio group whose every rendition has its own playlist. A rendition without one is carried in the variant itself.
 func lastVariantHasSeparateAudio(master string) bool {
 	lastGroup := ""
 	separate := map[string]bool{}
 	for _, line := range strings.Split(master, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
-			lastGroup = ""
-			if m := audioGroupRe.FindStringSubmatch(line); m != nil {
-				lastGroup = m[1]
-			}
-		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && audioTypeRe.MatchString(line):
-			if m := groupIDRe.FindStringSubmatch(line); m != nil {
-				prev, seen := separate[m[1]]
-				separate[m[1]] = mediaURIRe.MatchString(line) && (prev || !seen)
+		tag, list, _ := strings.Cut(strings.TrimSpace(line), ":")
+		switch tag {
+		case "#EXT-X-STREAM-INF":
+			lastGroup = hlsAttrs(list)["AUDIO"]
+		case "#EXT-X-MEDIA":
+			if a := hlsAttrs(list); a["TYPE"] == "AUDIO" {
+				prev, seen := separate[a["GROUP-ID"]]
+				separate[a["GROUP-ID"]] = a["URI"] != "" && (prev || !seen)
 			}
 		}
 	}
-	return separate[lastGroup]
+	return lastGroup != "" && separate[lastGroup]
 }
 
 // parseM3U8 parses an HLS playlist. Returns segment/variant URLs and whether it's a master playlist.
