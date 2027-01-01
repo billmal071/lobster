@@ -101,3 +101,22 @@ func TestProxyRefusesLoopbackReachedByRedirectOrPlaylistURI(t *testing.T) {
 		t.Fatalf("loopback server reached %d times", n)
 	}
 }
+
+func TestWithClientNilKeepsThePublicOnlyClient(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "secret")
+	}))
+	defer upstream.Close()
+
+	p, err := New("", "", WithClient(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if p.client == nil {
+		t.Fatal("a nil client replaced the default")
+	}
+	if status, body := proxyGet(t, p, upstream.URL+"/m.m3u8"); status != http.StatusBadGateway {
+		t.Fatalf("status %d body %q, want 502 from the public-only client", status, body)
+	}
+}

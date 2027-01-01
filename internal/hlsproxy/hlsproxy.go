@@ -48,7 +48,11 @@ var uriAttrRe = regexp.MustCompile(`URI="([^"]*)"`)
 type Option func(*Proxy)
 
 func WithClient(c *http.Client) Option {
-	return func(p *Proxy) { p.client = c }
+	return func(p *Proxy) {
+		if c != nil {
+			p.client = c
+		}
+	}
 }
 
 // New starts a proxy listening on a random loopback port. Referer and
