@@ -52,10 +52,9 @@ type unpublished struct {
 }
 
 // Download fetches a stream to a local file using ffmpeg.
-// On failure it retries up to 3 times, resuming from the duration
-// already downloaded in this run (detected via ffprobe) using ffmpeg's -ss
-// flag. Work files an earlier run left are removed first and never resumed
-// from, and an incomplete video at the output is not resumed from either.
+// It makes up to 3 attempts. A later one resumes from what this run already
+// downloaded when runFFmpegDownload can join the two. Work files an
+// earlier run left are removed first and never resumed from, and an incomplete video at the output is not resumed from either.
 // The output file is replaced only by a finished download; a failed one
 // leaves it as it was. When the last attempt fails, the partial kept
 // between attempts is removed; a finished video that could not be renamed
@@ -290,8 +289,8 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 
 // runFFmpegDownload runs a single download attempt and replaces outputPath
 // only when it succeeds. It resumes from outputPath+partSuffix when an earlier
-// attempt of this run kept one with a readable duration: ffmpeg seeks past
-// that duration with -ss and the remainder is joined to it. When the two
+// attempt of this run kept one with a readable duration: ffmpeg seeks to
+// near its end with -ss and the remainder is joined to it. When the two
 // cannot be joined exactly, the same attempt starts over. Otherwise ffmpeg
 // writes that file, which is kept after a failure, for the next attempt,
 // only if its duration can be read. A download with a subtitle file never
