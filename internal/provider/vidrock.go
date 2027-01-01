@@ -196,7 +196,7 @@ func (v *Vidrock) Watch(mediaID, episodeID, server, quality string) (*media.Stre
 	if len(probes) > 0 {
 		best := v.rank(probes, quality)
 		v.log("vidrock: using server %s (%s) at %dp", best.c.name, best.c.language, best.height)
-		return &media.Stream{URL: best.streamURL(quality), Quality: best.playingQuality(quality), UserAgent: vidrockUA, Referer: vidrockReferer, Origin: vidrockBase}, nil
+		return &media.Stream{URL: best.streamURL(quality), Quality: best.playingQuality(quality), UserAgent: vidrockUA, Referer: vidrockReferer, Origin: vidrockBase, HLS: best.c.hls}, nil
 	}
 
 	if lastErr != nil {
