@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"lobster/internal/httputil"
 	"lobster/internal/media"
 )
 
@@ -71,7 +72,7 @@ type playlist struct {
 // ForDownload starts a relay for stream and returns the stream to give to
 // ffmpeg. A stream that is not fetched over HTTP, or is a DASH manifest, is
 // returned as is with a nil Download, which reports nothing missing.
-func ForDownload(stream *media.Stream) (*media.Stream, *Download, error) {
+func ForDownload(stream *media.Stream, opts ...Option) (*media.Stream, *Download, error) {
 	u, err := parseURL(stream.URL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parsing the stream URL: %w", err)
@@ -79,14 +80,20 @@ func ForDownload(stream *media.Stream) (*media.Stream, *Download, error) {
 	if u.Scheme != "http" && u.Scheme != "https" || strings.EqualFold(path.Ext(u.Path), ".mpd") {
 		return stream, nil, nil
 	}
+	client := httputil.NewClient()
+	if stream.Deobfuscate {
+		client = httputil.NewPublicClient()
+	}
 	d := &Download{deobfuscate: stream.Deobfuscate, stall: stallTimeout, unread: map[string]error{}}
-	d.proxy, err = listen(stream.Referer, stream.UserAgent)
+	d.proxy, err = listen(stream.Referer, stream.UserAgent, client, opts)
 	if err != nil {
 		return nil, nil, err
 	}
 	d.proxy.origin = stream.Origin
-	d.proxy.client.Timeout = 0
-	d.proxy.client.Jar, _ = cookiejar.New(nil)
+	unlimited := *d.proxy.client
+	unlimited.Timeout = 0
+	unlimited.Jar, _ = cookiejar.New(nil)
+	d.proxy.client = &unlimited
 	d.proxy.serve(d.handle)
 	local := *stream
 	local.URL = d.proxy.PlaylistURL(stream.URL)

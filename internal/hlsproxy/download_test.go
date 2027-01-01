@@ -57,7 +57,7 @@ func raw(response string, reset bool) http.HandlerFunc {
 
 func relay(t *testing.T, stream media.Stream) (*media.Stream, *Download) {
 	t.Helper()
-	local, d, err := ForDownload(&stream)
+	local, d, err := ForDownload(&stream, localClient())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestDownloadNoticesACutFile(t *testing.T) {
 				}
 				defer s.Close()
 				local, d := relay(t, media.Stream{URL: s.URL + "/a.ts"})
-				d.proxy.client.Transport = s.Client().Transport
+				d.proxy.client = s.Client()
 				got := fetch(t, local.URL, "Range", "bytes=0-")
 				if got.status < 300 && got.body != "abcd" {
 					t.Fatalf("relayed %q", got.body)
@@ -638,6 +638,20 @@ func TestParseURLTakesAPercentThatStartsNoEscapeLiterally(t *testing.T) {
 	} {
 		if u, err := parseURL("http://h" + in); err != nil || u.Path != want {
 			t.Errorf("parseURL(%q) = %v, %v, want path %q", in, u, err, want)
+		}
+	}
+}
+
+func TestDownloadOfADisguisedStreamRefusesALocalAddress(t *testing.T) {
+	s := start(t, origin{"/a.m3u8": send(threeSegments)})
+	for disguised, want := range map[bool]int{true: http.StatusBadGateway, false: http.StatusOK} {
+		local, d, err := ForDownload(&media.Stream{URL: s.URL + "/a.m3u8", Deobfuscate: disguised})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		if got := fetch(t, local.URL); got.status != want {
+			t.Fatalf("disguised %v: status %d, want %d", disguised, got.status, want)
 		}
 	}
 }

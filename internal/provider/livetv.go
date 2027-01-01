@@ -74,7 +74,7 @@ func LiveSourceKey(src string) string {
 		return src
 	}
 	if host := u.Hostname(); host != "" && !isASCII(host) {
-		ascii, err := asciiHost(host)
+		ascii, err := httputil.ASCIIHost(host)
 		if err != nil {
 			return src
 		}
@@ -296,7 +296,7 @@ func (p *LiveTV) httpGet(ctx context.Context, c httpDoer, src string) ([]byte, e
 		return nil, fmt.Errorf("livetv: building request for %s failed: %w", safe, httputil.CauseWithoutURL(err))
 	}
 	if host := req.URL.Hostname(); host != "" && !isASCII(host) {
-		if ascii, err := asciiHost(host); err == nil {
+		if ascii, err := httputil.ASCIIHost(host); err == nil {
 			req.URL.Host = joinHostPort(ascii, req.URL.Port())
 			req.Host = req.URL.Host
 		}
