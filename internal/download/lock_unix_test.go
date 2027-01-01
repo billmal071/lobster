@@ -5,7 +5,10 @@ package download
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"lobster/internal/media"
@@ -90,4 +93,35 @@ func TestDownloadSkipsACompleteVideoInADirectoryItCannotWrite(t *testing.T) {
 	if _, err := Download(testStream(), "Show", dir, ""); err != nil {
 		t.Fatalf("Download = %v, want the complete video skipped", err)
 	}
+}
+
+func TestDownloadKeepsASecondOneOutWhileItResumesJoinsAndStartsOver(t *testing.T) {
+	tools := installFakeTools(t)
+	failFirstAttempt(t)
+	t.Setenv("FAKE_JOINED", "8=other")
+	dir := t.TempDir()
+	path := childPath
+	t.Cleanup(func() { childPath = path })
+	var during []string
+	childPath = func(s *safefile.Stage, cmd *exec.Cmd) (string, error) {
+		during = append(during, strings.TrimPrefix(filepath.Base(s.File().Name()), "Show.mkv"))
+		if _, err := Download(testStream(), "Show", dir, ""); !errors.Is(err, safefile.ErrInUse) {
+			t.Errorf("second Download during %v = %v, want ErrInUse", during, err)
+		}
+		return path(s, cmd)
+	}
+
+	out, err := Download(testStream(), "Show", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{partSuffix, restSuffix, joinSuffix, partSuffix}
+	if !slices.Equal(during, want) {
+		t.Fatalf("ffmpeg wrote %v, want %v", during, want)
+	}
+	if n := len(tools.calls(t)); n != len(want) {
+		t.Fatalf("ffmpeg ran %d times, want %d", n, len(want))
+	}
+	assertContent(t, out, "video")
+	assertOnly(t, dir, "Show.mkv")
 }
