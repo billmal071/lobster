@@ -29,6 +29,9 @@ func requireFFmpeg(t *testing.T) realFFmpeg {
 	if err != nil {
 		t.Skip("ffmpeg not installed")
 	}
+	if real, err = filepath.Abs(real); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		t.Skip("ffprobe not installed")
 	}
