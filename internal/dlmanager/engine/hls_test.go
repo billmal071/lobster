@@ -416,3 +416,147 @@ func TestHLSDownloadSendsStreamUserAgentOnPlaylistAndSegments(t *testing.T) {
 		t.Fatalf("user agents = %v, want the stream's on both", seen)
 	}
 }
+
+func TestHLSDownloadSendsRefererAndOriginOnPlaylistAndSegments(t *testing.T) {
+	var mu sync.Mutex
+	denied := map[string]int{}
+	gate := func(w http.ResponseWriter, r *http.Request, what string) bool {
+		if r.Header.Get("Referer") == "https://vidrock.to/" && r.Header.Get("Origin") == "https://vidrock.to" {
+			return true
+		}
+		mu.Lock()
+		denied[what]++
+		mu.Unlock()
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/p.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		if gate(w, r, "playlist") {
+			w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\ns0.ts\n#EXTINF:10.0,\ns1.ts\n#EXT-X-ENDLIST\n"))
+		}
+	})
+	mux.HandleFunc("/s0.ts", func(w http.ResponseWriter, r *http.Request) {
+		if gate(w, r, "segment") {
+			w.Write([]byte("seg0"))
+		}
+	})
+	mux.HandleFunc("/s1.ts", func(w http.ResponseWriter, r *http.Request) {
+		if gate(w, r, "segment") {
+			w.Write([]byte("seg1"))
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	err := e.Download(context.Background(), srv.URL+"/p.m3u8", out, Headers{Referer: "https://vidrock.to/", Origin: "https://vidrock.to"}, nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || len(denied) != 0 {
+		t.Fatalf("err %v, denied %v: playlist and every segment need both Referer and Origin", err, denied)
+	}
+}
+
+func TestHTTPDownloadSendsNoOriginWhenTheStreamNamesNone(t *testing.T) {
+	var origin []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin = r.Header.Values("Origin")
+		w.Write([]byte("data"))
+	}))
+	defer srv.Close()
+
+	e := &HTTPEngine{Client: srv.Client()}
+	if err := e.Download(context.Background(), srv.URL, filepath.Join(t.TempDir(), "o.mkv"), Headers{Referer: "https://ref/"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(origin) != 0 {
+		t.Fatalf("Origin = %v, want no header", origin)
+	}
+}
+
+func TestHLSDownloadResolvesPlaylistURIsAgainstTheURLAfterRedirects(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle("/watch/abc", http.RedirectHandler("/assets/master.m3u8", http.StatusFound))
+	mux.HandleFunc("/assets/master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv/720\n"))
+	})
+	mux.Handle("/assets/v/720", http.RedirectHandler("/media/720/index.m3u8", http.StatusFound))
+	mux.HandleFunc("/media/720/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("#EXTM3U\n#EXTINF:10.0,\ns0.ts\n#EXTINF:10.0,\n/root/s1.ts\n#EXT-X-ENDLIST\n"))
+	})
+	mux.HandleFunc("/media/720/s0.ts", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("seg0")) })
+	mux.HandleFunc("/root/s1.ts", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("seg1")) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	if err := e.Download(context.Background(), srv.URL+"/watch/abc", out, Headers{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "seg0seg1" {
+		t.Fatalf("output = %q, want seg0seg1", got)
+	}
+}
+
+func TestParseM3U8IgnoresALeadingBOM(t *testing.T) {
+	for _, body := range []string{"\ufeff#EXTM3U\n#EXTINF:5,\ns0.ts\n", "\ufeff\n#EXTM3U\n#EXTINF:5,\ns0.ts\n"} {
+		urls, isMaster := parseM3U8(body, "https://cdn.example.com/p/a")
+		if isMaster || len(urls) != 1 || urls[0] != "https://cdn.example.com/p/s0.ts" {
+			t.Errorf("parseM3U8(%q) = %v, master %v; want only s0.ts", body, urls, isMaster)
+		}
+	}
+}
+
+func TestHLSDownloadRefusesAMasterWhoseAudioIsASeparateRendition(t *testing.T) {
+	const (
+		separate = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",URI="audio.m3u8"` + "\n"
+		muxed    = `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Original",DEFAULT=YES` + "\n"
+		subs     = `#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="a",NAME="English",URI="subs.m3u8"` + "\n"
+		withA    = `#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO="a"` + "\nvideo.m3u8\n"
+		plain    = "#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n"
+	)
+	for _, tc := range []struct {
+		name, master string
+		refuse       bool
+	}{
+		{"every rendition separate", separate + withA, true},
+		{"declared after the variant", withA + separate, true},
+		{"one rendition muxed into the video", separate + muxed + withA, false},
+		{"muxed rendition declared first", muxed + separate + withA, false},
+		{"attribute text inside a quoted name", `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English,URI=",DEFAULT=YES` + "\n" + withA, false},
+		{"variant names no audio group", separate + plain, false},
+		{"only an unused variant names the group", separate + withA + plain, false},
+		{"group is not declared", withA, false},
+		{"group of subtitles", subs + withA, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/master", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n"+tc.master) })
+			mux.HandleFunc("/video.m3u8", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n#EXTINF:5,\ns0.ts\n") })
+			mux.HandleFunc("/s0.ts", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "video") })
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			out := filepath.Join(t.TempDir(), "o.mkv")
+			e := &HLSEngine{Client: srv.Client(), RetryDelay: time.Millisecond}
+			err := e.Download(context.Background(), srv.URL+"/master", out, Headers{}, nil)
+			_, statErr := os.Stat(out)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), "separate audio") || !os.IsNotExist(statErr) {
+					t.Fatalf("err = %v, output stat = %v; want a separate-audio refusal and no file", err, statErr)
+				}
+				return
+			}
+			if err != nil || statErr != nil {
+				t.Fatalf("err = %v, output stat = %v; want a completed download", err, statErr)
+			}
+		})
+	}
+}

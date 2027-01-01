@@ -27,6 +27,7 @@ func (v *VLC) Available() bool {
 // returns carries a default position rather than a measurement and is marked
 // PositionUnknown and PositionUntracked.
 func (v *VLC) Play(stream *media.Stream, title string, startPos float64, subFiles []string) (PlayResult, error) {
+	warnVLCOrigin(os.Stderr, stream)
 	stream, cleanup, err := wrapDeobfuscated(stream)
 	if err != nil {
 		return untrackedPosition(), err

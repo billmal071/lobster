@@ -27,6 +27,7 @@ type Download struct {
 	StreamType    string // "hls" or "http"
 	Referer       string
 	UserAgent     string
+	Origin        string
 	OutputPath    string
 	SubtitleURL   string
 	Status        string // pending, queued, downloading, paused, completed, failed
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS downloads (
     stream_type    TEXT NOT NULL DEFAULT '',
     referer        TEXT DEFAULT '',
     user_agent     TEXT NOT NULL DEFAULT '',
+    origin         TEXT NOT NULL DEFAULT '',
     output_path    TEXT NOT NULL,
     subtitle_url   TEXT DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'queued',
@@ -156,6 +158,7 @@ func migrate(db *sql.DB) error {
 		{"year", "ALTER TABLE downloads ADD COLUMN year TEXT NOT NULL DEFAULT ''"},
 		{"user_agent", "ALTER TABLE downloads ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''"},
 		{"from_catalogue", "ALTER TABLE downloads ADD COLUMN from_catalogue INTEGER NOT NULL DEFAULT 0"},
+		{"origin", "ALTER TABLE downloads ADD COLUMN origin TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := hasColumn(db, "downloads", col.name)
 		if err != nil {
@@ -209,12 +212,12 @@ func (s *Store) Close() error {
 func (s *Store) InsertDownload(d *Download) (int, error) {
 	res, err := s.db.Exec(`
 		INSERT INTO downloads (title, media_title, media_type, year, from_catalogue, season, episode,
-			media_id, episode_id, stream_url, stream_type, referer, user_agent,
+			media_id, episode_id, stream_url, stream_type, referer, user_agent, origin,
 			output_path, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.Title, d.MediaTitle, d.MediaType, d.Year, d.FromCatalogue, d.Season, d.Episode,
-		d.MediaID, d.EpisodeID, d.StreamURL, d.StreamType, d.Referer, d.UserAgent,
+		d.MediaID, d.EpisodeID, d.StreamURL, d.StreamType, d.Referer, d.UserAgent, d.Origin,
 		d.OutputPath, d.SubtitleURL, d.Status, d.Error,
 		d.TotalBytes, d.DoneBytes, d.TotalSegments, d.DoneSegments,
 	)
@@ -233,14 +236,14 @@ func (s *Store) GetDownload(id int) (*Download, error) {
 	d := &Download{}
 	err := s.db.QueryRow(`
 		SELECT id, title, media_title, media_type, year, from_catalogue, season, episode,
-			media_id, episode_id, stream_url, stream_type, referer, user_agent,
+			media_id, episode_id, stream_url, stream_type, referer, user_agent, origin,
 			output_path, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments,
 			created_at, updated_at
 		FROM downloads WHERE id = ?`, id,
 	).Scan(
 		&d.ID, &d.Title, &d.MediaTitle, &d.MediaType, &d.Year, &d.FromCatalogue, &d.Season, &d.Episode,
-		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent,
+		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent, &d.Origin,
 		&d.OutputPath, &d.SubtitleURL, &d.Status, &d.Error,
 		&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments,
 		&d.CreatedAt, &d.UpdatedAt,
@@ -258,7 +261,7 @@ func (s *Store) GetDownload(id int) (*Download, error) {
 func (s *Store) ListDownloads() ([]Download, error) {
 	rows, err := s.db.Query(`
 		SELECT id, title, media_title, media_type, year, from_catalogue, season, episode,
-			media_id, episode_id, stream_url, stream_type, referer, user_agent,
+			media_id, episode_id, stream_url, stream_type, referer, user_agent, origin,
 			output_path, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments,
 			created_at, updated_at
@@ -273,7 +276,7 @@ func (s *Store) ListDownloads() ([]Download, error) {
 		var d Download
 		if err := rows.Scan(
 			&d.ID, &d.Title, &d.MediaTitle, &d.MediaType, &d.Year, &d.FromCatalogue, &d.Season, &d.Episode,
-			&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent,
+			&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent, &d.Origin,
 			&d.OutputPath, &d.SubtitleURL, &d.Status, &d.Error,
 			&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments,
 			&d.CreatedAt, &d.UpdatedAt,
@@ -315,11 +318,11 @@ func (s *Store) UpdateProgress(id int, doneBytes int64, doneSegments int) error 
 	return nil
 }
 
-// UpdateStreamInfo sets the resolved stream URL, type, referer and user agent.
-func (s *Store) UpdateStreamInfo(id int, streamURL, streamType, referer, userAgent string) error {
+// UpdateStreamInfo sets the resolved stream URL, type, referer, user agent and origin.
+func (s *Store) UpdateStreamInfo(id int, streamURL, streamType, referer, userAgent, origin string) error {
 	res, err := s.db.Exec(`
-		UPDATE downloads SET stream_url = ?, stream_type = ?, referer = ?, user_agent = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?`, streamURL, streamType, referer, userAgent, id)
+		UPDATE downloads SET stream_url = ?, stream_type = ?, referer = ?, user_agent = ?, origin = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?`, streamURL, streamType, referer, userAgent, origin, id)
 	if err != nil {
 		return fmt.Errorf("updating stream info: %w", err)
 	}
@@ -356,7 +359,7 @@ func (s *Store) RecoverStale(maxAge time.Duration) ([]Download, error) {
 
 	rows, err := s.db.Query(`
 		SELECT id, title, media_title, media_type, year, from_catalogue, season, episode,
-			media_id, episode_id, stream_url, stream_type, referer, user_agent,
+			media_id, episode_id, stream_url, stream_type, referer, user_agent, origin,
 			output_path, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments,
 			created_at, updated_at
@@ -371,7 +374,7 @@ func (s *Store) RecoverStale(maxAge time.Duration) ([]Download, error) {
 		var d Download
 		if err := rows.Scan(
 			&d.ID, &d.Title, &d.MediaTitle, &d.MediaType, &d.Year, &d.FromCatalogue, &d.Season, &d.Episode,
-			&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent,
+			&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent, &d.Origin,
 			&d.OutputPath, &d.SubtitleURL, &d.Status, &d.Error,
 			&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments,
 			&d.CreatedAt, &d.UpdatedAt,
@@ -472,7 +475,7 @@ func (s *Store) NextQueued() (*Download, error) {
 	d := &Download{}
 	err := s.db.QueryRow(`
 		SELECT id, title, media_title, media_type, year, from_catalogue, season, episode,
-			media_id, episode_id, stream_url, stream_type, referer, user_agent,
+			media_id, episode_id, stream_url, stream_type, referer, user_agent, origin,
 			output_path, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments,
 			created_at, updated_at
@@ -480,7 +483,7 @@ func (s *Store) NextQueued() (*Download, error) {
 		ORDER BY created_at ASC LIMIT 1`,
 	).Scan(
 		&d.ID, &d.Title, &d.MediaTitle, &d.MediaType, &d.Year, &d.FromCatalogue, &d.Season, &d.Episode,
-		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent,
+		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent, &d.Origin,
 		&d.OutputPath, &d.SubtitleURL, &d.Status, &d.Error,
 		&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments,
 		&d.CreatedAt, &d.UpdatedAt,
@@ -506,7 +509,7 @@ func (s *Store) ClaimNextQueued() (*Download, error) {
 	d := &Download{}
 	err = tx.QueryRow(`
 		SELECT id, title, media_title, media_type, year, from_catalogue, season, episode,
-			media_id, episode_id, stream_url, stream_type, referer, user_agent,
+			media_id, episode_id, stream_url, stream_type, referer, user_agent, origin,
 			output_path, subtitle_url, status, error,
 			total_bytes, done_bytes, total_segments, done_segments,
 			created_at, updated_at
@@ -514,7 +517,7 @@ func (s *Store) ClaimNextQueued() (*Download, error) {
 		ORDER BY created_at ASC LIMIT 1`,
 	).Scan(
 		&d.ID, &d.Title, &d.MediaTitle, &d.MediaType, &d.Year, &d.FromCatalogue, &d.Season, &d.Episode,
-		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent,
+		&d.MediaID, &d.EpisodeID, &d.StreamURL, &d.StreamType, &d.Referer, &d.UserAgent, &d.Origin,
 		&d.OutputPath, &d.SubtitleURL, &d.Status, &d.Error,
 		&d.TotalBytes, &d.DoneBytes, &d.TotalSegments, &d.DoneSegments,
 		&d.CreatedAt, &d.UpdatedAt,

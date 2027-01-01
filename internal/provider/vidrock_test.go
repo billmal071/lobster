@@ -66,6 +66,7 @@ type vrHarness struct {
 	playlists map[string]int
 	referers  []string
 	bodies    map[string]string
+	gated     bool
 }
 
 func (h *vrHarness) apiCalls() int {
@@ -101,6 +102,10 @@ func vrNew(t *testing.T, apiBody func(host string) string, good ...string) *vrHa
 			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/p/"), ".m3u8")
 			h.playlists[name]++
 			h.referers = append(h.referers, r.Header.Get("Referer"))
+			if h.gated && (r.Header.Get("Referer") != "https://vidrock.to/" || r.Header.Get("Origin") != "https://vidrock.to") {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			if !okNames[name] {
 				http.NotFound(w, r)
 				return
@@ -438,16 +443,25 @@ func TestVidrockWatchRejectsAPlaylistThatIsNotM3U8(t *testing.T) {
 	}
 }
 
-func TestVidrockWatchProbesThePlaylistWithoutAReferer(t *testing.T) {
-	h := vrNew(t, func(host string) string {
-		return vrJSON([]vrSrv{{Name: "A", Enc: vrSealURL(t, host, "ok"), Lang: "English", Type: "hls"}})
-	}, "ok")
-	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "1080")
+func TestVidrockWatchSendsRefererAndOriginOnMasterAndVariantPlaylists(t *testing.T) {
+	h := vrNew(t, func(host string) string { return vrEnglish(t, host, "big") }, "big", "720p/index")
+	h.bodies["big"] = vrMaster(1080, 720)
+	h.gated = true
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "720")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Watch: %v (a CDN that 403s without Referer and Origin was not satisfied)", err)
 	}
-	if len(h.referers) != 1 || h.referers[0] != "" || stream.Referer != "" {
-		t.Fatalf("probe referers %v, stream referer %q: the CDN answers without one", h.referers, stream.Referer)
+	if !strings.HasSuffix(stream.URL, "/p/720p/index.m3u8") {
+		t.Fatalf("stream URL = %q, want the 720p variant, which is reached only if the variant probe also passes the gate", stream.URL)
+	}
+	if h.playlistHits("720p/index") != 1 {
+		t.Fatalf("variant playlist hits = %d, want 1", h.playlistHits("720p/index"))
+	}
+	if stream.Referer != "https://vidrock.to/" || stream.Origin != "https://vidrock.to" {
+		t.Fatalf("stream Referer %q Origin %q, want the pair the probe needed so the player sends them too", stream.Referer, stream.Origin)
+	}
+	if stream.OriginHeader() != stream.Origin {
+		t.Fatalf("stream Origin %q does not survive media.NormalizeOrigin", stream.Origin)
 	}
 }
 
@@ -1095,5 +1109,51 @@ func TestVidrockWatchStillPlaysTheCappedHTTPSVariantUnderAnHTTPTop(t *testing.T)
 	}
 	if !strings.HasSuffix(stream.URL, "/p/480p/index.m3u8") || stream.Quality != "480" {
 		t.Fatalf("stream %q at %q, want the 480p variant at 480", stream.URL, stream.Quality)
+	}
+}
+
+func TestVidrockWatchNeverSelectsNovaEvenWhenItAnswers(t *testing.T) {
+	for _, name := range []string{"Nova", "nova", "NOVA", " Nova\t"} {
+		t.Run(name, func(t *testing.T) {
+			h := vrNew(t, func(host string) string {
+				return vrJSON([]vrSrv{
+					{Name: name, Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"},
+					{Name: "Orion", Enc: vrSealURL(t, host, "orion"), Lang: "English", Type: "hls"},
+				})
+			}, "nova", "orion")
+			h.bodies["nova"] = vrMaster(1080)
+			h.bodies["orion"] = vrMaster(480)
+			stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+			if err != nil {
+				t.Fatalf("Watch: %v", err)
+			}
+			if !strings.HasSuffix(stream.URL, "/p/orion.m3u8") {
+				t.Fatalf("stream URL = %q, want Orion's playlist: Nova must not be chosen even at a higher resolution", stream.URL)
+			}
+		})
+	}
+}
+
+func TestVidrockWatchWithOnlyNovaAnsweringSaysNoStream(t *testing.T) {
+	h := vrNew(t, func(host string) string {
+		return vrJSON([]vrSrv{{Name: "Nova", Enc: vrSealURL(t, host, "nova"), Lang: "English", Type: "hls"}})
+	}, "nova")
+	h.bodies["nova"] = vrMaster(1080)
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+	if err == nil {
+		t.Fatalf("Watch returned %q, want no stream: Nova is the only server and it is excluded", stream.URL)
+	}
+	if !strings.Contains(err.Error(), "vidrock has no stream for this title") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestVidrockWatchKeepsAServerWhoseNameOnlyContainsNova(t *testing.T) {
+	h := vrNew(t, func(host string) string {
+		return vrJSON([]vrSrv{{Name: "Supernova", Enc: vrSealURL(t, host, "sn"), Lang: "English", Type: "hls"}})
+	}, "sn")
+	stream, err := h.v.Watch("tv/1", "1:1:1", "Default", "best")
+	if err != nil || !strings.HasSuffix(stream.URL, "/p/sn.m3u8") {
+		t.Fatalf("Watch = %v, %v; want Supernova's playlist", stream, err)
 	}
 }
