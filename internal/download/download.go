@@ -300,7 +300,7 @@ func ffmpegDownloadArgs(stream *media.Stream, title, subFile, targetPath string,
 // near its end with -ss and the remainder is joined to it. When the two
 // cannot be joined exactly, the same attempt starts over. Otherwise ffmpeg
 // writes that file, which is kept after a failure, for the next attempt,
-// only if its duration can be read. A download with a subtitle file never
+// only if its duration can be read and it has no hole. A download with a subtitle file never
 // resumes and starts again from the beginning: the seek moves the video's
 // timestamps and not the captions'. When the video is finished and only its
 // rename over outputPath failed, the working file that holds it is returned.
@@ -337,7 +337,7 @@ func runFFmpegDownload(ffmpegPath string, stream *media.Stream, title, subFile, 
 	}
 	fmt.Fprintf(os.Stderr, "Downloading to: %s\n", outputPath)
 	if err := runFFmpeg(ffmpegPath, part, stream, title, subFile, 0); err != nil {
-		if probeDuration(partPath) > 0 {
+		if !errors.Is(err, errHole) && probeDuration(partPath) > 0 {
 			part.Keep()
 		}
 		return nil, err
@@ -389,8 +389,9 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 	return nil, nil
 }
 
-// runFFmpeg runs ffmpeg writing to target and prints its progress. It does
-// not commit, keep or remove target.
+// runFFmpeg runs ffmpeg writing to target and prints its progress. It fails
+// when ffmpeg succeeds without the whole video, with errHole when target must
+// not be resumed from. It does not commit, keep or remove target.
 func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, title, subFile string, resumeFromSec float64) error {
 	cmd := exec.Command(ffmpegPath)
 	targetArg, err := childPath(target, cmd)
@@ -416,10 +417,11 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 		buf:   &stderrBuf,
 		limit: maxCapturedFFmpegStderrBytes,
 	}
+	input := &inputLog{}
 	stderrDone := make(chan struct{})
 	go func() {
 		defer close(stderrDone)
-		_, _ = io.Copy(stderrWriter, stderr)
+		_, _ = io.Copy(io.MultiWriter(stderrWriter, input), stderr)
 	}()
 
 	progress := &ffmpegProgress{}
@@ -449,14 +451,18 @@ func runFFmpeg(ffmpegPath string, target *safefile.Stage, stream *media.Stream, 
 		fmt.Fprintln(os.Stderr)
 	}
 
+	incomplete := input.check(ffmpegPath, target.File().Name())
 	if runErr != nil {
+		if errors.Is(incomplete, errHole) {
+			runErr = fmt.Errorf("%w: %w", incomplete, runErr)
+		}
 		errOutput := strings.TrimSpace(stderrBuf.String())
 		if errOutput == "" {
 			return fmt.Errorf("ffmpeg failed: %w", runErr)
 		}
 		return fmt.Errorf("ffmpeg failed: %w\n%s", runErr, errOutput)
 	}
-	return nil
+	return incomplete
 }
 
 // concatMKVFiles joins first and second as plan says with ffmpeg's concat
