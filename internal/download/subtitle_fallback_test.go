@@ -416,3 +416,9 @@ func TestDownloadSkipsASubtitleURLThatNeverAnswers(t *testing.T) {
 		t.Errorf("video has %d streams, want the source's %d", got, want)
 	}
 }
+
+func TestSubtitleIsNotUnreadableWhenFFmpegCannotStart(t *testing.T) {
+	if subtitleUnreadable(filepath.Join(t.TempDir(), "no-ffmpeg"), writeUnreadableSubtitle(t)) {
+		t.Error("the subtitle was blamed for an ffmpeg that could not start")
+	}
+}
