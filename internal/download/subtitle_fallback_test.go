@@ -4,10 +4,13 @@ package download
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"lobster/internal/media"
@@ -15,7 +18,15 @@ import (
 )
 
 const subtitleRejectingFFmpeg = `#!/bin/sh
-case " $* " in *" -h "*) echo "  -drop <string>"; exit ;; esac
+case " $* " in
+*" -h "*) echo "  -drop <string>"; exit ;;
+*" -f null "*)
+	case "$FAKE_SUBTITLE_CHECK" in
+	readable) exit 0 ;;
+	killed) kill -9 $$ ;;
+	esac
+	exit 183 ;;
+esac
 printf '%s\n' "$@" >> "$FAKE_ARGS"
 printf -- '--\n' >> "$FAKE_ARGS"
 for last; do :; done
@@ -31,21 +42,11 @@ printf video > "$last"
 if [ -n "$FAKE_SWAP" ]; then rm -f "$FAKE_SWAP"; ln -s "$FAKE_VICTIM" "$FAKE_SWAP"; fi
 `
 
-const subtitledPartFFprobe = `#!/bin/sh
-case " $* " in
-*" -show_data_hash "*)
-	echo "index=0|codec_type=video"
-	echo "index=1|codec_type=subtitle"
-	echo "stream_index=0|pts_time=8|data_hash=MD5:a"
-	echo "start_time=8" ;;
-*) echo 10 ;;
-esac
-`
-
 func installSubtitleRejectingFFmpeg(t *testing.T) fakeTools {
 	t.Helper()
 	tools := installFakeTools(t)
 	t.Setenv("FAKE_SUBTITLED_PART", "")
+	t.Setenv("FAKE_SUBTITLE_CHECK", "")
 	replaceFFmpeg(t, subtitleRejectingFFmpeg)
 	if err := os.WriteFile(tools.args, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -114,27 +115,6 @@ func TestDownloadWithoutSubtitleMakesNoExtraAttempt(t *testing.T) {
 	}
 	if n := len(tools.calls(t)); n != maxDownloadRetries {
 		t.Errorf("ffmpeg ran %d times without a subtitle, want %d", n, maxDownloadRetries)
-	}
-}
-
-func TestSubtitleFreeAttemptStartsOverAPartialTheSubtitledAttemptsLeft(t *testing.T) {
-	tools := installSubtitleRejectingFFmpeg(t)
-	if err := os.WriteFile(mustLookPath(t, "ffprobe"), []byte(subtitledPartFFprobe), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FAKE_SUBTITLED_PART", "1")
-	dir := t.TempDir()
-
-	out, err := Download(testStream(), "Film", dir, writeUnreadableSubtitle(t))
-	if err != nil {
-		t.Fatalf("Download: %v", err)
-	}
-	assertContent(t, out, "video")
-	assertOnly(t, dir, "Film.mkv")
-	calls := tools.calls(t)
-	assertOneCallWithoutSubtitleAfterThoseWithIt(t, calls)
-	if call := calls[len(calls)-1]; argAfter(call, "-ss") != "" {
-		t.Errorf("subtitle-free attempt resumed a partial that holds a subtitle stream: %q", call)
 	}
 }
 
@@ -314,5 +294,86 @@ func TestDownloadWithoutASubtitleLeavesTheChoiceOfStreamsToFFmpeg(t *testing.T) 
 	calls := tools.calls(t)
 	if len(calls) != 1 || indexOfArg(calls[0], "-map") >= 0 {
 		t.Errorf("ffmpeg calls = %q, want one without -map", calls)
+	}
+}
+
+func TestDownloadKeepsAReadableSubtitleWhenTheSourceFails(t *testing.T) {
+	f := requireFFmpeg(t)
+	src := f.clip(t, "a.mkv", 25)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) <= maxDownloadRetries {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		http.ServeFile(w, r, src)
+	}))
+	defer srv.Close()
+	sub := filepath.Join(t.TempDir(), "sub.srt")
+	if err := os.WriteFile(sub, []byte("1\n00:00:01,000 --> 00:00:02,000\nhi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+
+	_, err := Download(&media.Stream{URL: srv.URL + "/a.mkv"}, "Film", dir, sub)
+	if err == nil {
+		t.Error("Download succeeded without the readable subtitle")
+	} else if !strings.Contains(err.Error(), "after 3 attempts") {
+		t.Errorf("error = %q, want it to count 3 attempts", err)
+	}
+	if n := requests.Load(); n != maxDownloadRetries {
+		t.Errorf("the source was asked %d times, want %d", n, maxDownloadRetries)
+	}
+	assertOnly(t, dir)
+}
+
+func TestDownloadMakesNoSubtitleFreeAttemptUnlessFFmpegRejectsTheSubtitle(t *testing.T) {
+	for _, check := range []string{"readable", "killed"} {
+		t.Run(check, func(t *testing.T) {
+			tools := installSubtitleRejectingFFmpeg(t)
+			t.Setenv("FAKE_SUBTITLE_CHECK", check)
+			if _, err := Download(testStream(), "Film", t.TempDir(), writeUnreadableSubtitle(t)); err == nil {
+				t.Error("Download dropped a subtitle ffmpeg did not reject")
+			}
+			if n := len(tools.calls(t)); n != maxDownloadRetries {
+				t.Errorf("ffmpeg ran %d times, want %d", n, maxDownloadRetries)
+			}
+		})
+	}
+}
+
+func TestDownloadSkipsASubtitleItCannotReach(t *testing.T) {
+	f := requireFFmpeg(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	gone := srv.URL + "/sub.srt"
+	srv.Close()
+	for name, sub := range map[string]string{"url": gone, "file": filepath.Join(t.TempDir(), "gone.srt")} {
+		t.Run(name, func(t *testing.T) {
+			src := f.clip(t, "a.mkv", 25)
+			out, err := Download(&media.Stream{URL: src}, "Film", t.TempDir(), sub)
+			if err != nil {
+				t.Fatalf("Download: %v", err)
+			}
+			if got, want := len(packetsOf(t, out)), len(packetsOf(t, src)); got != want {
+				t.Errorf("video has %d streams, want the source's %d", got, want)
+			}
+		})
+	}
+}
+
+func TestSubtitleFreeAttemptNeverResumes(t *testing.T) {
+	tools := installSubtitleRejectingFFmpeg(t)
+	t.Setenv("FAKE_SUBTITLED_PART", "1")
+	t.Setenv("FAKE_PART_DURATION", "12")
+
+	out, err := Download(testStream(), "Film", t.TempDir(), writeUnreadableSubtitle(t))
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	assertContent(t, out, "video")
+	calls := tools.calls(t)
+	assertOneCallWithoutSubtitleAfterThoseWithIt(t, calls)
+	if call := calls[len(calls)-1]; argAfter(call, "-ss") != "" {
+		t.Errorf("subtitle-free attempt resumed: %q", call)
 	}
 }

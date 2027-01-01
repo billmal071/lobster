@@ -61,8 +61,9 @@ type unpublished struct {
 // over the output is left in its working file. It returns safefile.ErrInUse,
 // changing nothing, while another download is writing the output.
 //
-// When none of the 3 attempts with subFile finishes the video, one more runs
-// without it, for the same video and audio streams.
+// When none of the 3 attempts with subFile finishes the video and ffmpeg cannot
+// read subFile on its own either, one more runs without it, for the same video
+// and audio streams.
 func Download(stream *media.Stream, title string, outputDir string, subFile string) (string, error) {
 	// Validate ffmpeg is available
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -145,7 +146,7 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 
 		fmt.Fprintf(os.Stderr, "Download attempt failed: %v\n", lastErr)
 
-		if attempt == maxDownloadRetries-1 && finished == nil && subFile != "" {
+		if attempt == maxDownloadRetries-1 && finished == nil && subFile != "" && subtitleUnreadable(ffmpegPath, subFile) {
 			fmt.Fprintf(os.Stderr, "Skipping the subtitle %s and downloading the video without it\n", subFile)
 			run = runWithoutSubtitle
 			attempts++
@@ -156,6 +157,12 @@ func Download(stream *media.Stream, title string, outputDir string, subFile stri
 		os.Remove(safefile.WorkName(outputPath, partSuffix))
 	}
 	return "", fmt.Errorf("ffmpeg download failed after %d attempts: %w", attempts, lastErr)
+}
+
+func subtitleUnreadable(ffmpegPath, subFile string) bool {
+	err := exec.Command(ffmpegPath, "-v", "error", "-nostdin", "-i", subFile, "-map", "0:s", "-c:s", "srt", "-f", "null", "-").Run()
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.Exited()
 }
 
 // publishFinished renames a finished working file over outputPath and then
@@ -322,9 +329,9 @@ func runWithoutSubtitle(ffmpegPath string, stream *media.Stream, title, _, outpu
 // near its end with -ss and the remainder is joined to it. When the two
 // cannot be joined exactly, the same attempt starts over. Otherwise ffmpeg
 // writes that file, which is kept after a failure, for the next attempt,
-// only if its duration can be read. A download with a subtitle file never
-// resumes and starts again from the beginning: the seek moves the video's
-// timestamps and not the captions'. When the video is finished and only its
+// only if its duration can be read. With mapAll, set for a download with a
+// subtitle file or one that dropped it, it never resumes and starts again from
+// the beginning: the seek moves the video's timestamps and not the captions'. When the video is finished and only its
 // rename over outputPath failed, the working file that holds it is returned.
 func downloadAttempt(ffmpegPath string, stream *media.Stream, title, subFile, outputPath string, mapAll bool) (*unpublished, error) {
 	part, _, err := safefile.ResumeAs(outputPath, partSuffix, 0o666)
@@ -334,11 +341,11 @@ func downloadAttempt(ffmpegPath string, stream *media.Stream, title, subFile, ou
 	defer part.Abort()
 	partPath := part.File().Name()
 
-	if subFile == "" && probeDuration(partPath) > 0 {
+	if !mapAll && probeDuration(partPath) > 0 {
 		if err := part.Keep(); err != nil {
 			return nil, fmt.Errorf("keeping the earlier partial: %w", err)
 		}
-		finished, err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath, mapAll)
+		finished, err := downloadRemainder(ffmpegPath, stream, title, subFile, outputPath, partPath)
 		if err == nil {
 			os.Remove(partPath)
 			return nil, nil
@@ -375,7 +382,7 @@ func downloadAttempt(ffmpegPath string, stream *media.Stream, title, subFile, ou
 // modified. Both stages have fixed names and are kept no wider than base. The
 // join is refused if the remainder's name no longer names the file ffmpeg
 // was given. It returns errCannotJoin when the two do not join exactly.
-func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string, mapAll bool) (*unpublished, error) {
+func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, outputPath, base string) (*unpublished, error) {
 	rest, err := safefile.BeginAt(outputPath, restSuffix, 0o666, base)
 	if err != nil {
 		return nil, fmt.Errorf("creating download target: %w", err)
@@ -390,7 +397,7 @@ func downloadRemainder(ffmpegPath string, stream *media.Stream, title, subFile, 
 	resumeFromSec := basePackets.firstStreamEnd()
 	fmt.Fprintf(os.Stderr, "Resuming download from %s: %s\n",
 		formatProgressTime(int64(resumeFromSec*1_000_000)), outputPath)
-	if err := runFFmpeg(ffmpegPath, rest, stream, title, subFile, resumeFromSec, mapAll); err != nil {
+	if err := runFFmpeg(ffmpegPath, rest, stream, title, subFile, resumeFromSec, false); err != nil {
 		return nil, err
 	}
 	if err := rest.Verify(); err != nil {

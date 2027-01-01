@@ -865,7 +865,7 @@ func TestDownloadRemainderFailsBeforeFFmpegWhenItsBaseIsGone(t *testing.T) {
 	dir := t.TempDir()
 	output := filepath.Join(dir, "Film.mkv")
 
-	_, err := downloadRemainder(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output, output+".dpart", false)
+	_, err := downloadRemainder(mustLookPath(t, "ffmpeg"), testStream(), "Film", "", output, output+".dpart")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
