@@ -562,3 +562,27 @@ func TestTBCPLWatchAcceptingReturnsTheRefusedStreamWhenNothingElseServes(t *test
 		t.Fatalf("got %+v / %v, want the refused peak stream back so the caller can report the refusal", stream, err)
 	}
 }
+
+func TestTBCPLISOPreferenceNamesTheSubtitleSearchLanguageDub(t *testing.T) {
+	p, _, cleanup := newTestTBCPL(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/streams/languages/movie/550" {
+			fmt.Fprint(w, `{"languages":["Hindi","Swedish"]}`)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	defer cleanup()
+
+	for _, pref := range []string{"sv", "swe", "swedish"} {
+		p.SetAudioLanguage(pref)
+		var links []string
+		for _, s := range p.serverCandidates(context.Background(), "movie/550") {
+			links = append(links, s.Link)
+		}
+		want := "v6:Swedish,dcloud,tik,peak,v6:Hindi,v6:English"
+		if strings.Join(links, ",") != want {
+			t.Errorf("candidates for %s = %v, want %s", pref, links, want)
+		}
+	}
+}

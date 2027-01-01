@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -16,10 +17,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"lobster/internal/concatlist"
 	"lobster/internal/dlmanager/store"
+	"lobster/internal/safefile"
 )
 
 const defaultSegmentWorkers = 3
+
+// ffmpegWaitDelay is how long a cancelled mux waits for ffmpeg to end: when
+// ffmpeg is a wrapper, a child of it can outlive the kill.
+const ffmpegWaitDelay = 2 * time.Second
 
 // HLSEngine downloads HLS streams by fetching segments and muxing with ffmpeg.
 type HLSEngine struct {
@@ -49,11 +56,22 @@ func (e *HLSEngine) ResumeWithID(ctx context.Context, downloadID int, streamURL,
 	return e.downloadHLS(ctx, streamURL, outputPath, hdr, progressFn, downloadID)
 }
 
-// downloadHLS fetches the playlist, downloads the segments that are not already recorded as complete for downloadID into outputPath+".parts", reporting progress per segment, then muxes them into outputPath and removes the parts directory.
+// downloadHLS locks outputPath, fetches the playlist, downloads the segments that are not already recorded as complete for downloadID into outputPath+".parts", reporting progress per segment, then muxes them into outputPath and removes the parts directory.
 func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath string, hdr Headers, progressFn ProgressFunc, downloadID int) error {
+	lock, err := lockOutput(ctx, outputPath)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
 	partsDir := outputPath + ".parts"
 	if err := os.MkdirAll(partsDir, 0755); err != nil {
 		return fmt.Errorf("creating parts dir: %w", err)
+	}
+	if fi, err := os.Lstat(partsDir); err != nil {
+		return fmt.Errorf("checking parts dir: %w", err)
+	} else if !fi.IsDir() {
+		return fmt.Errorf("parts dir %s is not a directory", partsDir)
 	}
 
 	// Fetch and parse the m3u8 playlist.
@@ -192,7 +210,7 @@ func (e *HLSEngine) downloadHLS(ctx context.Context, streamURL, outputPath strin
 	return nil
 }
 
-// downloadSegment downloads one segment, retrying with exponential backoff up to MaxRetries attempts (three when unset) and stopping early when ctx is cancelled.
+// downloadSegment downloads one segment, retrying with exponential backoff up to MaxRetries attempts (three when unset), stopping early when ctx is cancelled and at once on a safefile refusal.
 func (e *HLSEngine) downloadSegment(ctx context.Context, segURL, segPath string, hdr Headers) error {
 	base := e.RetryDelay
 	if base == 0 {
@@ -222,11 +240,14 @@ func (e *HLSEngine) downloadSegment(ctx context.Context, segURL, segPath string,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if safefile.Refused(lastErr) {
+			return lastErr
+		}
 	}
 	return fmt.Errorf("after %d attempts: %w", maxRetries, lastErr)
 }
 
-// doSegmentDownload makes one attempt to fetch segURL into segPath, failing on any status other than 200.
+// doSegmentDownload makes one attempt to fetch segURL into segPath, failing on any status other than 200. The body goes to a stage that replaces segPath only once it is complete.
 func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath string, hdr Headers) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, segURL, nil)
 	if err != nil {
@@ -244,14 +265,16 @@ func (e *HLSEngine) doSegmentDownload(ctx context.Context, segURL, segPath strin
 		return fmt.Errorf("segment status %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(segPath)
+	seg, err := safefile.Begin(segPath, 0o666)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer seg.Abort()
 
-	_, err = io.Copy(f, resp.Body)
-	return err
+	if _, err := io.Copy(seg.File(), resp.Body); err != nil {
+		return err
+	}
+	return seg.Commit()
 }
 
 // fetchPlaylist returns the segment URLs of the playlist at playlistURL, following a master playlist to its last variant.
@@ -326,10 +349,10 @@ func (e *HLSEngine) muxSegments(ctx context.Context, partsDir, outputPath string
 	if e.SubtitleURL != "" {
 		return e.muxWithFFmpeg(ctx, partsDir, outputPath, totalSegments)
 	}
-	return e.concatDirect(partsDir, outputPath, totalSegments)
+	return e.concatDirect(ctx, partsDir, outputPath, totalSegments)
 }
 
-// muxWithFFmpeg uses ffmpeg to concatenate segments and optionally embed subtitles.
+// muxWithFFmpeg uses ffmpeg to concatenate segments and optionally embed subtitles. ffmpeg writes a stage that replaces outputPath only once ffmpeg has succeeded and ctx is still live.
 func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath string, totalSegments int) error {
 	absOutput, err := filepath.Abs(outputPath)
 	if err != nil {
@@ -339,18 +362,29 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		// Fallback to direct concat (subtitles won't be embedded).
-		return e.concatDirect(partsDir, outputPath, totalSegments)
+		return e.concatDirect(ctx, partsDir, outputPath, totalSegments)
 	}
 
 	concatPath := filepath.Join(partsDir, "concat.txt")
 	var lines []string
 	for i := 0; i < totalSegments; i++ {
-		lines = append(lines, "file '"+fmt.Sprintf("seg_%05d.ts", i)+"'")
+		line, err := concatlist.Entry(fmt.Sprintf("seg_%05d.ts", i))
+		if err != nil {
+			return fmt.Errorf("writing concat file: %w", err)
+		}
+		lines = append(lines, line)
 	}
-	if err := os.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+	if err := safefile.WriteFile(concatPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return fmt.Errorf("writing concat file: %w", err)
 	}
 
+	out, err := safefile.Begin(absOutput, 0o666)
+	if err != nil {
+		return err
+	}
+	defer out.Abort()
+
+	cmd := exec.CommandContext(ctx, ffmpegPath)
 	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", concatPath}
 
 	if e.SubtitleURL != "" {
@@ -360,39 +394,101 @@ func (e *HLSEngine) muxWithFFmpeg(ctx context.Context, partsDir, outputPath stri
 		args = append(args, "-c", "copy")
 	}
 
-	args = append(args, absOutput)
+	outArg, err := out.ChildPath(cmd)
+	if err != nil {
+		return err
+	}
+	args = append(args, "-f", "matroska", outArg)
 
-	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = partsDir
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg mux: %w\n%s", err, string(output))
+	if err := runUntilCancelled(ctx, cmd); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := out.Commit(); err != nil {
+		return fmt.Errorf("publishing mux output: %w", err)
 	}
 
 	return nil
 }
 
-// concatDirect concatenates .ts files directly when ffmpeg is unavailable.
-func (e *HLSEngine) concatDirect(partsDir, outputPath string, totalSegments int) error {
-	out, err := os.Create(outputPath)
+// concatDirect concatenates .ts files directly when ffmpeg is unavailable, into a stage that replaces outputPath only once every segment is copied and ctx is still live. A cancel stops it between chunks of a segment and leaves the segments as they are.
+func (e *HLSEngine) concatDirect(ctx context.Context, partsDir, outputPath string, totalSegments int) error {
+	stage, err := safefile.Begin(outputPath, 0o666)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer stage.Abort()
+	out := stage.File()
 
 	for i := 0; i < totalSegments; i++ {
 		segPath := filepath.Join(partsDir, fmt.Sprintf("seg_%05d.ts", i))
-		f, err := os.Open(segPath)
+		f, err := safefile.Open(segPath)
 		if err != nil {
 			return fmt.Errorf("opening segment %d: %w", i, err)
 		}
-		if _, err := io.Copy(out, f); err != nil {
-			f.Close()
+		err = copyUntilCancelled(ctx, out, f)
+		f.Close()
+		if err != nil {
 			return fmt.Errorf("copying segment %d: %w", i, err)
 		}
-		f.Close()
 	}
 
-	return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return stage.Commit()
+}
+
+// runUntilCancelled runs cmd, made with ctx, until it and every child that
+// holds its output have ended. After a cancel it waits only ffmpegWaitDelay
+// for them. exec.Cmd's WaitDelay would also cut off a child still writing
+// the video after its wrapper exited.
+func runUntilCancelled(ctx context.Context, cmd *exec.Cmd) error {
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("ffmpeg mux: %w", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	finished := func(err error) error {
+		if err != nil {
+			return fmt.Errorf("ffmpeg mux: %w\n%s", err, output.String())
+		}
+		return nil
+	}
+	select {
+	case err := <-done:
+		return finished(err)
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		return finished(err)
+	case <-time.After(ffmpegWaitDelay):
+		return ctx.Err()
+	}
+}
+
+const joinChunk = 4 << 20
+
+// copyUntilCancelled copies src to dst, checking ctx before every joinChunk
+// bytes.
+func copyUntilCancelled(ctx context.Context, dst io.Writer, src io.Reader) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := io.CopyN(dst, src, joinChunk); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 }
 
 // parseBandwidth extracts BANDWIDTH from an EXT-X-STREAM-INF line.

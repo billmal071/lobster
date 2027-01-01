@@ -84,6 +84,7 @@ func liveRefFor(t *testing.T, tvgID, title, source string) string {
 		Type:   liveRefType,
 		TVGID:  tvgID,
 		Source: source,
+		SrcKey: sourceKey(source),
 	})
 	if err != nil {
 		t.Fatalf("encoding ref: %v", err)
@@ -469,9 +470,10 @@ func TestFilterBySourceSeparatesSameEndpointCredentials(t *testing.T) {
 	}
 }
 
-// A ref minted before src_key existed carries only the sanitized Source.
-// It must still narrow by that, rather than silently matching every playlist.
-func TestFilterBySourceHonoursPreSrcKeyRefs(t *testing.T) {
+// A ref minted where no ref key could be persisted carries only the sanitized
+// Source. It must still narrow by that, rather than silently matching every
+// playlist.
+func TestFilterBySourceHonoursUnkeyedRefs(t *testing.T) {
 	raw := "https://host.example/get.php?username=alice&password=a1"
 	other := "https://elsewhere.example/playlist.m3u"
 
@@ -509,9 +511,9 @@ func TestRefSourceInFailedSourcesMatchesSanitizedHTTPSource(t *testing.T) {
 		t.Fatalf("refSourceInFailedSources([%q], r) = true for a different subscription on the same endpoint", bob)
 	}
 
-	// A pre-src_key ref still matches on the sanitized source alone.
+	// An unkeyed ref still matches on the sanitized source alone.
 	if !refSourceInFailedSources([]string{raw}, playRef{Source: displaySource(raw)}) {
-		t.Fatal("a ref minted before src_key existed must still match its failed source")
+		t.Fatal("a ref minted without src_key must still match its failed source")
 	}
 }
 

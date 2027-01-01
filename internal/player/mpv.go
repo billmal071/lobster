@@ -31,6 +31,7 @@ func mpvNetworkTimeoutArg(stream *media.Stream) string {
 // and IPC via Unix socket at a randomized temp path.
 type MPV struct {
 	audioLang  string
+	subLang    string
 	debug      bool
 	checkpoint func(position, duration float64)
 }
@@ -82,6 +83,7 @@ func (m *MPV) Play(stream *media.Stream, title string, startPos float64, subFile
 	}
 
 	args = append(args, audioLangArgs(m.audioLang)...)
+	args = append(args, subLangArgs(m.subLang)...)
 	args = append(args, mpvHeaderArgs(stream)...)
 
 	if startPos > 0 {
