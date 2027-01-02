@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1148,6 +1149,55 @@ func TestSameContentComparesWholeFiles(t *testing.T) {
 				t.Fatalf("sameContent = %v, %v; want %v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestHLSResumeStopsWhenPendingSegmentURLsCannotBeRecorded(t *testing.T) {
+	playlist := func(token string) string {
+		return fmt.Sprintf("#EXTM3U\n#EXTINF:5,\n0.ts?%[1]s\n#EXTINF:5,\n1.ts?%[1]s\n", token)
+	}
+	dbPath := filepath.Join(t.TempDir(), "downloads.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, err := s.InsertDownload(&store.Download{Title: "T", MediaTitle: "T", MediaType: "movie", StreamType: "hls", Status: "downloading"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &playlistServer{}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "o.mkv")
+	e := &HLSEngine{Client: srv.Client(), Store: s, RetryDelay: time.Millisecond, MaxRetries: 1, SegmentWorkers: 1}
+
+	h.serve(map[string]string{"/m": playlist("a"), "/0.ts?a": "A0"})
+	if err := e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil); err == nil {
+		t.Fatal("the first run completed, want it to stop after segment 0")
+	}
+	if _, done, err := s.CountSegments(id); err != nil || done != 1 {
+		t.Fatalf("segments done after the first run = %d (%v), want 1", done, err)
+	}
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TRIGGER refuse_url BEFORE UPDATE OF url ON segments BEGIN SELECT RAISE(ABORT, 'url write refused'); END`)
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+
+	h.serve(map[string]string{"/m": playlist("b"), "/0.ts?b": "A0", "/1.ts?b": "A1"})
+	err = e.ResumeWithID(context.Background(), id, srv.URL+"/m", out, Headers{}, nil)
+	if got, readErr := os.ReadFile(out); err == nil || !strings.Contains(err.Error(), "url write refused") || !os.IsNotExist(readErr) {
+		t.Fatalf("err = %v, output = %q (%v); want the refused write and no file", err, got, readErr)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := h.fetched["/1.ts?b"]; n != 0 {
+		t.Fatalf("segment 1 was requested %d times after the failed write, want 0", n)
 	}
 }
 
